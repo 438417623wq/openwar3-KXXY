@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // An unsigned device build for the player's own signing tool. Never export a simulator .app.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -88,13 +88,45 @@ function compileDevice(temp) {
   run('xcodebuild', [...xcode, '-derivedDataPath', join(temp, 'build'), '-configuration', 'Release', '-sdk', 'iphoneos', '-destination', 'generic/platform=iOS', 'ARCHS=arm64', 'ONLY_ACTIVE_ARCH=NO', 'CODE_SIGNING_ALLOWED=NO', 'CODE_SIGNING_REQUIRED=NO', `MARKETING_VERSION=${version}`, `CURRENT_PROJECT_VERSION=${buildNumber}`, 'build']);
 }
 
+// A Simulator SDK can compile without a single installed runtime or device. On a fresh
+// CI image, pair a runtime with this Xcode and create only the test device we will delete.
+export function matchingRuntime(runtimes, sdk) {
+  const available = runtimes.filter(r => r.isAvailable && r.identifier?.includes('.iOS-') && r.version?.split('.')[0] === sdk.split('.')[0]);
+  return available.find(r => r.version === sdk) ?? available.sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true }))[0];
+}
+
+function testPhone() {
+  const list = kind => JSON.parse(output('xcrun', ['simctl', 'list', kind, '--json']))[kind];
+  const devices = list('devices');
+  const shown = spawnSync('xcodebuild', [...xcode, '-sdk', 'iphonesimulator', '-showdestinations'], { encoding: 'utf8' });
+  if (shown.status === 0) {
+    try { return { id: selectSimulator(devices, `${shown.stdout}\n${shown.stderr}`), created: false }; }
+    catch { /* A runtime can be installed with no device created yet. */ }
+  }
+  const sdk = output('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-version']).toString().trim();
+  let runtime = matchingRuntime(list('runtimes'), sdk);
+  if (!runtime && process.env.GITHUB_ACTIONS === 'true') {
+    run('xcodebuild', ['-downloadPlatform', 'iOS', '-buildVersion', sdk]);
+    runtime = matchingRuntime(list('runtimes'), sdk);
+  }
+  if (!runtime) throw new Error(`Install an iOS ${sdk} simulator runtime in Xcode Settings > Components`);
+  const existing = list('devices')[runtime.identifier]?.find(d => d.isAvailable && d.name.startsWith('iPhone'));
+  if (existing) return { id: existing.udid, created: false };
+  const types = runtime.supportedDeviceTypes?.length ? runtime.supportedDeviceTypes : list('devicetypes');
+  const phones = types.filter(t => t.productFamily === 'iPhone' || t.name?.startsWith('iPhone'));
+  // The Intel image's 18.5 runtime supports iPhone 16. Other runtimes name their own types.
+  const type = phones.find(t => t.name === 'iPhone 16') ?? phones[0];
+  if (!type) throw new Error(`No iPhone device type for simulator runtime ${runtime.version}`);
+  const id = output('xcrun', ['simctl', 'create', `OpenWar3-Test-${process.pid}`, type.identifier, runtime.identifier]).toString().trim();
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new Error('simctl did not create an iPhone test device');
+  return { id, created: true };
+}
+
 function testSimulator(temp) {
-  const destinations = output('xcodebuild', [...xcode, '-showdestinations']).toString();
-  const { devices } = JSON.parse(output('xcrun', ['simctl', 'list', 'devices', 'available', '--json']));
-  const id = selectSimulator(devices, destinations), result = join(temp, 'Simulator.xcresult');
-  run('xcrun', ['simctl', 'bootstatus', id, '-b']);
+  const { id, created } = testPhone(), result = join(temp, 'Simulator.xcresult');
   try {
-    run('xcodebuild', [...xcode, '-derivedDataPath', join(temp, 'build'), '-configuration', 'Debug', '-destination', `id=${id}`, '-parallel-testing-enabled', 'NO', '-test-timeouts-enabled', 'YES', '-default-test-execution-time-allowance', '180', '-maximum-test-execution-time-allowance', '240', '-resultBundlePath', result, 'test']);
+    run('xcrun', ['simctl', 'bootstatus', id, '-b']);
+    run('xcodebuild', [...xcode, '-derivedDataPath', join(temp, 'sim-build'), '-configuration', 'Debug', '-sdk', 'iphonesimulator', '-destination', `platform=iOS Simulator,id=${id}`, '-parallel-testing-enabled', 'NO', '-test-timeouts-enabled', 'YES', '-default-test-execution-time-allowance', '180', '-maximum-test-execution-time-allowance', '240', '-resultBundlePath', result, 'test']);
   } catch (error) {
     // Parallel XCTest runners don't always put the assertion in stdout. The xcresult
     // still contains the failing test and its message; never replace the original failure.
@@ -105,6 +137,11 @@ function testSimulator(temp) {
       } catch { /* Some Xcodes only populate xcresult after XCTest launched. */ }
     }
     throw error;
+  } finally {
+    if (created) {
+      spawnSync('xcrun', ['simctl', 'shutdown', id], { stdio: 'ignore' });
+      run('xcrun', ['simctl', 'delete', id]);
+    }
   }
 }
 

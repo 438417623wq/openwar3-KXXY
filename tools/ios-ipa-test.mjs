@@ -23,7 +23,14 @@ for (const name of ['War3.mpq', 'Maps/camp.w3x', 'data/data.003', 'embedded.mobi
 console.log('iOS IPA verifier: device vs simulator, executable, web entry and file boundaries passed');
 
 import { buildErrorAnnotations } from './ios-build-errors.mjs';
-import { selectSimulator } from './release-ios.mjs';
+import { matchingRuntime, selectSimulator } from './release-ios.mjs';
+
+const runtime = (version, isAvailable = true) => ({ identifier: `com.apple.CoreSimulator.SimRuntime.iOS-${version.replaceAll('.', '-')}`, version, isAvailable });
+const runtimes = [runtime('26.0'), runtime('18.6'), runtime('18.5'), runtime('18.7', false)];
+assert.equal(matchingRuntime(runtimes, '18.5').version, '18.5');
+assert.equal(matchingRuntime(runtimes, '18.4').version, '18.6');
+assert.equal(matchingRuntime(runtimes, '16.4'), undefined);
+assert.equal(matchingRuntime([{ identifier: 'com.apple.CoreSimulator.SimRuntime.tvOS-18-5', version: '18.5', isAvailable: true }], '18.5'), undefined);
 
 const phone = 'aaaaaaaa-0000-0000-0000-000000000001', other = 'bbbbbbbb-0000-0000-0000-000000000002';
 const sim = { 'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [

@@ -7,20 +7,24 @@ import { stripVTControlCharacters } from 'node:util';
 const limit = 8, maxLine = 8192;
 const generic = 'The iOS stage reported failure, but the supplied logs contain no specific publishable diagnostic.';
 // Only the source and test targets in ios/OpenWar3.xcodeproj can supply annotation properties.
-const location = /(?:^|\/ios\/|\bios\/)(OpenWar3(?:Tests)?\/(?:[\w-]+\/)*[\w-]+\.swift):([1-9]\d{0,8})(?::([1-9]\d{0,8}))?\b/;
+const location = /(?:^(?:\.\/)?(?:ios\/)?|\/ios\/|[ (]ios\/)(OpenWar3(?:Tests)?\/(?:[\w-]+\/)*[\w-]+\.swift):([1-9]\d{0,8})(?::([1-9]\d{0,8}))?\b/;
 const testLocation = /(?:^|[ (])(OpenWar3Tests\.swift):([1-9]\d{0,8})(?::([1-9]\d{0,8}))?\b/;
-const assertion = /\b(XCT(?:Assert\w*|Unwrap|Fail))\b(?: failed)?/;
+const assertion = /\b(XCT(?:Assert\w*|Unwrap|Fail)) failed\b/;
 const command = /^(?:Error:\s*)?(?:Command failed(?: with exit code \d+)?|spawnSync)\b[:\s]*(?:(?:\/[^\s]*\/)?(ditto|tar|plutil|xcrun|pnpm|xcodebuild)\b)?/i;
+const sensitive = /\b(?:authorization|bearer|basic\s+\S+|cookie|password|secret|credentials?|token|private key|gh[pousr]_\w+|github_pat_\w+|AKIA\w+|eyJ[\w.-]+)\b|(?:^|[\s'"{])[\w.-]*[A-Z_][\w.-]*["']?\s*[:=]\s*\S/;
+const invocation = /(?:[\w.-]+\s*=(?!=)|\$[({\w]|%[A-Za-z_]\w*%|:\/\/|(?:^|\s)--?[a-z]|[|`;]|\b(?:export|printenv|curl|echo|pnpm|npm|swiftc|xcodebuild|ditto|plutil|tar)\s+\S+|(?:^|[\s'"(])(?:\/|[a-z]:[\\/])\S+)/i;
 
-// Free text can include an invocation, build setting, URL or authorization header even on an
-// error line. Omit the detail as a whole rather than trying to mask individual argument values.
+// Omit the whole detail rather than trying to mask individual arguments or authorization values.
 function detail(text, fallback) {
-  if (!text || /(?:[\w.-]+\s*=(?!=)|\$[({\w]|%[A-Za-z_]\w*%|:\/\/|(?:^|\s)--?[a-z]|[|`;]|\b(?:authorization|bearer|basic\s+\S+|cookie|password|secret|credential|token|private key|export|printenv|curl|xcodebuild\s+-)\b|\b(?:gh[pousr]_|github_pat_|AKIA|eyJ)[\w.-]+|(?:^|[\s'"(])(?:\/|[a-z]:[\\/])\S+)/i.test(text)) return fallback;
+  text = text?.replace(/(['"])(?:\/|[a-z]:[\\/])[^'"\r\n]*\1/gi, '[path]');
+  if (!text || sensitive.test(text) || /authorization|bearer |password|secret|credential|api[_-]?key|cookie|[\w-]*token\s*:/i.test(text) || invocation.test(text)) return fallback;
   return text.length > 320 ? text.slice(0, 319) + '…' : text;
 }
 
 function diagnostic(raw) {
-  const s = stripVTControlCharacters(raw.slice(0, maxLine)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
+  // Drop terminal strings (also an unterminated one at the prefix limit), then CSI colours.
+  const prefix = raw.slice(0, maxLine).replace(/(?:\x1b[\]P^_X]|[\x90\x98\x9d-\x9f]).*?(?:\x07|\x1b\\|\x9c|$)/gs, '');
+  const s = stripVTControlCharacters(prefix).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
   // release-ios.mjs also emits XCTest: error: <identifier>: <failureText> from xcresulttool.
   const xc = /^XCTest:\s*error:\s*/i.exec(s);
   const text = xc ? s.slice(xc[0].length) : s;

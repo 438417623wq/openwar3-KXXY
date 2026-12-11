@@ -44,14 +44,44 @@ jobs:
         run: |
           set -o pipefail
           node tools/release-ios.mjs --ci-stage device 2>&1 | tee "$RUNNER_TEMP/ios-device.log"
-      - name: Exercise the picker, WebKit and byte ranges on the simulator
-        run: |
-          set -o pipefail
-          node tools/release-ios.mjs --ci-stage simulator 2>&1 | tee "$RUNNER_TEMP/ios-simulator.log"
       - name: Package and verify the iPhone application
         run: |
           set -o pipefail
           node tools/release-ios.mjs --ci-stage package 2>&1 | tee "$RUNNER_TEMP/ios-package.log"
+      - name: Label the unsigned on-device trial
+        run: |
+          set -euo pipefail
+          trial="$RUNNER_TEMP/ow3-device-trial"
+          mkdir "$trial"
+          for ipa in release/*-ios15.7-unsigned.ipa; do
+            name="$(basename "$ipa" -unsigned.ipa)-device-trial-unsigned.ipa"
+            cp "$ipa" "$trial/$name"
+            read -r sha _ < "$ipa.sha256"
+            printf '%s  %s\n' "$sha" "$name" > "$trial/$name.sha256"
+            (cd "$trial" && shasum -a 256 -c "$name.sha256")
+            printf '::notice title=Unsigned device trial SHA-256::%s  %s (simulator not yet verified)\n' "$sha" "$name"
+          done
+      - id: trial
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWar3-KXXY-ios15.7-device-trial-unsigned
+          path: ${{ runner.temp }}/ow3-device-trial/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - name: Record the device trial
+        env:
+          TRIAL_URL: ${{ steps.trial.outputs.artifact-url }}
+        run: printf '[Unsigned on-device trial](%s) — package verified, simulator not yet verified.\n\n' "$TRIAL_URL" >> "$GITHUB_STEP_SUMMARY"
+      - name: Exercise the picker, WebKit and byte ranges on the simulator
+        run: |
+          set -o pipefail
+          # The Intel image provisions iOS 18.x runtimes for Xcode 16.4 (runner-images toolset-15).
+          if test -d /Applications/Xcode_16.4.app/Contents/Developer; then
+            export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          xcodebuild -version
+          node tools/release-ios.mjs --ci-stage simulator 2>&1 | tee "$RUNNER_TEMP/ios-simulator.log"
       - name: Report source diagnostics
         if: failure()
         run: node tools/ios-build-errors.mjs "$RUNNER_TEMP"/ios-*.log
