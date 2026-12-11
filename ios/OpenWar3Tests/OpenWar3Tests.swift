@@ -189,40 +189,45 @@ final class OpenWar3Tests: XCTestCase {
         let url = try XCTUnwrap(web.url)
         let port = try XCTUnwrap(url.port)
         XCTAssertEqual(f.defaults.integer(forKey: GameViewController.portKey), port)
-        // Use the exact binary path in src/assets/androidInstall.ts, including the *sync*
-        // overrideMimeType and masking of x-user-defined characters, not URLSession as a proxy.
-        _ = try await web.evaluateJavaScript("""
-            void (async () => {
-              try {
-                const n = window.ow3native, folder = await n.installPath();
-                const part = n.installBase + '/file?path=War3.mpq&offset=2&length=4';
-                const response = await fetch(part), bytes = new Uint8Array(await response.arrayBuffer());
-                const xhr = new XMLHttpRequest(); xhr.open('GET', part, false);
-                xhr.overrideMimeType('text/plain; charset=x-user-defined'); xhr.send();
-                localStorage.setItem('fixture-key', 'survives');
-                window.probeResult = {early: document.documentElement.dataset.earlyPlatform,
-                  origin: location.origin, base: n.installBase, valid: folder.valid, servers: await n.servers(),
-                  http: response.status, asyncBytes: Array.from(bytes), syncHttp: xhr.status,
-                  syncBytes: Array.from(xhr.responseText, c => c.charCodeAt(0) & 255),
-                  cookieHidden: !document.cookie.includes('ow3_ios_session'), unsub: typeof n.onServers(() => {})};
-              } catch (e) { window.probeResult = {error: String(e)}; }
-            })(); true
+        let early = try await web.evaluateJavaScript("document.documentElement.dataset.earlyPlatform") as? String
+        XCTAssertEqual(early, "ios")
+        let bridge = try await web.callAsyncJavaScript("""
+            const n = window.ow3native;
+            return { origin: location.origin, base: n.installBase, valid: (await n.installPath()).valid,
+                     servers: await n.servers(), unsub: typeof n.onServers(() => {}),
+                     cookieHidden: !document.cookie.includes('ow3_ios_session') };
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let state = try XCTUnwrap(bridge as? [String: Any])
+        XCTAssertEqual(state["origin"] as? String, "http://127.0.0.1:\(port)")
+        XCTAssertEqual(state["base"] as? String, "/_ow3install")
+        XCTAssertEqual(state["valid"] as? Bool, true)
+        XCTAssertEqual((state["servers"] as? [Any])?.count, 0)
+        XCTAssertEqual(state["unsub"] as? String, "function")
+        XCTAssertEqual(state["cookieHidden"] as? Bool, true)
+
+        let part = "/_ow3install/file?path=War3.mpq&offset=2&length=4"
+        let fetchResult = try await web.callAsyncJavaScript("""
+            const response = await fetch(part);
+            return { status: response.status, bytes: Array.from(new Uint8Array(await response.arrayBuffer())) };
+            """, arguments: ["part": part], in: nil, contentWorld: .page)
+        let fetched = try XCTUnwrap(fetchResult as? [String: Any])
+        XCTAssertEqual(fetched["status"] as? Int, 200)
+        XCTAssertEqual(fetched["bytes"] as? [Int], expectedSlice.map(Int.init))
+
+        // Let the async request finish before making a separate sync request. Polling
+        // evaluateJavaScript from Swift while sync XHR runs hides which stage stalls.
+        print("WebKit MPQ slice: async fetch completed; starting synchronous XHR")
+        let xhrResult = try await web.evaluateJavaScript("""
+            (() => {
+              const xhr = new XMLHttpRequest(); xhr.open('GET', '\(part)', false);
+              xhr.overrideMimeType('text/plain; charset=x-user-defined'); xhr.send();
+              localStorage.setItem('fixture-key', 'survives');
+              return { status: xhr.status, bytes: Array.from(xhr.responseText, c => c.charCodeAt(0) & 255) };
+            })()
             """)
-        let result: [String: Any] = try await until("both JS readers") {
-            try await web.evaluateJavaScript("window.probeResult || null") as? [String: Any]
-        }
-        XCTAssertNil(result["error"], String(describing: result["error"]))
-        XCTAssertEqual(result["early"] as? String, "ios")
-        XCTAssertEqual(result["origin"] as? String, "http://127.0.0.1:\(port)")
-        XCTAssertEqual(result["base"] as? String, "/_ow3install")
-        XCTAssertEqual(result["valid"] as? Bool, true)
-        XCTAssertEqual((result["servers"] as? [Any])?.count, 0)
-        XCTAssertEqual(result["unsub"] as? String, "function")
-        XCTAssertEqual(result["cookieHidden"] as? Bool, true)
-        XCTAssertEqual(result["http"] as? Int, 200)
-        XCTAssertEqual(result["syncHttp"] as? Int, 200)
-        XCTAssertEqual(result["asyncBytes"] as? [Int], expectedSlice.map(Int.init))
-        XCTAssertEqual(result["syncBytes"] as? [Int], expectedSlice.map(Int.init))
+        let xhr = try XCTUnwrap(xhrResult as? [String: Any])
+        XCTAssertEqual(xhr["status"] as? Int, 200)
+        XCTAssertEqual(xhr["bytes"] as? [Int], expectedSlice.map(Int.init))
 
         // The old listener is still the peer occupying the saved port. A second boot must
         // fail closed, not send a cookie/request there, nor silently change storage origin.

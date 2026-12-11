@@ -249,7 +249,18 @@ private final class HTTPPeer {
         timer?.schedule(deadline: .now() + 30)
         connection.send(content: bytes, contentContext: last ? .finalMessage : .defaultMessage, isComplete: true, completion: .contentProcessed { [weak self] error in
             guard let self = self, self.active else { return }
-            guard error == nil, !last, let file = self.sending else { self.close(); return }
+            guard error == nil else { self.close(); return }
+            if last {
+                // A processed send isn't a peer acknowledgement. finalMessage sends FIN;
+                // let WebKit consume the response before cancelling the TCP connection.
+                try? self.sending?.close(); self.sending = nil
+                self.timer?.schedule(deadline: .now() + 3)
+                self.connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] _, _, _, _ in
+                    self?.close()
+                }
+                return
+            }
+            guard let file = self.sending else { self.close(); return }
             do {
                 guard let part = try file.read(upToCount: Int(min(self.left, 65536))), !part.isEmpty else { self.close(); return }
                 self.left -= Int64(part.count)
