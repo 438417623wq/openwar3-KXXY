@@ -206,7 +206,7 @@ final class OpenWar3Tests: XCTestCase {
                   syncBytes: Array.from(xhr.responseText, c => c.charCodeAt(0) & 255),
                   cookieHidden: !document.cookie.includes('ow3_ios_session'), unsub: typeof n.onServers(() => {})};
               } catch (e) { window.probeResult = {error: String(e)}; }
-            })()
+            })(); true
             """)
         let result: [String: Any] = try await until("both JS readers") {
             try await web.evaluateJavaScript("window.probeResult || null") as? [String: Any]
@@ -232,7 +232,9 @@ final class OpenWar3Tests: XCTestCase {
         XCTAssertTrue(reason.contains(String(port)), reason)
         XCTAssertNil(blocked.webView)
         XCTAssertEqual(f.defaults.integer(forKey: GameViewController.portKey), port)
-        first.stop()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            first.stop { done.resume() }
+        }
         let second = host()
         defer { second.stop() }
         window.rootViewController = second
@@ -259,7 +261,7 @@ final class OpenWar3Tests: XCTestCase {
                 """) as? String
         }
         if gate == "no-webgl" { throw XCTSkip("The actual game reports no usable WebGL on this simulator.") }
-        _ = try await web.evaluateJavaScript("document.querySelector('.load-gate-action .ow3-glue-btn:not(:disabled)').click()")
+        _ = try await web.evaluateJavaScript("document.querySelector('.load-gate-action .ow3-glue-btn:not(:disabled)').click(); true")
         let picker: UIDocumentPickerViewController = try await until("native folder chooser") {
             guard let picker = host.presentedViewController as? UIDocumentPickerViewController,
                   picker.viewIfLoaded?.window != nil, !picker.isBeingPresented else { return nil }
@@ -276,7 +278,7 @@ final class OpenWar3Tests: XCTestCase {
                 """)
             return ok as? Bool == true ? true : nil
         }
-        _ = try await web.evaluateJavaScript("document.querySelector('.load-gate-action .ow3-glue-btn:not(:disabled)').click()")
+        _ = try await web.evaluateJavaScript("document.querySelector('.load-gate-action .ow3-glue-btn:not(:disabled)').click(); true")
         let _: UIDocumentPickerViewController = try await until("folder chooser reopened") {
             host.presentedViewController as? UIDocumentPickerViewController
         }

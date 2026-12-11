@@ -10,6 +10,7 @@ final class GameServer {
     private let queue = DispatchQueue(label: "openwar3.loopback", qos: .userInitiated)
     private let disk = DispatchQueue(label: "openwar3.loopback.files", qos: .userInitiated, attributes: .concurrent)
     private var listener: NWListener?
+    private var stopped = DispatchGroup()
     private var peers = [ObjectIdentifier: HTTPPeer]()
 
     init(webRoot: URL, store: InstallStore) {
@@ -31,6 +32,13 @@ final class GameServer {
                 params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port) ?? .any)
                 let listener = try NWListener(using: params)
                 self.listener = listener
+                let retired = DispatchGroup()
+                self.stopped = retired
+                retired.enter()
+                var terminal = false
+                func retire() {
+                    if !terminal { terminal = true; retired.leave() }
+                }
                 listener.stateUpdateHandler = { [weak listener] state in
                     switch state {
                     case .ready:
@@ -38,13 +46,15 @@ final class GameServer {
                             finish(.failure(HTTPError(503))); listener?.cancel(); return
                         }
                         finish(.success(url))
-                    case .failed(let error), .waiting(let error): finish(.failure(error)); listener?.cancel()
-                    case .cancelled: finish(.failure(HTTPError(503)))
+                    case .waiting(let error): finish(.failure(error)); listener?.cancel()
+                    case .failed(let error): retire(); finish(.failure(error)); listener?.cancel()
+                    case .cancelled: retire(); finish(.failure(HTTPError(503)))
                     default: break
                     }
                 }
                 listener.newConnectionHandler = { [weak self, weak listener] connection in
-                    guard let self = self, let p = listener?.port, self.peers.count < 48 else { connection.cancel(); return }
+                    guard let self = self, let listener = listener, self.listener === listener,
+                          let p = listener.port, self.peers.count < 48 else { connection.cancel(); return }
                     let id = ObjectIdentifier(connection)
                     let peer = HTTPPeer(connection, queue: self.queue, disk: self.disk, handler: { [weak self] request in
                         guard let self = self else { throw HTTPError(503) }
@@ -58,11 +68,18 @@ final class GameServer {
         }
     }
 
-    func stop() {
+    func stop(completion: (() -> Void)? = nil) {
         queue.async {
-            self.listener?.cancel()
+            let old = self.listener
             self.listener = nil
             for peer in Array(self.peers.values) { peer.close() }
+            old?.cancel()
+            // cancel() returns before the socket is released. A restart must be able to
+            // rebind the same port, not choose a new localStorage origin or race the old one.
+            self.stopped.notify(queue: .main) {
+                completion?()
+                withExtendedLifetime(old) {}
+            }
         }
     }
 

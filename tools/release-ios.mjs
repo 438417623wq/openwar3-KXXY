@@ -67,45 +67,84 @@ export async function verifyIpa(file) {
   return hash.digest('hex');
 }
 
-function simulator() {
-  const devices = JSON.parse(output('xcrun', ['simctl', 'list', 'devices', 'available', '--json'])).devices;
+const xcode = ['-project', project, '-scheme', 'OpenWar3'];
+
+export function selectSimulator(devices, destinations) {
+  // simctl also lists devices belonging to other Xcode versions on a hosted Mac.
+  const available = destinations.split('Ineligible destinations')[0];
+  const ids = new Set(available.split('\n').filter(line => /platform:\s*iOS Simulator\s*,/.test(line))
+    .map(line => line.match(/\bid:\s*([a-f0-9-]{36})\b/i)?.[1]?.toUpperCase()).filter(Boolean));
   for (const runtime of Object.keys(devices).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))) {
     if (!runtime.includes('.iOS-')) continue;
-    const phones = devices[runtime].filter(d => d.isAvailable && d.name.startsWith('iPhone'));
+    const phones = devices[runtime].filter(d => d.isAvailable && d.name.startsWith('iPhone') && ids.has(d.udid.toUpperCase()));
     if (phones.length) return (phones.find(d => d.state === 'Booted') ?? phones[0]).udid;
   }
-  throw new Error('No available iPhone Simulator runtime in Xcode');
+  throw new Error('The active Xcode has no eligible iPhone Simulator destination');
 }
 
-async function build(test) {
+function compileDevice(temp) {
+  const buildNumber = process.env.GITHUB_RUN_NUMBER ?? '1';
+  if (!/^\d+$/.test(buildNumber)) throw new Error('Invalid build number');
+  run('xcodebuild', [...xcode, '-derivedDataPath', join(temp, 'build'), '-configuration', 'Release', '-sdk', 'iphoneos', '-destination', 'generic/platform=iOS', 'ARCHS=arm64', 'ONLY_ACTIVE_ARCH=NO', 'CODE_SIGNING_ALLOWED=NO', 'CODE_SIGNING_REQUIRED=NO', `MARKETING_VERSION=${version}`, `CURRENT_PROJECT_VERSION=${buildNumber}`, 'build']);
+}
+
+function testSimulator(temp) {
+  const destinations = output('xcodebuild', [...xcode, '-showdestinations']).toString();
+  const { devices } = JSON.parse(output('xcrun', ['simctl', 'list', 'devices', 'available', '--json']));
+  const id = selectSimulator(devices, destinations), result = join(temp, 'Simulator.xcresult');
+  run('xcrun', ['simctl', 'bootstatus', id, '-b']);
+  try {
+    run('xcodebuild', [...xcode, '-derivedDataPath', join(temp, 'build'), '-configuration', 'Debug', '-destination', `id=${id}`, '-parallel-testing-enabled', 'NO', '-test-timeouts-enabled', 'YES', '-default-test-execution-time-allowance', '180', '-maximum-test-execution-time-allowance', '240', '-resultBundlePath', result, 'test']);
+  } catch (error) {
+    // Parallel XCTest runners don't always put the assertion in stdout. The xcresult
+    // still contains the failing test and its message; never replace the original failure.
+    if (existsSync(result)) {
+      try {
+        const summary = JSON.parse(output('xcrun', ['xcresulttool', 'get', 'test-results', 'summary', '--path', result]));
+        for (const f of summary.testFailures ?? []) console.error(`XCTest: error: ${f.testIdentifierString ?? f.testName}: ${f.failureText}`);
+      } catch { /* Some Xcodes only populate xcresult after XCTest launched. */ }
+    }
+    throw error;
+  }
+}
+
+async function packageDevice(temp) {
+  const built = join(temp, 'build/Build/Products/Release-iphoneos/OpenWar3.app');
+  const plist = join(built, 'Info.plist');
+  if (output('plutil', ['-extract', 'CFBundleSupportedPlatforms.0', 'raw', '-o', '-', plist]).toString().trim() !== 'iPhoneOS') throw new Error('Not an iPhoneOS app');
+  const stamped = output('plutil', ['-extract', 'MinimumOSVersion', 'raw', '-o', '-', plist]).toString().trim();
+  if (stamped !== iosTarget && stamped !== `${iosTarget}.0`) throw new Error(`Info.plist requires iOS ${stamped}, expected ${iosTarget}`);
+  const stage = join(temp, 'Payload');
+  mkdirSync(stage);
+  run('ditto', ['--norsrc', built, join(stage, 'OpenWar3.app')]);
+  const name = `OpenWar3-KXXY-${version}-ios${iosTarget}-unsigned.ipa`;
+  const candidate = join(temp, name);
+  run('ditto', ['-c', '-k', '--norsrc', '--keepParent', stage, candidate]);
+  const sha = await verifyIpa(candidate);
+  const release = join(root, 'release');
+  mkdirSync(release, { recursive: true });
+  copyFileSync(candidate, join(release, name));
+  writeFileSync(join(release, name + '.sha256'), `${sha}  ${name}\n`);
+  console.log(`Verified unsigned iPhone device build: release/${name}\nSHA-256: ${sha}`);
+}
+
+const stages = { web: () => run('pnpm', ['run', 'build', '--target', 'safari15.6']), device: compileDevice, simulator: testSimulator, package: packageDevice };
+
+async function build(test, stage) {
   if (process.platform !== 'darwin') throw new Error('Building the iPhone binary needs macOS/Xcode. Use the iOS build workflow (docs/ios.md).');
-  // iOS 15.7.8 has the Safari 15.x WebKit, not the WebKit in the build runner's simulator.
-  // Forward Vite's target through the normal build (including typecheck and cycle checks).
-  run('pnpm', ['run', 'build', '--target', 'safari15.6']);
+  if (stage) {
+    if (process.env.GITHUB_ACTIONS !== 'true' || !process.env.RUNNER_TEMP || !Object.hasOwn(stages, stage)) throw new Error('Invalid CI stage or runner');
+    // Same job, same derived products; only the diagnostic boundary between steps changes.
+    const temp = join(process.env.RUNNER_TEMP, 'openwar3-ios');
+    mkdirSync(temp, { recursive: true });
+    return stages[stage](temp);
+  }
   const temp = mkdtempSync(join(tmpdir(), 'openwar3-ios-'));
   try {
-    const common = ['-project', project, '-scheme', 'OpenWar3', '-derivedDataPath', join(temp, 'build')];
-    if (test) run('xcodebuild', [...common, '-configuration', 'Debug', '-destination', `id=${simulator()}`, '-parallel-testing-enabled', 'NO', 'test']);
-    const buildNumber = process.env.GITHUB_RUN_NUMBER ?? '1';
-    if (!/^\d+$/.test(buildNumber)) throw new Error('Invalid build number');
-    run('xcodebuild', [...common, '-configuration', 'Release', '-sdk', 'iphoneos', '-destination', 'generic/platform=iOS', 'ARCHS=arm64', 'ONLY_ACTIVE_ARCH=NO', 'CODE_SIGNING_ALLOWED=NO', 'CODE_SIGNING_REQUIRED=NO', `MARKETING_VERSION=${version}`, `CURRENT_PROJECT_VERSION=${buildNumber}`, 'build']);
-    const built = join(temp, 'build/Build/Products/Release-iphoneos/OpenWar3.app');
-    const plist = join(built, 'Info.plist');
-    if (output('plutil', ['-extract', 'CFBundleSupportedPlatforms.0', 'raw', '-o', '-', plist]).toString().trim() !== 'iPhoneOS') throw new Error('Not an iPhoneOS app');
-    const stamped = output('plutil', ['-extract', 'MinimumOSVersion', 'raw', '-o', '-', plist]).toString().trim();
-    if (stamped !== iosTarget && stamped !== `${iosTarget}.0`) throw new Error(`Info.plist requires iOS ${stamped}, expected ${iosTarget}`);
-    const stage = join(temp, 'Payload');
-    mkdirSync(stage);
-    run('ditto', ['--norsrc', built, join(stage, 'OpenWar3.app')]);
-    const name = `OpenWar3-KXXY-${version}-ios${iosTarget}-unsigned.ipa`;
-    const candidate = join(temp, name);
-    run('ditto', ['-c', '-k', '--norsrc', '--keepParent', stage, candidate]);
-    const sha = await verifyIpa(candidate);
-    const release = join(root, 'release');
-    mkdirSync(release, { recursive: true });
-    copyFileSync(candidate, join(release, name));
-    writeFileSync(join(release, name + '.sha256'), `${sha}  ${name}\n`);
-    console.log(`Verified unsigned iPhone device build: release/${name}\nSHA-256: ${sha}`);
+    stages.web();
+    compileDevice(temp);
+    if (test) testSimulator(temp);
+    await packageDevice(temp);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -119,7 +158,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       const sha = await verifyIpa(file);
       if (existsSync(file + '.sha256') && readFileSync(file + '.sha256', 'utf8').trim().split(/\s+/)[0] !== sha) throw new Error('SHA-256 mismatch');
       console.log(`${sha}  ${basename(file)} (verified unsigned arm64 iPhone device app)`);
-    } else if (!args.length || (args.length === 1 && args[0] === '--test')) await build(!!args.length);
+    } else if (args.length === 2 && args[0] === '--ci-stage') await build(false, args[1]);
+    else if (!args.length || (args.length === 1 && args[0] === '--test')) await build(!!args.length);
     else throw new Error('Use release-ios.mjs [--test] or --verify <file.ipa>');
-  } catch (error) { console.error(error.message); process.exitCode = 1; }
+  } catch (error) { console.error(`iOS release: ${error.message}`); process.exitCode = 1; }
 }

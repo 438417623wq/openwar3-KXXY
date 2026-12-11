@@ -9,6 +9,8 @@
 3. 使用你信任且已配置的个人签名工具，例如 Windows 上的 [AltStore Classic / AltServer](https://faq.altstore.io/altstore-classic/how-to-install-altstore-classic)，按其官方步骤配对自己的 iPhone。在 AltStore 的 **My Apps → +** 选择这个 IPA，用自己的 Apple 账户签名安装。iOS 15.7.8 **没有**“开发者模式”开关；若系统提示开发者不受信任，只在 **设置 → 通用 → VPN 与设备管理** 中信任自己刚用于签名的开发者身份。iOS 16 及以上才按系统提示开启开发者模式。Apple 密码、双重认证码和证书均不需要提供给本项目、GitHub 或其他人。
 4. 免费个人签名通常 7 天到期，按签名工具的说明续签。升级时保留相同签名身份和应用标识；卸载会删除应用本地的数据。
 
+网盘或局域网共享可以把 IPA 传到「文件」，不会替它签名或安装。如果这台 iPhone 已在这台 Windows 电脑上开启 Wi‑Fi 同步，可以用已配对的无线连接；否则普通 AltServer 首次配对需要一根支持数据传输的 Lightning 线。
+
 ## 把自己的游戏目录交给 App
 
 - 先用你平时的文件传输方式把完整游戏目录放进 iPhone「文件」可选的位置。若文件在 iCloud Drive，先用「文件」把整个目录拷贝到“我的 iPhone”；本版选择本地目录，不直接挂载云盘。MPQ 版要选包含 `War3.mpq` 和 `War3x.mpq` 的那一层；地图保留自己的 `Maps` 子目录，不要单选某个 MPQ 或只传 `War3.exe`。
@@ -28,7 +30,7 @@ pnpm dist:ios --test
 
 产物是 `release/OpenWar3-KXXY-<版本>-ios15.7-unsigned.ipa` 和同名 `.sha256`。`pnpm dist:ios` 跳过模拟器测试，仍会重新构建网页、用 `iphoneos` SDK 编译并校验产物。`node tools/release-ios.mjs --verify <文件.ipa>` 可在 Windows 或 macOS 独立检查包结构、真机 Mach-O、网页入口和校验值（需系统 bsdtar，Windows 自带 `tar.exe`）。模拟器和 iPhone 都可能是 arm64，所以打包器会检查 Mach-O 的 `LC_BUILD_VERSION` 和其中的最低系统版本，还会核对 `Info.plist` 的 `MinimumOSVersion`。请认准 `ios15.7` 文件名，不要拿旧的 iOS 16 包自签。
 
-GitHub 工作流只在指定的 `build/ios-v1` 构建分支推送或手动调度时运行。它不要 Apple Secrets，不创建 Release，不需要玩家的安装文件；产物按该仓库的 Actions 权限提供，保留 14 天。
+GitHub 工作流只在指定的 `build/ios-v1` 构建分支推送或手动调度时运行。网页构建、真机编译、模拟器测试和 IPA 校验分别显示结果；任一项失败都不上传安装包。它不要 Apple Secrets，不创建 Release，不需要玩家的安装文件；产物按该仓库的 Actions 权限提供，保留 14 天。
 
 ## 平台接口
 

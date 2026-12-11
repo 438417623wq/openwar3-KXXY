@@ -130,7 +130,7 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         }
     }
 
-    func stop() {
+    func stop(completion: (() -> Void)? = nil) {
         bridge?.invalidate()
         bridge = nil
         cancelDialog?()
@@ -144,15 +144,20 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         web?.stopLoading()
         web?.removeFromSuperview()
         origin = nil
-        server?.stop()
+        let oldServer = server
         server = nil
         clearNotice()
+        if let oldServer = oldServer { oldServer.stop(completion: completion) }
+        else { completion?() }
     }
 
     func endSession(_ message: String) {
-        stop()
-        status.text = message
-        restart.isHidden = false // Explicit retry, including after WebContent is killed; no reload loop.
+        restart.isHidden = true
+        stop { [weak self] in
+            guard let self = self, self.server == nil else { return }
+            self.status.text = message
+            self.restart.isHidden = false // The saved port is free before offering a retry.
+        }
     }
 
     func showNotice(_ message: String) {

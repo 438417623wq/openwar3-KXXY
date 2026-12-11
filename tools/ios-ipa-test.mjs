@@ -21,3 +21,39 @@ for (const name of ['War3.mpq', 'Maps/camp.w3x', 'data/data.003', 'embedded.mobi
   assert.throws(() => checkContents([...names, app + name], page), /Unexpected/);
 }
 console.log('iOS IPA verifier: device vs simulator, executable, web entry and file boundaries passed');
+
+import { buildErrorAnnotations } from './ios-build-errors.mjs';
+import { selectSimulator } from './release-ios.mjs';
+
+const phone = 'aaaaaaaa-0000-0000-0000-000000000001', other = 'bbbbbbbb-0000-0000-0000-000000000002';
+const sim = { 'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
+  { name: 'iPhone 15', udid: other, isAvailable: true, state: 'Booted' },
+  { name: 'iPhone 16', udid: phone, isAvailable: true, state: 'Shutdown' },
+] };
+const ineligible = `Ineligible destinations for the "OpenWar3" scheme:\n{ platform:iOS Simulator, id:${other}, name:iPhone 15 }`;
+assert.equal(selectSimulator(sim, `Available destinations for the "OpenWar3" scheme:\n{ platform:iOS Simulator, id:${phone}, name:iPhone 16 }\n${ineligible}`), phone);
+assert.throws(() => selectSimulator(sim, ineligible), /no eligible iPhone Simulator/);
+
+const swift = '/runner/work/repo/ios/OpenWar3/GameBridge.swift:12:4: \x1b[31merror:\x1b[0m cannot find \'Store\' in scope (100%)';
+const unwrap = 'OpenWar3Tests.swift:89: error: -[OpenWar3Tests.OpenWar3Tests testRead] : XCTUnwrap failed: expected non-nil value of type "URL"';
+const failed = "Test case 'OpenWar3Tests.testBoot()' failed on 'Clone 1 of iPhone'";
+const generic = 'iOS release: Command failed: xcodebuild -project /private/path BUILD_SETTING=not-for-output';
+assert.deepEqual(buildErrorAnnotations([generic, failed, 'export BUILD_SETTING=not-for-output', swift, unwrap, swift,
+  'xcodebuild: error: Unable to find a destination matching the provided destination specifier:',
+  'iOS release: Command failed: ditto -c -k /private/path', 'iOS release: Missing built game entry script',
+  'XCTest: error: OpenWar3Tests/testRead(): XCTUnwrap failed: expected non-nil value of type "URL" (OpenWar3Tests.swift:89)',
+].join('\r\n')), [
+  "::error file=ios/OpenWar3/GameBridge.swift,line=12,col=4::cannot find 'Store' in scope (100%25)",
+  '::error file=ios/OpenWar3Tests/OpenWar3Tests.swift,line=89::testRead: XCTUnwrap failed: expected non-nil value of type "URL"',
+  '::error::xcodebuild: Unable to find a destination matching the provided destination specifier:',
+  '::error::iOS release: ditto failed', '::error::iOS release: Missing built game entry script', '::error::XCTest: testBoot failed',
+]);
+const many = buildErrorAnnotations([...Array.from({ length: 12 }, (_, i) => `testCase${i} failed`), swift]);
+assert.equal(many.length, 8);
+assert.match(many[0], /file=ios\//);
+assert.deepEqual(buildErrorAnnotations(`${generic}\n** TEST FAILED **`), ['::error::The iOS stage reported failure, but the supplied logs contain no specific publishable diagnostic.']);
+assert.deepEqual(buildErrorAnnotations('** BUILD SUCCEEDED **\n/tmp/Vendor.swift:9: error: not ours'), []);
+const safe = buildErrorAnnotations(`iOS release: Authorization: Bearer NOT-FOR-OUTPUT\nignored ${'x'.repeat(9000)}\r${swift}\n::warning::not a diagnostic`);
+assert.equal(safe.length, 2);
+assert.doesNotMatch(safe.join('\n'), /NOT-FOR-OUTPUT|::warning|\x1b|\r/);
+console.log('iOS diagnostics and Xcode simulator destination selection passed');
