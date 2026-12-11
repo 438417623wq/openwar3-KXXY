@@ -28,7 +28,7 @@ for (const name of ['War3.mpq', 'Maps/camp.w3x', 'data/data.003', 'embedded.mobi
 console.log('iOS IPA verifier: device vs simulator, executable, web entry and file boundaries passed');
 
 import { buildErrorAnnotations } from './ios-build-errors.mjs';
-import { matchingRuntime, selectSimulator } from './release-ios.mjs';
+import { matchingRuntime, selectSimulator, simulatorPhoneType } from './release-ios.mjs';
 
 const runtime = (version, isAvailable = true) => ({ identifier: `com.apple.CoreSimulator.SimRuntime.iOS-${version.replaceAll('.', '-')}`, version, isAvailable });
 const runtimes = [runtime('27.2'), runtime('26.0.2'), runtime('26.0.1'), runtime('26.2', false)];
@@ -52,6 +52,16 @@ assert.deepEqual(selectSimulator(sim, destinations, '26.0', 'iPhone 16'), { id: 
 assert.deepEqual(selectSimulator(sim, destinations, '27.2', 'iPhone 15'), { id: other, runtime: ios27 });
 assert.throws(() => selectSimulator(sim, destinations, '26.0', 'iPhone 15'), /no eligible iPhone Simulator/);
 assert.throws(() => selectSimulator(sim, `${dest26}\nIneligible destinations:\n${dest27}`, '27.2', 'iPhone 15'), /no eligible iPhone Simulator/);
+
+const model15 = { name: 'iPhone 15', identifier: 'phone15' };
+const model16 = { name: 'iPhone 16', identifier: 'phone16' };
+const modelPro = { name: 'iPhone 16 Pro', identifier: 'phone16pro' };
+const tablet = { name: 'iPad Pro', identifier: 'pad' };
+const types = [tablet, modelPro, model16, model15];
+assert.equal(simulatorPhoneType({}, types, 'iPhone 15'), model15);
+assert.equal(simulatorPhoneType({ supportedDeviceTypes: ['phone16', 'pad'] }, types, 'iPhone 15'), model16);
+assert.equal(simulatorPhoneType({ supportedDeviceTypes: [modelPro] }, types, 'iPhone 15'), modelPro);
+assert.equal(simulatorPhoneType({ supportedDeviceTypes: [tablet] }, types, 'iPhone 15'), undefined);
 
 const swift = '/runner/work/repo/ios/OpenWar3/GameBridge.swift:12:4: \x1b[31merror:\x1b[0m cannot find \'Store\' in scope (100%)';
 const unwrap = 'OpenWar3Tests.swift:89: error: -[OpenWar3Tests.OpenWar3Tests testRead] : XCTUnwrap failed: expected non-nil value of type "URL"';

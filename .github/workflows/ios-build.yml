@@ -8,13 +8,13 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ios-device-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   ios:
     name: iOS ${{ matrix.ios }} — ${{ matrix.phone }}
+    # Queue retests of the same OS without making iOS 27 wait for the iOS 26 job.
+    concurrency:
+      group: ios-${{ matrix.ios }}-${{ github.ref }}
+      cancel-in-progress: false
     # Each runner has the Xcode for its OS. Only the 26 job makes a phone binary:
     # the same IPA keeps that deployment floor when installed on 27.
     strategy:

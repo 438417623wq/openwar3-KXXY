@@ -97,6 +97,19 @@ export function matchingRuntime(runtimes, sdk) {
   return available.find(r => r.version === sdk) ?? available.sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true }))[0];
 }
 
+export function simulatorPhoneType(runtime, deviceTypes, preferred) {
+  // Some hosted images have this runtime but do not include every iPhone model.
+  // A runtime may list identifiers rather than full device type records.
+  const supported = runtime.supportedDeviceTypes?.map(t => typeof t === 'string' ? t : t.identifier).filter(Boolean) ?? [];
+  const phones = deviceTypes.filter(t => t.name && (t.productFamily === 'iPhone' || t.name.startsWith('iPhone ')) &&
+    (!supported.length || supported.includes(t.identifier)));
+  for (const name of [preferred, 'iPhone 16', 'iPhone 15']) {
+    const match = phones.find(t => t.name === name);
+    if (match) return match;
+  }
+  return phones[0];
+}
+
 function testPhone() {
   const list = kind => JSON.parse(output('xcrun', ['simctl', 'list', kind, '--json']))[kind];
   const sdk = output('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-version']).toString().trim();
@@ -122,12 +135,19 @@ function testPhone() {
     runtime = matchingRuntime(list('runtimes'), sdk);
   }
   if (!runtime) throw new Error(`Install an iOS ${sdk} simulator runtime in Xcode Settings > Components`);
-  const types = runtime.supportedDeviceTypes?.length ? runtime.supportedDeviceTypes : list('devicetypes');
-  const type = types.find(t => t.name === phone);
-  if (!type) throw new Error(`No ${phone} Simulator device type for iOS ${runtime.version}`);
+  const type = simulatorPhoneType(runtime, list('devicetypes'), phone);
+  if (!type) throw new Error(`No iPhone Simulator device type for iOS ${runtime.version}`);
+  if (shown.status === 0 && type.name !== phone) {
+    // Reuse an eligible device of the fallback model rather than making a clone.
+    let selected;
+    try { selected = selectSimulator(list('devices'), `${shown.stdout}\n${shown.stderr}`, sdk, type.name); }
+    catch { /* Create it below if the image installed only the device type. */ }
+    const existing = selected && list('runtimes').find(r => r.isAvailable && r.identifier === selected.runtime);
+    if (existing) return { id: selected.id, created: false, phone: type.name, version: existing.version };
+  }
   const id = output('xcrun', ['simctl', 'create', `OpenWar3-Test-${process.pid}`, type.identifier, runtime.identifier]).toString().trim();
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new Error('simctl did not create an iPhone test device');
-  return { id, created: true, phone, version: runtime.version };
+  return { id, created: true, phone: type.name, version: runtime.version };
 }
 
 function testSummary(result) {

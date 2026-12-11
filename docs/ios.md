@@ -30,7 +30,7 @@ pnpm dist:ios --test
 
 产物是 `release/OpenWar3-KXXY-<版本>-ios26.0-unsigned.ipa` 和同名 `.sha256`。`pnpm dist:ios` 跳过模拟器，但仍编译并验证真机包。`node tools/release-ios.mjs --verify <文件.ipa>` 可在 Windows 或 macOS 校验包结构、网页入口、真机架构及 SHA-256（需 bsdtar，Windows 自带 `tar.exe`）。`ios26.0` 是最低系统，不是最高支持版本。
 
-工作流 `build/ios26-27` 构建同一份源码：iPhone 16 / iOS 26 和 iPhone 15 / iOS 27 分别跑模拟器用例，只有 26 作业生成 arm64 真机 IPA。下载时核对两项作业的结果；成功的真机编译不能代替另一系统的模拟器结果。不使用签名密钥、安装目录或游戏素材，也不创建 Release。Actions 产物保留 14 天。
+工作流 `build/ios26-27` 构建同一份源码：iOS 26 和 iOS 27 分别跑模拟器用例，优先 iPhone 16、iPhone 15；云环境没有该型号时选同代 iOS 的可用 iPhone，结果会记实际型号。只有 26 作业生成 arm64 真机 IPA。下载时核对两项作业的结果；成功的真机编译不能代替另一系统的模拟器结果。不使用签名密钥、安装目录或游戏素材，也不创建 Release。Actions 产物保留 14 天。
 
 ## 平台接口
 
