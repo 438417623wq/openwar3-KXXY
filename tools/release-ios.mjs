@@ -11,6 +11,9 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const app = 'Payload/OpenWar3.app';
 const project = join(root, 'ios', 'OpenWar3.xcodeproj');
 const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+const iosTarget = '15.7'; // The iPhone 7 test device runs 15.7.8. Keep the Xcode project and both version stamps together.
+const [major, minor] = iosTarget.split('.').map(Number);
+const minOS = (major << 16) | (minor << 8); // mach-o/loader.h: xxxx.yy.zz
 const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, stdio: 'inherit' });
 const output = (cmd, args) => execFileSync(cmd, args, { maxBuffer: 32 * 1024 * 1024 });
 
@@ -29,6 +32,7 @@ export function checkDeviceExecutable(bytes) {
     if (length < 8 || at + length > end) throw new Error('Invalid Mach-O load command');
     if (cmd === 0x32) {
       if (length < 24 || bytes.readUInt32LE(at + 8) !== 2) throw new Error('Not built for an iPhone device');
+      if (bytes.readUInt32LE(at + 12) !== minOS) throw new Error(`Executable does not target iOS ${iosTarget}`);
       device = true;
     }
     if (cmd === 0x80000028 && length >= 24) entry = true; // LC_MAIN
@@ -75,7 +79,9 @@ function simulator() {
 
 async function build(test) {
   if (process.platform !== 'darwin') throw new Error('Building the iPhone binary needs macOS/Xcode. Use the iOS build workflow (docs/ios.md).');
-  run('pnpm', ['build']);
+  // iOS 15.7.8 has the Safari 15.x WebKit, not the WebKit in the build runner's simulator.
+  // Forward Vite's target through the normal build (including typecheck and cycle checks).
+  run('pnpm', ['run', 'build', '--target', 'safari15.6']);
   const temp = mkdtempSync(join(tmpdir(), 'openwar3-ios-'));
   try {
     const common = ['-project', project, '-scheme', 'OpenWar3', '-derivedDataPath', join(temp, 'build')];
@@ -86,10 +92,12 @@ async function build(test) {
     const built = join(temp, 'build/Build/Products/Release-iphoneos/OpenWar3.app');
     const plist = join(built, 'Info.plist');
     if (output('plutil', ['-extract', 'CFBundleSupportedPlatforms.0', 'raw', '-o', '-', plist]).toString().trim() !== 'iPhoneOS') throw new Error('Not an iPhoneOS app');
+    const stamped = output('plutil', ['-extract', 'MinimumOSVersion', 'raw', '-o', '-', plist]).toString().trim();
+    if (stamped !== iosTarget && stamped !== `${iosTarget}.0`) throw new Error(`Info.plist requires iOS ${stamped}, expected ${iosTarget}`);
     const stage = join(temp, 'Payload');
     mkdirSync(stage);
     run('ditto', ['--norsrc', built, join(stage, 'OpenWar3.app')]);
-    const name = `OpenWar3-KXXY-${version}-ios-unsigned.ipa`;
+    const name = `OpenWar3-KXXY-${version}-ios${iosTarget}-unsigned.ipa`;
     const candidate = join(temp, name);
     run('ditto', ['-c', '-k', '--norsrc', '--keepParent', stage, candidate]);
     const sha = await verifyIpa(candidate);

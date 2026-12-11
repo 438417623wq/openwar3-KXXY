@@ -51,10 +51,10 @@ jobs:
       - id: artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OpenWar3-KXXY-ios-unsigned
+          name: OpenWar3-KXXY-ios15.7-unsigned
           path: |
-            release/OpenWar3-KXXY-*-ios-unsigned.ipa
-            release/OpenWar3-KXXY-*-ios-unsigned.ipa.sha256
+            release/OpenWar3-KXXY-*-ios15.7-unsigned.ipa
+            release/OpenWar3-KXXY-*-ios15.7-unsigned.ipa.sha256
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
