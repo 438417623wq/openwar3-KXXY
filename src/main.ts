@@ -5,6 +5,9 @@ import "@openwar3/ui/ui.css";
 import "./style.css";
 // First, so its capture listener is the page's first: Alt+Enter must reach nothing else.
 import "./ui/fullscreen";
+// Register before the gamepad sees a trusted touch pointer as a real mouse. The native
+// folder chooser keeps its normal tap until mountInstall hands the page to the game.
+import { enableGameTouch } from "./ui/touchControls";
 // …and before any button exists: a press is the left button's (`ow3-alt-press`).
 import "./ui/primaryPress";
 import "./net/wordLists"; // what a multiplayer name and a chat line may say
@@ -1793,6 +1796,7 @@ function mountInstall(load: GateLoad): void {
   ((window as unknown as { openwar3: Record<string, unknown> }).openwar3 ??= {}).vfs = load.vfs;
   gate?.dispose();
   gate = null;
+  enableGameTouch();
   applyMenuCursor(load.vfs); // WC3 human hand cursor in the menus
   applyGameFont(load.vfs); // Friz Quadrata TT, out of the install's own Fonts\ (issue #72)
   // Every `setGameTip` hover hint from here on wears the game's tooltip art (the command card's border strip

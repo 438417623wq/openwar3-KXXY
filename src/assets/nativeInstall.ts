@@ -1,4 +1,5 @@
 import type { PickedInstall, InstallFiles } from "./opfs";
+import { iosMpqFile } from "./iosInstall";
 import { isMpqEraInstall, MPQ_ERA_ORDER } from "../vfs/mpqEra";
 import type { RefusedFolder } from "../vfs/version";
 import {
@@ -21,13 +22,15 @@ import {
 // Only two things come over the preload bridge, and neither is a byte: where the folder is, and
 // a request to ask the player for a new one.
 
-/** What `electron/preload.cjs` exposes. Absent in a browser, which is how the gate tells the
- *  two boots apart. */
+/** The iPhone supplies the picker and its own same-origin install routes, but no desktop
+ *  beacon or updater. A plain browser has no bridge. */
 interface NativeBridge {
+  platform?: "ios";
+  installBase?: "/_ow3install";
   installPath(): Promise<InstalledFolder>;
   pickInstall(): Promise<PickedFolder | null>;
-  servers(): Promise<Array<{ id: string; url: string }>>;
-  onServers(fn: (peers: Array<{ id: string; url: string }>) => void): () => void;
+  servers?(): Promise<Array<{ id: string; url: string }>>;
+  onServers?(fn: (peers: Array<{ id: string; url: string }>) => void): () => void;
   vsync?: {
     get(): Promise<boolean>;
     set(on: boolean): Promise<void>;
@@ -50,7 +53,7 @@ interface NativeBridge {
   saveCustomKeys?(bytes: Uint8Array): Promise<void>;
   /** Keep a map a LAN game handed us in `Maps\Download\`. Absent on a shell older than it. */
   saveMap?(name: string, bytes: Uint8Array): Promise<void>;
-  update: {
+  update?: {
     state(): Promise<UpdateState>;
     download(): Promise<void>;
     install(): Promise<void>;
@@ -151,14 +154,14 @@ export const installUpdate = (): void => void bridge()?.update?.install();
  */
 export function onServersFound(fn: (urls: string[]) => void): () => void {
   const native = bridge();
-  if (!native) return () => {};
+  if (!native?.servers || !native.onServers) return () => {};
   let live = true;
   const stop = native.onServers((peers) => { if (live) fn(peers.map((p) => p.url)); });
   void native.servers().then((peers) => { if (live) fn(peers.map((p) => p.url)); });
   return () => { live = false; stop(); };
 }
 
-/** Running inside the desktop app. */
+/** A shell that remembers the install (desktop or iPhone), rather than the browser picker. */
 export const isDesktopApp = (): boolean => bridge() !== null;
 
 /** Say goodbye before the desktop window closes (`ow3native.onClosing`). A no-op in a browser,
@@ -196,9 +199,7 @@ export async function pickNativeInstall(): Promise<PickedFolder | null> {
   return (await bridge()?.pickInstall()) ?? null;
 }
 
-/** `local` is the scheme's host and means nothing: a `standard` scheme needs an origin, and
- *  there is only ever one install. */
-const fileUrl: FileUrl = (path) => `ow3-install://local/file?path=${encodeURIComponent(path)}`;
+const DESKTOP_INSTALL_BASE = "ow3-install://local";
 
 /**
  * Read the remembered folder into the same `PickedInstall` the browser's picker produces, so
@@ -210,7 +211,11 @@ const fileUrl: FileUrl = (path) => `ow3-install://local/file?path=${encodeURICom
  * megabytes on a list — where the browser's picker, whose `File`s are handles, spends none.
  */
 export async function loadNativeInstall(): Promise<PickedInstall> {
-  const res = await fetch("ow3-install://local/manifest.json");
+  const native = bridge();
+  const ios = native?.platform === "ios";
+  const base = ios ? native.installBase ?? "/_ow3install" : DESKTOP_INSTALL_BASE;
+  const fileUrl: FileUrl = (path) => `${base}/file?path=${encodeURIComponent(path)}`;
+  const res = await fetch(`${base}/manifest.json`);
   // The shell sends its reason as the body (electron/install.mjs `serveInstall`).
   if (!res.ok) throw new Error((await res.text().catch(() => "")) || `The install could not be read (${res.status}).`);
   const manifest = (await res.json()) as InstallManifest;
@@ -224,8 +229,13 @@ export async function loadNativeInstall(): Promise<PickedInstall> {
   // launcher's (src/vfs/mpqEra.ts).
   const mpqEra = isMpqEraInstall(manifest.archives);
   if (mpqEra) {
+    if (ios && !manifest.sizes) throw new Error("Missing archive sizes in the iPhone install manifest.");
     for (const name of manifest.archives) {
-      if ((MPQ_ERA_ORDER as readonly string[]).includes(name.toLowerCase())) files.set(name.toLowerCase(), await fetchInstallFile(fileUrl, name));
+      const key = name.toLowerCase();
+      if (!(MPQ_ERA_ORDER as readonly string[]).includes(key)) continue;
+      // On iPhone a missing individual size is an error too, never permission to GET
+      // the archive. Desktop keeps its original File even if the manifest contains sizes.
+      files.set(key, ios ? iosMpqFile(fileUrl, name, manifest.sizes![name]) : await fetchInstallFile(fileUrl, name));
     }
   }
 
@@ -235,10 +245,9 @@ export async function loadNativeInstall(): Promise<PickedInstall> {
 
   // The hotkey editor's Save goes back through the SHELL, which knows the folder: the page has
   // no path to name, and `ow3-install://` is a read-only scheme on purpose (electron/install.mjs).
-  const native = bridge();
   const saveCustomKeys = native?.saveCustomKeys ? (bytes: Uint8Array) => native.saveCustomKeys!(bytes) : undefined;
   // …and so does a map a LAN game hands us (assets/downloadedMaps.ts), for the same reason.
   const saveMap = native?.saveMap ? (name: string, bytes: Uint8Array) => native.saveMap!(name, bytes) : undefined;
 
-  return { files, casc: manifest.casc && !mpqEra ? await fetchCasc(fileUrl, manifest.casc) : null, customKeys, saveCustomKeys, saveMap };
+  return { files, casc: manifest.casc && !mpqEra ? await fetchCasc(fileUrl, manifest.casc, ios) : null, customKeys, saveCustomKeys, saveMap };
 }

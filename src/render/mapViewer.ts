@@ -175,7 +175,8 @@ import { installModelLod } from "./modelLod";
 import { Occlusion, type OccluderWidget } from "./occlusion";
 import { edgeScrollScale, keyScrollScale } from "./scrollOptions";
 import { ZOOM_MIN_DISTANCE, zoomMax, zoomSteps } from "./zoomRange";
-import { centreGamepadCursor, gamepadPan, setGamepadHost } from "../ui/gamepad";
+import { centreGamepadCursor, gamepadPan, replayingTouch, setGamepadHost } from "../ui/gamepad";
+import { touchControlsOn } from "../ui/touchControls";
 import { setMouseConfine } from "../ui/mouseConfine";
 import { TerrainCull } from "./terrainCull";
 import type { PickVolume } from "./modelCollision";
@@ -21150,6 +21151,7 @@ export class MapViewerScene {
       // it, and in WC3 the view scrolls under the silhouette while you do (the ghost is
       // re-seated under the cursor every frame, so it rides along).
       this.pointerInWindow &&
+      !touchControlsOn() && // a finger lifted at the edge must not leave the camera scrolling
       !document.body.classList.contains("game-menu-open");
     let dx = 0;
     let dy = 0;
@@ -21818,7 +21820,9 @@ export class MapViewerScene {
     // Left-drag rotates the camera; a left-click (no drag) selects a unit;
     // right-click issues a move order for the selection.
     this.on(c, "pointerdown", (e: PointerEvent) => {
-      c.setPointerCapture(e.pointerId);
+      // A finger replay has its own capture in virtualMouse; WKWebView may have no native
+      // mouse pointer 1, in which case setPointerCapture throws before the press can act.
+      if (!replayingTouch()) c.setPointerCapture(e.pointerId);
       this.sounds?.unlock(); // browsers gate audio until the first user gesture
       // EnableUserControl(false) — a cinematic owns the mouse (7.24). No selecting, no
       // orders, no drag-pan; the shot is the script's to compose.
@@ -21900,7 +21904,7 @@ export class MapViewerScene {
     this.on(c, "pointerup", (e: PointerEvent) => {
       // Release capture only once ALL buttons are up, so a second button's release
       // can't strand the primary button's pointerup off-target (stuck marquee).
-      if (e.buttons === 0) c.releasePointerCapture(e.pointerId);
+      if (e.buttons === 0 && !replayingTouch()) c.releasePointerCapture(e.pointerId);
       if (e.button === 1) this.midPanning = false;
       if (e.button === 0) {
         const wasDragging = this.dragging;
@@ -21929,7 +21933,9 @@ export class MapViewerScene {
           // Modifiers: Shift = add/remove from group; Ctrl or a double-click =
           // select all on-screen units of the same type.
           const t = performance.now();
-          const dbl = t - this.lastClickAt < 350 && Math.hypot(e.offsetX - this.lastClickX, e.offsetY - this.lastClickY) < 8;
+          // A touch replay timed the pair from the fingers' own timestamps. A slow frame
+          // delivering two separate taps together must not promote them to a double-click.
+          const dbl = replayingTouch() ? e.detail >= 2 : t - this.lastClickAt < 350 && Math.hypot(e.offsetX - this.lastClickX, e.offsetY - this.lastClickY) < 8;
           this.lastClickAt = t;
           this.lastClickX = e.offsetX;
           this.lastClickY = e.offsetY;

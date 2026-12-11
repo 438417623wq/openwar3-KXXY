@@ -1,0 +1,284 @@
+import XCTest
+import UIKit
+import WebKit
+@testable import OpenWar3
+
+// A pair of archive NAMES, not Warcraft data. The unequal guards catch returning the
+// prefix (or applying the range twice); NUL and 0xff catch a text/UTF-8 round trip.
+private let archive = Data([0x71, 0x72, 0x00, 0xff, 0x80, 0x41, 0x7f, 0x73, 0x74])
+private let expectedSlice = Data([0x00, 0xff, 0x80, 0x41])
+
+private final class Fixture {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let suite: String
+    let defaults: UserDefaults
+    let store: InstallStore
+    var install: URL { root.appendingPathComponent("Classic", isDirectory: true) }
+    var web: URL { root.appendingPathComponent("web", isDirectory: true) }
+
+    init() throws {
+        let suite = "dev.openwar3.tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        self.suite = suite
+        self.defaults = defaults
+        self.store = InstallStore(defaults: defaults)
+        for path in ["Classic/Maps/Test", "web/assets"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(path), withIntermediateDirectories: true)
+        }
+        try archive.write(to: install.appendingPathComponent("War3.mpq"))
+        try Data([0x42]).write(to: install.appendingPathComponent("War3x.mpq"))
+        try Data([0x53]).write(to: install.appendingPathComponent("Maps/Test/Local.w3x"))
+        try Data([0x64]).write(to: install.appendingPathComponent("unlisted.txt"))
+        try Data("<!doctype html><title>Fixture</title><script src='/assets/probe.js'></script>".utf8)
+            .write(to: web.appendingPathComponent("index.html"))
+        try Data("document.documentElement.dataset.earlyPlatform = window.ow3native?.platform ?? 'missing'".utf8)
+            .write(to: web.appendingPathComponent("assets/probe.js"))
+    }
+
+    func remove() throws {
+        defaults.removePersistentDomain(forName: suite)
+        try FileManager.default.removeItem(at: root)
+    }
+}
+
+private struct CheckError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+final class OpenWar3Tests: XCTestCase {
+    // Async XCTest methods yield the main run loop to the listener, WebKit, and Files. No
+    // blocking wait in setUp, tearDown, a navigation delegate or a JS completion handler.
+    private func fixture(selected: Bool = false) async throws -> Fixture {
+        let f = try Fixture()
+        addTeardownBlock { try f.remove() }
+        if selected { _ = try XCTUnwrap(f.store.select(f.install)["path"] as? String) }
+        return f
+    }
+
+    func testStoreManifestBookmarkAndBytes() async throws {
+        let f = try await fixture()
+        XCTAssertEqual(f.store.remembered()["valid"] as? Bool, false)
+        XCTAssertNotNil(try f.store.select(f.install)["path"] as? String)
+        let restored = InstallStore(defaults: f.defaults)
+        XCTAssertEqual(restored.remembered()["valid"] as? Bool, true)
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: restored.manifest()) as? [String: Any])
+        XCTAssertEqual(Set(manifest["archives"] as? [String] ?? []), ["War3.mpq", "War3x.mpq"])
+        XCTAssertEqual((manifest["sizes"] as? [String: Int])?["War3.mpq"], archive.count)
+        XCTAssertEqual(manifest["maps"] as? [String], ["Maps\\Test\\Local.w3x"])
+        XCTAssertThrowsError(try restored.open("unlisted.txt"))
+        let file = try restored.open("War3.mpq")
+        defer { try? file.handle.close() }
+        XCTAssertEqual(file.size, Int64(archive.count))
+        XCTAssertTrue(file.requiresRange)
+        try file.handle.seek(toOffset: 2)
+        XCTAssertEqual(try file.handle.read(upToCount: 4), expectedSlice)
+        // Removing a required archive isn't a first run: the folder can be chosen again.
+        try FileManager.default.removeItem(at: f.install.appendingPathComponent("War3x.mpq"))
+        let changed = restored.remembered()
+        XCTAssertEqual(changed["present"] as? Bool, true)
+        XCTAssertEqual(changed["valid"] as? Bool, false)
+        XCTAssertNotNil(changed["path"] as? String)
+    }
+
+    func testAuthenticatedLoopbackAndRangedReads() async throws {
+        let f = try await fixture(selected: true)
+        let server = GameServer(webRoot: f.web, store: f.store)
+        defer { server.stop() }
+        let base: URL = try await withCheckedThrowingContinuation { c in
+            server.start(port: 0) { c.resume(with: $0) }
+        }
+        let origin = try XCTUnwrap(GameOrigin(base, requestedPort: 0))
+        XCTAssertFalse(origin.allowsDocument(URL(string: "\(origin.address)/_ow3install/manifest.json")))
+        XCTAssertFalse(origin.allowsDocument(URL(string: "https://127.0.0.1:\(origin.port)/")))
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForRequest = 10
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        func read(_ route: String, method: String = "GET", authenticated: Bool = true,
+                  range: String? = nil) async throws -> (Data, HTTPURLResponse) {
+            let url = try XCTUnwrap(URL(string: route, relativeTo: base)?.absoluteURL)
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.httpMethod = method
+            if authenticated { request.setValue("ow3_ios_session=" + server.token, forHTTPHeaderField: "Cookie") }
+            if let range = range { request.setValue(range, forHTTPHeaderField: "Range") }
+            let (data, response) = try await session.data(for: request)
+            return (data, try XCTUnwrap(response as? HTTPURLResponse))
+        }
+        for route in ["/", "/_ow3install/manifest.json"] {
+            let (_, denied) = try await read(route, authenticated: false)
+            XCTAssertTrue((400..<500).contains(denied.statusCode), "Unauthenticated \(route): \(denied.statusCode)")
+        }
+        let (manifest, listed) = try await read("/_ow3install/manifest.json")
+        XCTAssertEqual(listed.statusCode, 200)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: manifest) as? [String: Any])
+        XCTAssertEqual((json["sizes"] as? [String: Int])?["War3.mpq"], archive.count)
+        let file = "/_ow3install/file?path=War3.mpq"
+        let (_, head) = try await read(file, method: "HEAD")
+        XCTAssertEqual(head.statusCode, 200)
+        XCTAssertEqual(head.value(forHTTPHeaderField: "X-OW3-Size") ?? head.value(forHTTPHeaderField: "Content-Length"), String(archive.count))
+        let (slice, partial) = try await read(file + "&offset=2&length=4")
+        XCTAssertEqual(partial.statusCode, 200)
+        XCTAssertEqual(slice, expectedSlice)
+        let (ranged, response) = try await read(file, range: "bytes=2-5")
+        XCTAssertEqual(response.statusCode, 206)
+        XCTAssertEqual(response.value(forHTTPHeaderField: "Content-Range"), "bytes 2-5/\(archive.count)")
+        XCTAssertEqual(ranged, expectedSlice)
+        let (queryBytes, queryRange) = try await read(file + "&range=2-5")
+        XCTAssertEqual(queryRange.statusCode, 206)
+        XCTAssertEqual(queryRange.value(forHTTPHeaderField: "Content-Range"), "bytes 2-5/\(archive.count)")
+        XCTAssertEqual(queryBytes, expectedSlice)
+        let (_, wholeArchive) = try await read(file)
+        XCTAssertEqual(wholeArchive.statusCode, 416, "Never serve a whole MPQ to a ranged reader")
+        let (_, invalid) = try await read(file + "&offset=9&length=1")
+        XCTAssertEqual(invalid.statusCode, 416)
+    }
+
+    @MainActor private func until<T>(_ description: String, seconds: TimeInterval = 25,
+                                     _ probe: () async throws -> T?) async throws -> T {
+        let deadline = ProcessInfo.processInfo.systemUptime + seconds
+        repeat {
+            if let value = try await probe() { return value }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        throw CheckError(message: "Timed out waiting for \(description)")
+    }
+
+    @MainActor private func page(_ host: GameViewController) async throws -> WKWebView {
+        try await until("bundled HTTP document") {
+            if let reason = host.stoppedMessage { throw CheckError(message: reason) }
+            guard let web = host.webView, web.url?.scheme == "http", !web.isLoading else { return nil }
+            let ready = try await web.evaluateJavaScript("document.readyState === 'complete' && location.protocol === 'http:'")
+            return ready as? Bool == true ? web : nil
+        }
+    }
+
+    @MainActor private func show(_ controller: GameViewController) async throws -> UIWindow {
+        // Hosted tests may start before the app's scene has connected. Wait for it rather
+        // than creating a scene-less window (UIKit cannot present a document picker there).
+        let scene: UIWindowScene = try await until("test host scene") {
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }
+        }
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        addTeardownBlock {
+            await MainActor.run {
+                controller.stop()
+                window.isHidden = true
+                window.rootViewController = nil
+                previous?.makeKeyAndVisible()
+            }
+        }
+        return window
+    }
+
+    @MainActor func testWebKitDocumentStartFetchSyncXHRAndStableOrigin() async throws {
+        let f = try await fixture(selected: true)
+        let storage = WKWebsiteDataStore.nonPersistent()
+        func host() -> GameViewController {
+            GameViewController(webRoot: f.web, store: f.store, defaults: f.defaults, makeDataStore: { storage })
+        }
+        let first = host()
+        let window = try await show(first)
+        let web = try await page(first)
+        let url = try XCTUnwrap(web.url)
+        let port = try XCTUnwrap(url.port)
+        XCTAssertEqual(f.defaults.integer(forKey: GameViewController.portKey), port)
+        // Use the exact binary path in src/assets/androidInstall.ts, including the *sync*
+        // overrideMimeType and masking of x-user-defined characters, not URLSession as a proxy.
+        _ = try await web.evaluateJavaScript("""
+            void (async () => {
+              try {
+                const n = window.ow3native, folder = await n.installPath();
+                const part = n.installBase + '/file?path=War3.mpq&offset=2&length=4';
+                const response = await fetch(part), bytes = new Uint8Array(await response.arrayBuffer());
+                const xhr = new XMLHttpRequest(); xhr.open('GET', part, false);
+                xhr.overrideMimeType('text/plain; charset=x-user-defined'); xhr.send();
+                localStorage.setItem('fixture-key', 'survives');
+                window.probeResult = {early: document.documentElement.dataset.earlyPlatform,
+                  origin: location.origin, base: n.installBase, valid: folder.valid, servers: await n.servers(),
+                  http: response.status, asyncBytes: Array.from(bytes), syncHttp: xhr.status,
+                  syncBytes: Array.from(xhr.responseText, c => c.charCodeAt(0) & 255),
+                  cookieHidden: !document.cookie.includes('ow3_ios_session'), unsub: typeof n.onServers(() => {})};
+              } catch (e) { window.probeResult = {error: String(e)}; }
+            })()
+            """)
+        let result: [String: Any] = try await until("both JS readers") {
+            try await web.evaluateJavaScript("window.probeResult || null") as? [String: Any]
+        }
+        XCTAssertNil(result["error"], String(describing: result["error"]))
+        XCTAssertEqual(result["early"] as? String, "ios")
+        XCTAssertEqual(result["origin"] as? String, "http://127.0.0.1:\(port)")
+        XCTAssertEqual(result["base"] as? String, "/_ow3install")
+        XCTAssertEqual(result["valid"] as? Bool, true)
+        XCTAssertEqual((result["servers"] as? [Any])?.count, 0)
+        XCTAssertEqual(result["unsub"] as? String, "function")
+        XCTAssertEqual(result["cookieHidden"] as? Bool, true)
+        XCTAssertEqual(result["http"] as? Int, 200)
+        XCTAssertEqual(result["syncHttp"] as? Int, 200)
+        XCTAssertEqual(result["asyncBytes"] as? [Int], expectedSlice.map(Int.init))
+        XCTAssertEqual(result["syncBytes"] as? [Int], expectedSlice.map(Int.init))
+
+        // The old listener is still the peer occupying the saved port. A second boot must
+        // fail closed, not send a cookie/request there, nor silently change storage origin.
+        let blocked = host()
+        blocked.loadViewIfNeeded()
+        let reason: String = try await until("occupied saved port refusal") { blocked.stoppedMessage }
+        XCTAssertTrue(reason.contains(String(port)), reason)
+        XCTAssertNil(blocked.webView)
+        XCTAssertEqual(f.defaults.integer(forKey: GameViewController.portKey), port)
+        first.stop()
+        let second = host()
+        defer { second.stop() }
+        window.rootViewController = second
+        let reopened = try await page(second)
+        XCTAssertEqual(reopened.url?.port, port)
+        let stored = try await reopened.evaluateJavaScript("localStorage.getItem('fixture-key')")
+        XCTAssertEqual(stored as? String, "survives")
+    }
+
+    @MainActor func testBundledDistGateOpensFolderPickerAndCanCancel() async throws {
+        let f = try await fixture()
+        let dist = try XCTUnwrap(Bundle.main.url(forResource: "dist", withExtension: nil))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dist.appendingPathComponent("index.html").path))
+        let host = GameViewController(webRoot: dist, store: f.store, defaults: f.defaults,
+                                      makeDataStore: { .nonPersistent() })
+        _ = try await show(host)
+        let web = try await page(host)
+        // Real compiled dist, no fake WebGL and no injected gate/HTML. A headless simulator
+        // which explicitly reaches the engine's no-GPU screen still ran its entry module.
+        let gate: String = try await until("real dist load gate", seconds: 35) {
+            try await web.evaluateJavaScript("""
+                document.querySelector('.no-webgl') ? 'no-webgl' :
+                document.querySelector('.load-gate-action .ow3-glue-btn:not(:disabled)') ? 'ready' : null
+                """) as? String
+        }
+        if gate == "no-webgl" { throw XCTSkip("The actual game reports no usable WebGL on this simulator.") }
+        _ = try await web.evaluateJavaScript("document.querySelector('.load-gate-action .ow3-glue-btn:not(:disabled)').click()")
+        let picker: UIDocumentPickerViewController = try await until("native folder chooser") {
+            guard let picker = host.presentedViewController as? UIDocumentPickerViewController,
+                  picker.viewIfLoaded?.window != nil, !picker.isBeingPresented else { return nil }
+            return picker
+        }
+        XCTAssertFalse(picker.allowsMultipleSelection)
+        picker.delegate?.documentPickerWasCancelled?(picker)
+        picker.dismiss(animated: false)
+        let _: Bool = try await until("retryable gate after cancellation") {
+            guard host.presentedViewController == nil else { return nil }
+            let ok = try await web.evaluateJavaScript("""
+                !!document.querySelector('.load-gate [role=status]:not(.error)')?.textContent &&
+                !!document.querySelector('.load-gate-action .ow3-glue-btn:not(:disabled)')
+                """)
+            return ok as? Bool == true ? true : nil
+        }
+        _ = try await web.evaluateJavaScript("document.querySelector('.load-gate-action .ow3-glue-btn:not(:disabled)').click()")
+        let _: UIDocumentPickerViewController = try await until("folder chooser reopened") {
+            host.presentedViewController as? UIDocumentPickerViewController
+        }
+    }
+}

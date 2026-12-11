@@ -22,7 +22,7 @@ import { CONSOLE_BAND_H, type ConsoleResources } from "./consoleUi";
 import { VoiceHud, type VoiceEntry } from "./voiceHud";
 import { UI_HEIGHT, UI_WIDTH } from "./fdf/layout";
 import { MinimapModel } from "./minimapModel";
-import { gamepadPaired, isHovered } from "./gamepad";
+import { gamepadPaired, isHovered, replayingTouch } from "./gamepad";
 import { setGameTip } from "./gameTip";
 import { HERO_LEVEL_FX_OVERHANG, HeroLevelFx } from "./heroLevelFx";
 import { MODAL_FX_OVERHANG, ModalButtonFx } from "./modalButtonFx";
@@ -2881,7 +2881,7 @@ export class GameHud {
       // drags — a ping, an order and a right-click have all returned above, and each of those
       // is a one-shot gesture in the real game too.
       this.minimapDrag = e.pointerId;
-      view.setPointerCapture(e.pointerId);
+      if (!replayingTouch()) view.setPointerCapture(e.pointerId);
     });
     view.addEventListener("pointermove", (e) => {
       if (this.minimapDrag !== e.pointerId) return;
@@ -3443,16 +3443,18 @@ export class GameHud {
           return;
         }
       }
-      this.portrait.setPointerCapture(e.pointerId);
+      if (!replayingTouch()) this.portrait.setPointerCapture(e.pointerId);
       this.driver.focusSelected(true);
     });
-    this.portrait.addEventListener("pointerup", () => {
+    const releasePortrait = (): void => {
       if (aimed) {
         aimed = false;
         return;
       }
       this.driver.focusSelected(false);
-    });
+    };
+    this.portrait.addEventListener("pointerup", releasePortrait);
+    this.portrait.addEventListener("pointercancel", () => { if (replayingTouch()) releasePortrait(); });
 
     this.selHpText = document.createElement("div");
     this.selHpText.className = "hud-hp-value";

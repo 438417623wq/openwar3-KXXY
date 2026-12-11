@@ -1042,6 +1042,10 @@ const pressedOn = new Map<number, Element>();
 export interface Mods { shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean }
 const NO_MODS: Mods = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
 let mods: Mods = NO_MODS;
+// Only while a finger's gesture is replayed. WKWebView need not have an active mouse ID to
+// capture; the drawn cursor already captures it. Real mouse and pad events keep their defaults.
+let fingerMouse = false;
+export const replayingTouch = (): boolean => fingerMouse;
 /** The `movementX`/`movementY` the next dispatched event carries — non-zero only on a move. */
 let movement: [number, number] = [0, 0];
 
@@ -1085,7 +1089,9 @@ function releaseAt(b: number, m: Mods, clicks: number, contextMenu: boolean): vo
   heldMask &= ~(BUTTON_BIT[b] ?? 0);
   const upAt = captureEl ?? hit(cx, cy) ?? under;
   if (heldMask === 0) captureEl = null;
-  upAt.dispatchEvent(pointerEvent("pointerup", b));
+  // A double tap has already been timed from the touch events; carry its count to the
+  // world's pointerup selection handler as well as the HUD's click/dblclick below.
+  upAt.dispatchEvent(pointerEvent("pointerup", b, null, true, fingerMouse ? clicks : 0));
   upAt.dispatchEvent(mouseEvent("mouseup", b, null, true, true, clicks));
   // The click lands on the nearest element both ends of it share, as it does for a mouse.
   const end = hit(cx, cy);
@@ -1126,6 +1132,32 @@ export const virtualMouse = {
       for (const b of [...pressedOn.keys()]) releaseAt(b, NO_MODS, 0, false);
       hideCursor();
     });
+  },
+  /** A gesture and the synchronous mouse handlers it invokes share a dispatch scope. */
+  fromTouch(fn: () => void): void {
+    const previous = fingerMouse;
+    fingerMouse = true;
+    try { fn(); } finally { fingerMouse = previous; }
+  },
+  /** Hit-test past the veil, just as the ensuing click will (touchControls.ts). */
+  targetAt: hit,
+  /** A finger lands at an absolute point. The middle-button pan reads the movement deltas. */
+  moveTo(x: number, y: number, mx?: number, my?: number): void {
+    relayingMouse(() => {
+      if (!cursorOn) showCursor();
+      if (focusOn) leaveFocus();
+      moveCursor(x, y, mx, my);
+    });
+  },
+  /** A system interruption is not a release that commits a selection or clicks a button. */
+  cancel(b: number): void {
+    const under = pressedOn.get(b);
+    if (!under) return;
+    const target = captureEl ?? under;
+    pressedOn.delete(b);
+    heldMask &= ~(BUTTON_BIT[b] ?? 0);
+    if (!heldMask) captureEl = null;
+    relayingMouse(() => target.dispatchEvent(pointerEvent("pointercancel", b)));
   },
   moveBy(dx: number, dy: number, m: Mods): void {
     relayingMouse(() => {

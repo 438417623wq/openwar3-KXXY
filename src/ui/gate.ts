@@ -225,10 +225,15 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
     if (native) {
       // The shell's own folder dialog, and it refuses a folder that is not an install before
       // anything is mounted — so "that is not it" arrives at the moment of choosing.
-      const picked = await pickNativeInstall();
-      if (picked?.refused) return fail(refusedFolderMessage(picked.refused));
-      if (!picked?.path) { status.textContent = "No Warcraft III folder selected."; return; }
-      return mount(loadNativeInstall);
+      try {
+        const picked = await pickNativeInstall();
+        if (picked?.refused) return fail(refusedFolderMessage(picked.refused));
+        if (!picked?.path) { status.textContent = "No Warcraft III folder selected."; return; }
+        return mount(loadNativeInstall);
+      } catch (err) {
+        idleLabel = "Choose Warcraft III Folder";
+        return fail(`Couldn't open that folder: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
     const install = await pickInstall();
     if (!install) { status.textContent = "No folder selected."; return; }

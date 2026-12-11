@@ -45,6 +45,16 @@
   box-shadow: 0 0 4px rgba(216, 180, 90, 0.6);
 }
 
+/* iOS game gestures (ui/touchControls.ts); never applied at the native folder picker. */
+html.touch-controls,
+html.touch-controls body {
+  touch-action: none;
+  overscroll-behavior: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 html, body {
   margin: 0;
   height: 100%;

@@ -1,4 +1,5 @@
 import { MpqDataSource } from "./mpq";
+import { RangedMpqDataSource, type RangedInstallFile } from "./rangedMpq";
 import { type DataSource, type LoadProgress, normalizeMpqPath } from "./types";
 
 // An MPQ-era install (every build before 1.30), mounted as the game mounted it (issue #319).
@@ -43,13 +44,13 @@ const TILESET_PATH = /^([a-z])\.mpq:(.+)$/i;
 
 export class MpqEraDataSource implements DataSource {
   /** Highest priority first. */
-  private layers: MpqDataSource[] = [];
+  private layers: DataSource[] = [];
   /** Tileset letter → its nested archives, highest parent first; opened on first use. */
   private tilesets = new Map<string, MpqDataSource[]>();
   /** The archives mounted, lowest first, as the folder spells them. */
   mounted: string[] = [];
 
-  static async open(files: Map<string, { name?: string; arrayBuffer(): Promise<ArrayBuffer> }>, onProgress?: LoadProgress): Promise<MpqEraDataSource> {
+  static async open(files: Map<string, RangedInstallFile & { name?: string; arrayBuffer(): Promise<ArrayBuffer> }>, onProgress?: LoadProgress): Promise<MpqEraDataSource> {
     const source = new MpqEraDataSource();
     const byName = new Map([...files].map(([key, file]) => [key.toLowerCase(), file]));
     const present = MPQ_ERA_ORDER.filter((name) => byName.has(name));
@@ -57,7 +58,9 @@ export class MpqEraDataSource implements DataSource {
       const file = byName.get(name)!;
       const label = file.name ?? name;
       onProgress?.(`Mounting ${label}…`, i / present.length);
-      source.layers.unshift(new MpqDataSource(label, new Uint8Array(await file.arrayBuffer())));
+      source.layers.unshift(file.mpqReader
+        ? await RangedMpqDataSource.open(label, file.mpqReader)
+        : new MpqDataSource(label, new Uint8Array(await file.arrayBuffer())));
       source.mounted.push(label);
     }
     if (!source.layers.length) throw new Error("No Warcraft III archives in this folder.");
@@ -88,7 +91,7 @@ export class MpqEraDataSource implements DataSource {
   }
 
   /** The sources to ask for `path`, and the name to ask them for. */
-  private route(path: string): { sources: MpqDataSource[]; name: string } {
+  private route(path: string): { sources: DataSource[]; name: string } {
     const m = TILESET_PATH.exec(normalizeMpqPath(path));
     return m ? { sources: this.tileset(m[1]), name: m[2] } : { sources: this.layers, name: path };
   }
@@ -108,9 +111,16 @@ export class MpqEraDataSource implements DataSource {
   }
 
   async read(path: string): Promise<Uint8Array> {
-    const bytes = this.rawBytes(path);
-    if (!bytes) throw new Error(`${this.label}: file not found: ${path}`);
-    return bytes;
+    const { sources, name } = this.route(path);
+    for (const source of sources) {
+      if (source instanceof RangedMpqDataSource) {
+        if (source.exists(name)) return source.read(name); // fetch, not sync XHR
+      } else {
+        const bytes = source.rawBytes(name);
+        if (bytes) return bytes;
+      }
+    }
+    throw new Error(`${this.label}: file not found: ${path}`);
   }
 
   private names: string[] | null = null;

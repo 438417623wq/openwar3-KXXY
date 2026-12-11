@@ -1,0 +1,65 @@
+name: iOS unsigned device build
+
+on:
+  push:
+    branches: [build/ios-v1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-device-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 55
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - name: Test the install contract without game files
+        run: |
+          pnpm exec tsc -p tools/tsconfig.casc.json
+          node tools/ios-install-bridge-test.cjs
+          node tools/ios-touch-controls-test.cjs
+          node tools/ios-ipa-test.mjs
+      - name: Test on the simulator, then build for iPhone hardware
+        run: |
+          set -o pipefail
+          pnpm dist:ios --test 2>&1 | tee "$RUNNER_TEMP/ios-build.log"
+      - name: Report Apple toolchain errors
+        if: failure()
+        run: |
+          if test -f "$RUNNER_TEMP/ios-build.log"; then
+            printf '### Build diagnostics\n```text\n' >> "$GITHUB_STEP_SUMMARY"
+            { grep -Ei 'error:|test case.*failed|fatal error|test failed|command failed' "$RUNNER_TEMP/ios-build.log" || true; } | tail -40 >> "$GITHUB_STEP_SUMMARY"
+            printf '```\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - id: artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWar3-KXXY-ios-unsigned
+          path: |
+            release/OpenWar3-KXXY-*-ios-unsigned.ipa
+            release/OpenWar3-KXXY-*-ios-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - name: Report the verified download
+        env:
+          ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
+        run: |
+          printf 'Unsigned iPhone device build: [Download IPA + SHA-256](%s)\n\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf '```text\n%s\n```\n' "$(cat release/*.ipa.sha256)" >> "$GITHUB_STEP_SUMMARY"

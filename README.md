@@ -27,6 +27,9 @@ beside Reforged. Whatever the build, the game data is brought to the current bal
 Download the desktop app from [Releases](../../releases), run it, and point it at your Warcraft III
 folder. It remembers the folder and updates itself.
 
+For the unsigned iPhone test build, personal signing and importing your own install, see
+[the iOS guide](docs/ios.md).
+
 From source:
 
 ```bash

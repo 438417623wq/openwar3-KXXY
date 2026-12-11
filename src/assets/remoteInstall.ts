@@ -16,6 +16,8 @@ import { decodeGameText } from "../vfs/gameText";
  *  paths speak WC3's `\` separator so they can key `InstallFiles` verbatim. */
 export interface InstallManifest {
   archives: string[];
+  /** Actual archive names → byte lengths. Required for the iPhone's ranged MPQ handles. */
+  sizes?: Record<string, number>;
   maps: string[];
   /** Present when the install is 1.30+ (issue #102); null for an MPQ-era one. */
   casc: CascManifest | null;
@@ -55,27 +57,86 @@ export const fetchInstallText = async (url: FileUrl, path: string): Promise<stri
 export const fetchInstallGameText = async (url: FileUrl, path: string): Promise<string> =>
   decodeGameText(await fetchInstallBytes(url, path));
 
-/**
- * A `data.NNN` read in ranges instead of whole. Both servers honour `Range`, so the mount slices
- * a gigabyte file the same way it slices a picked `File` — the alternative, reading 1.7 GB per
- * boot, is not one.
- */
-export async function rangedReader(url: FileUrl, path: string): Promise<ByteReader> {
-  const head = await fetch(url(path), { method: "HEAD" });
+/** Validate half-open byte ranges before doing any I/O. */
+export function checkInstallRange(path: string, size: number, start: number, end: number): void {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > size) {
+    throw new Error(`${path}: invalid archive byte range [${start},${end}) of ${size}`);
+  }
+}
+
+/** MPQ offset/length is a distinct 200 resource; a CASC range is partial content. */
+export function isInstallSlice(status: number, header: (key: string) => string | null, length: number, contentRange: string | null = null): boolean {
+  const declared = header("content-length");
+  return status === (contentRange === null ? 200 : 206) && header("content-range") === contentRange &&
+    (declared === null || (/^\d+$/.test(declared) && Number(declared) === length));
+}
+
+/** A server ignoring a slice could send gigabytes. Reject its headers before consuming the
+ *  body and, even without Content-Length, never buffer more than the requested bytes. */
+export async function readInstallSlice(res: Response, path: string, length: number, contentRange?: string): Promise<Uint8Array> {
+  if (!isInstallSlice(res.status, (key) => res.headers.get(key), length, contentRange)) {
+    void res.body?.cancel().catch(() => {});
+    throw new Error(`${path}: invalid range response (${res.status}, expected ${contentRange ?? `${length} bytes`})`);
+  }
+  const stream = res.body?.getReader();
+  if (!stream) throw new Error(`${path}: missing range response body`);
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  try {
+    for (;;) {
+      const { done, value } = await stream.read();
+      if (done) break;
+      if (value.length > length - at) {
+        void stream.cancel().catch(() => {});
+        throw new Error(`${path}: oversized range response`);
+      }
+      bytes.set(value, at);
+      at += value.length;
+    }
+  } finally { stream.releaseLock(); }
+  if (at !== length) throw new Error(`${path}: truncated range response`);
+  return bytes;
+}
+
+/** A CASC `data.NNN`, often a gigabyte (docs/casc.md). The desktop scheme and dev server
+ *  take an HTTP Range header; the iPhone advertises query ranges on HEAD instead. */
+export async function rangedReader(url: FileUrl, path: string, requireQuery = false): Promise<ByteReader> {
+  const file = url(path);
+  const head = await fetch(file, { method: "HEAD" });
   if (!head.ok) throw new Error(`${path}: ${head.status} ${head.statusText}`);
-  const size = Number(head.headers.get("content-length") ?? 0);
+  if (head.headers.get("x-ow3-ranges") !== "query") {
+    if (requireQuery) throw new Error(`${path}: missing query range support`);
+    // No query contract was advertised: leave the desktop scheme and dev server's
+    // ordinary HEAD + HTTP Range path alone (electron/install.mjs).
+    return {
+      size: Number(head.headers.get("content-length") ?? 0),
+      slice: async (start, end) => {
+        const res = await fetch(file, { headers: { Range: `bytes=${start}-${end - 1}` } });
+        if (!res.ok) throw new Error(`${path} [${start},${end}): ${res.status}`);
+        return new Uint8Array(await res.arrayBuffer());
+      },
+    };
+  }
+  // Content-Length may describe the empty HEAD body, not the file.
+  const rawSize = head.headers.get("x-ow3-size");
+  const size = Number(rawSize);
+  if (head.status !== 200 || !rawSize || !/^\d+$/.test(rawSize) || !Number.isSafeInteger(size) || size <= 0) {
+    throw new Error(`${path}: invalid data file size`);
+  }
   return {
     size,
     slice: async (start, end) => {
-      const res = await fetch(url(path), { headers: { Range: `bytes=${start}-${end - 1}` } });
-      if (!res.ok) throw new Error(`${path} [${start},${end}): ${res.status}`);
-      return new Uint8Array(await res.arrayBuffer());
+      checkInstallRange(path, size, start, end);
+      if (start === end) return new Uint8Array();
+      const range = `${start}-${end - 1}`;
+      const res = await fetch(`${file}${file.includes("?") ? "&" : "?"}range=${range}`);
+      return readInstallSlice(res, path, end - start, `bytes ${range}/${size}`);
     },
   };
 }
 
 /** The CASC pieces the mount needs. The `data.NNN` files stay remote and ranged. */
-export async function fetchCasc(url: FileUrl, manifest: CascManifest): Promise<CascFiles> {
+export async function fetchCasc(url: FileUrl, manifest: CascManifest, requireQuery = false): Promise<CascFiles> {
   const casc: CascFiles = {
     buildInfo: await fetchInstallText(url, manifest.buildInfo),
     config: new Map(),
@@ -85,7 +146,7 @@ export async function fetchCasc(url: FileUrl, manifest: CascManifest): Promise<C
   const key = (p: string): string => baseName(p).toLowerCase();
   for (const p of manifest.config) casc.config.set(key(p), await fetchInstallText(url, p));
   for (const p of manifest.idx) casc.idx.set(key(p), await fetchInstallBytes(url, p));
-  for (const [n, p] of Object.entries(manifest.data)) casc.data.set(Number(n), await rangedReader(url, p));
+  for (const [n, p] of Object.entries(manifest.data)) casc.data.set(Number(n), await rangedReader(url, p, requireQuery));
   return casc;
 }
 
