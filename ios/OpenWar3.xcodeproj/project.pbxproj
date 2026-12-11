@@ -6,83 +6,83 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		010000000000000000000001 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000001 /* AppDelegate.swift */; };
-		010000000000000000000002 /* GameViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000002 /* GameViewController.swift */; };
-		010000000000000000000003 /* GameBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000003 /* GameBridge.swift */; };
-		010000000000000000000004 /* InstallStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000004 /* InstallStore.swift */; };
-		010000000000000000000005 /* GameServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000005 /* GameServer.swift */; };
-		010000000000000000000006 /* dist in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000006 /* dist */; };
-		010000000000000000000007 /* OpenWar3Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000007 /* OpenWar3Tests.swift */; };
+		A10000000000000000000001 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* AppDelegate.swift */; };
+		A10000000000000000000002 /* GameViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* GameViewController.swift */; };
+		A10000000000000000000003 /* GameBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* GameBridge.swift */; };
+		A10000000000000000000004 /* InstallStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* InstallStore.swift */; };
+		A10000000000000000000005 /* GameServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000005 /* GameServer.swift */; };
+		A10000000000000000000006 /* dist in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* dist */; };
+		A10000000000000000000007 /* OpenWar3Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* OpenWar3Tests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		030000000000000000000001 = {isa = PBXContainerItemProxy; containerPortal = 090000000000000000000001 /* Project object */; proxyType = 1; remoteGlobalIDString = 070000000000000000000001; remoteInfo = OpenWar3; };
+		A30000000000000000000001 = {isa = PBXContainerItemProxy; containerPortal = A90000000000000000000001 /* Project object */; proxyType = 1; remoteGlobalIDString = A70000000000000000000001; remoteInfo = OpenWar3; };
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		020000000000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
-		020000000000000000000002 /* GameViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameViewController.swift; sourceTree = "<group>"; };
-		020000000000000000000003 /* GameBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameBridge.swift; sourceTree = "<group>"; };
-		020000000000000000000004 /* InstallStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallStore.swift; sourceTree = "<group>"; };
-		020000000000000000000005 /* GameServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameServer.swift; sourceTree = "<group>"; };
-		020000000000000000000006 /* dist */ = {isa = PBXFileReference; lastKnownFileType = folder; name = dist; path = ../dist; sourceTree = SOURCE_ROOT; };
-		020000000000000000000007 /* OpenWar3Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenWar3Tests.swift; sourceTree = "<group>"; };
-		020000000000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		020000000000000000000009 /* OpenWar3.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenWar3.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		02000000000000000000000A /* OpenWar3Tests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OpenWar3Tests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		A20000000000000000000002 /* GameViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameViewController.swift; sourceTree = "<group>"; };
+		A20000000000000000000003 /* GameBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameBridge.swift; sourceTree = "<group>"; };
+		A20000000000000000000004 /* InstallStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallStore.swift; sourceTree = "<group>"; };
+		A20000000000000000000005 /* GameServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameServer.swift; sourceTree = "<group>"; };
+		A20000000000000000000006 /* dist */ = {isa = PBXFileReference; lastKnownFileType = folder; name = dist; path = ../dist; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000007 /* OpenWar3Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenWar3Tests.swift; sourceTree = "<group>"; };
+		A20000000000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A20000000000000000000009 /* OpenWar3.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenWar3.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A2000000000000000000000A /* OpenWar3Tests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OpenWar3Tests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		040000000000000000000001 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		040000000000000000000002 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A40000000000000000000001 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A40000000000000000000002 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		050000000000000000000001 = {isa = PBXGroup; children = (
-			050000000000000000000002 /* OpenWar3 */,
-			050000000000000000000003 /* OpenWar3Tests */,
-			020000000000000000000006 /* dist */,
-			050000000000000000000004 /* Products */,
+		A50000000000000000000001 = {isa = PBXGroup; children = (
+			A50000000000000000000002 /* OpenWar3 */,
+			A50000000000000000000003 /* OpenWar3Tests */,
+			A20000000000000000000006 /* dist */,
+			A50000000000000000000004 /* Products */,
 		); sourceTree = "<group>"; };
-		050000000000000000000002 /* OpenWar3 */ = {isa = PBXGroup; children = (
-			020000000000000000000001 /* AppDelegate.swift */,
-			020000000000000000000002 /* GameViewController.swift */,
-			020000000000000000000003 /* GameBridge.swift */,
-			020000000000000000000004 /* InstallStore.swift */,
-			020000000000000000000005 /* GameServer.swift */,
-			020000000000000000000008 /* Info.plist */,
+		A50000000000000000000002 /* OpenWar3 */ = {isa = PBXGroup; children = (
+			A20000000000000000000001 /* AppDelegate.swift */,
+			A20000000000000000000002 /* GameViewController.swift */,
+			A20000000000000000000003 /* GameBridge.swift */,
+			A20000000000000000000004 /* InstallStore.swift */,
+			A20000000000000000000005 /* GameServer.swift */,
+			A20000000000000000000008 /* Info.plist */,
 		); path = OpenWar3; sourceTree = "<group>"; };
-		050000000000000000000003 /* OpenWar3Tests */ = {isa = PBXGroup; children = (020000000000000000000007 /* OpenWar3Tests.swift */); path = OpenWar3Tests; sourceTree = "<group>"; };
-		050000000000000000000004 /* Products */ = {isa = PBXGroup; children = (020000000000000000000009 /* OpenWar3.app */, 02000000000000000000000A /* OpenWar3Tests.xctest */); name = Products; sourceTree = "<group>"; };
+		A50000000000000000000003 /* OpenWar3Tests */ = {isa = PBXGroup; children = (A20000000000000000000007 /* OpenWar3Tests.swift */,); path = OpenWar3Tests; sourceTree = "<group>"; };
+		A50000000000000000000004 /* Products */ = {isa = PBXGroup; children = (A20000000000000000000009 /* OpenWar3.app */, A2000000000000000000000A /* OpenWar3Tests.xctest */,); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		070000000000000000000001 /* OpenWar3 */ = {isa = PBXNativeTarget; buildConfigurationList = 0B0000000000000000000002; buildPhases = (0A0000000000000000000001 /* Sources */, 040000000000000000000001 /* Frameworks */, 080000000000000000000001 /* Resources */); buildRules = (); dependencies = (); name = OpenWar3; productName = OpenWar3; productReference = 020000000000000000000009 /* OpenWar3.app */; productType = "com.apple.product-type.application"; };
-		070000000000000000000002 /* OpenWar3Tests */ = {isa = PBXNativeTarget; buildConfigurationList = 0B0000000000000000000003; buildPhases = (0A0000000000000000000002 /* Sources */, 040000000000000000000002 /* Frameworks */); buildRules = (); dependencies = (0D0000000000000000000001); name = OpenWar3Tests; productName = OpenWar3Tests; productReference = 02000000000000000000000A /* OpenWar3Tests.xctest */; productType = "com.apple.product-type.bundle.unit-test"; };
+		A70000000000000000000001 /* OpenWar3 */ = {isa = PBXNativeTarget; buildConfigurationList = AB0000000000000000000002; buildPhases = (AA0000000000000000000001 /* Sources */, A40000000000000000000001 /* Frameworks */, A80000000000000000000001 /* Resources */,); buildRules = (); dependencies = (); name = OpenWar3; productName = OpenWar3; productReference = A20000000000000000000009 /* OpenWar3.app */; productType = "com.apple.product-type.application"; };
+		A70000000000000000000002 /* OpenWar3Tests */ = {isa = PBXNativeTarget; buildConfigurationList = AB0000000000000000000003; buildPhases = (AA0000000000000000000002 /* Sources */, A40000000000000000000002 /* Frameworks */,); buildRules = (); dependencies = (AD0000000000000000000001,); name = OpenWar3Tests; productName = OpenWar3Tests; productReference = A2000000000000000000000A /* OpenWar3Tests.xctest */; productType = "com.apple.product-type.bundle.unit-test"; };
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
-		090000000000000000000001 /* Project object */ = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; TargetAttributes = {
-			070000000000000000000001 = {CreatedOnToolsVersion = 16.0; };
-			070000000000000000000002 = {CreatedOnToolsVersion = 16.0; TestTargetID = 070000000000000000000001; };
-		}; }; buildConfigurationList = 0B0000000000000000000001; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = 050000000000000000000001; productRefGroup = 050000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (070000000000000000000001, 070000000000000000000002); };
+		A90000000000000000000001 /* Project object */ = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; TargetAttributes = {
+			A70000000000000000000001 = {CreatedOnToolsVersion = 16.0; };
+			A70000000000000000000002 = {CreatedOnToolsVersion = 16.0; TestTargetID = A70000000000000000000001; };
+		}; }; buildConfigurationList = AB0000000000000000000001; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base,); mainGroup = A50000000000000000000001; productRefGroup = A50000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (A70000000000000000000001, A70000000000000000000002,); };
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		080000000000000000000001 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (010000000000000000000006 /* dist in Resources */); runOnlyForDeploymentPostprocessing = 0; };
+		A80000000000000000000001 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000006 /* dist in Resources */,); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		0A0000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (010000000000000000000001, 010000000000000000000002, 010000000000000000000003, 010000000000000000000004, 010000000000000000000005); runOnlyForDeploymentPostprocessing = 0; };
-		0A0000000000000000000002 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (010000000000000000000007); runOnlyForDeploymentPostprocessing = 0; };
+		AA0000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001, A10000000000000000000002, A10000000000000000000003, A10000000000000000000004, A10000000000000000000005,); runOnlyForDeploymentPostprocessing = 0; };
+		AA0000000000000000000002 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000007,); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		0D0000000000000000000001 = {isa = PBXTargetDependency; target = 070000000000000000000001; targetProxy = 030000000000000000000001; };
+		AD0000000000000000000001 = {isa = PBXTargetDependency; target = A70000000000000000000001; targetProxy = A30000000000000000000001; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
-		0C0000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
+		AC0000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
 			CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; CODE_SIGN_STYLE = Automatic;
 			CURRENT_PROJECT_VERSION = 4030; DEBUG_INFORMATION_FORMAT = dwarf; ENABLE_TESTABILITY = YES;
 			IPHONEOS_DEPLOYMENT_TARGET = 16.0; MARKETING_VERSION = 0.4.30; ONLY_ACTIVE_ARCH = YES;
@@ -90,30 +90,30 @@
 			SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)"; SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = 1;
 		}; };
-		0C0000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; name = Release; buildSettings = {
+		AC0000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; name = Release; buildSettings = {
 			CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; CODE_SIGN_STYLE = Automatic;
 			CURRENT_PROJECT_VERSION = 4030; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 			IPHONEOS_DEPLOYMENT_TARGET = 16.0; MARKETING_VERSION = 0.4.30; SDKROOT = iphoneos;
 			SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO;
 			SWIFT_COMPILATION_MODE = wholemodule; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = 1; VALIDATE_PRODUCT = YES;
 		}; };
-		0C0000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
+		AC0000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
 			GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = OpenWar3/Info.plist;
 			LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 			PRODUCT_BUNDLE_IDENTIFIER = dev.openwar3.kxxy.ios; PRODUCT_NAME = OpenWar3;
 		}; };
-		0C0000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; name = Release; buildSettings = {
+		AC0000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; name = Release; buildSettings = {
 			GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = OpenWar3/Info.plist;
 			LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 			PRODUCT_BUNDLE_IDENTIFIER = dev.openwar3.kxxy.ios; PRODUCT_NAME = OpenWar3;
 		}; };
-		0C0000000000000000000005 /* Debug */ = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
+		AC0000000000000000000005 /* Debug */ = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
 			BUNDLE_LOADER = "$(TEST_HOST)"; GENERATE_INFOPLIST_FILE = YES;
 			LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @loader_path/Frameworks";
 			PRODUCT_BUNDLE_IDENTIFIER = dev.openwar3.kxxy.ios.tests; PRODUCT_NAME = OpenWar3Tests;
 			TEST_HOST = "$(BUILT_PRODUCTS_DIR)/OpenWar3.app/OpenWar3";
 		}; };
-		0C0000000000000000000006 /* Release */ = {isa = XCBuildConfiguration; name = Release; buildSettings = {
+		AC0000000000000000000006 /* Release */ = {isa = XCBuildConfiguration; name = Release; buildSettings = {
 			BUNDLE_LOADER = "$(TEST_HOST)"; GENERATE_INFOPLIST_FILE = YES;
 			LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @loader_path/Frameworks";
 			PRODUCT_BUNDLE_IDENTIFIER = dev.openwar3.kxxy.ios.tests; PRODUCT_NAME = OpenWar3Tests;
@@ -122,10 +122,10 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		0B0000000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (0C0000000000000000000001 /* Debug */, 0C0000000000000000000002 /* Release */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
-		0B0000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (0C0000000000000000000003 /* Debug */, 0C0000000000000000000004 /* Release */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
-		0B0000000000000000000003 = {isa = XCConfigurationList; buildConfigurations = (0C0000000000000000000005 /* Debug */, 0C0000000000000000000006 /* Release */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		AB0000000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (AC0000000000000000000001 /* Debug */, AC0000000000000000000002 /* Release */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		AB0000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (AC0000000000000000000003 /* Debug */, AC0000000000000000000004 /* Release */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		AB0000000000000000000003 = {isa = XCConfigurationList; buildConfigurations = (AC0000000000000000000005 /* Debug */, AC0000000000000000000006 /* Release */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 	};
-	rootObject = 090000000000000000000001 /* Project object */;
+	rootObject = A90000000000000000000001 /* Project object */;
 }
