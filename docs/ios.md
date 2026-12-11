@@ -1,12 +1,12 @@
 # iPhone 单机测试版
 
-首版面向 iOS 15.7 及以上的横屏 iPhone；iPhone 7 / iOS 15.7.8 是本版的真机验收目标，不是已测通过的机型。无需升级到 iOS 16 或越狱。包内只有 OpenWar3 和网页引擎；玩家需要自己的经典版《魔兽争霸 III》安装文件，建议先用 TFT 1.29 和 `(2)EchoIsles.w3x` 验证。
+这份横屏 iPhone 构建面向 iPhone 15 和 iPhone 16，最低为 iOS 26.0；同一未签名 IPA 用于 iOS 26.x 和 27.x。实际模拟器版本与通过/跳过的用例数以该次 Actions 的结果为准，不能代替签名后在真机上测试。iPhone 7 请用原 `ios15.7` 包。包内只有 OpenWar3 和网页引擎；玩家需要自己的经典版《魔兽争霸 III》安装文件，建议先用 TFT 1.29 和 `(2)EchoIsles.w3x` 验证。
 
 ## 下载、自签、安装（Windows）
 
-1. 在本仓库 **Actions → iOS unsigned device build** 打开对应提交。要先自行上机测试，下载 **OpenWar3-KXXY-ios15.7-device-trial-unsigned**：文件名带 `device-trial`，只说明真机包结构、最低系统和 SHA-256 已校验，不代表模拟器或真机对战已通过。**OpenWar3-KXXY-ios15.7-unsigned** 则只在模拟器检查也通过后提供，内容是同一份二进制。先解开 GitHub 提供的外层 ZIP；里面的 `.ipa` 不要解开，旁边的 `.sha256` 是它的校验值。
-2. 在 PowerShell 执行 `Get-FileHash .\OpenWar3-KXXY-<版本>-ios15.7-unsigned.ipa -Algorithm SHA256`，与 `.sha256` 对照。这个文件是真机程序，但**尚未签名，不能直接点开安装**。
-3. 使用你信任且已配置的个人签名工具，例如 Windows 上的 [AltStore Classic / AltServer](https://faq.altstore.io/altstore-classic/how-to-install-altstore-classic)，按其官方步骤配对自己的 iPhone。在 AltStore 的 **My Apps → +** 选择这个 IPA，用自己的 Apple 账户签名安装。iOS 15.7.8 **没有**“开发者模式”开关；若系统提示开发者不受信任，只在 **设置 → 通用 → VPN 与设备管理** 中信任自己刚用于签名的开发者身份。iOS 16 及以上才按系统提示开启开发者模式。Apple 密码、双重认证码和证书均不需要提供给本项目、GitHub 或其他人。
+1. 在本仓库 **Actions → iOS 26 and 27 unsigned device build** 打开对应的构建，下载 **OpenWar3-KXXY-ios26.0-unsigned**。解开 GitHub 提供的外层 ZIP；里面的 `.ipa` 不要解开，旁边的 `.sha256` 是它的校验值。
+2. 在 PowerShell 执行 `Get-FileHash .\OpenWar3-KXXY-<版本>-ios26.0-unsigned.ipa -Algorithm SHA256`，与 `.sha256` 对照。这个文件是真机程序，但**尚未签名，不能直接点开安装**。
+3. 用支持你当前 iOS 版本的工具自行签名。按系统提示启用开发者模式；若提示开发者不受信任，只信任自己刚用于签名的开发者身份。Apple 密码、双重认证码和证书均不需要提供给本项目。
 4. 免费个人签名通常 7 天到期，按签名工具的说明续签。升级时保留相同签名身份和应用标识；卸载会删除应用本地的数据。
 
 网盘或局域网共享可以把 IPA 传到「文件」，不会替它签名或安装。如果这台 iPhone 已在这台 Windows 电脑上开启 Wi‑Fi 同步，可以用已配对的无线连接；否则普通 AltServer 首次配对需要一根支持数据传输的 Lightning 线。
@@ -20,7 +20,7 @@
 
 ## 构建与校验
 
-在 macOS/Xcode（需 iPhoneOS SDK；带 `--test` 时还需一个可用的 iPhone 模拟器）上：
+在 macOS/Xcode 26 或 27（需 iPhoneOS SDK；带 `--test` 时还需同代 iOS Simulator runtime）上：
 
 ```sh
 pnpm install --frozen-lockfile
@@ -28,9 +28,9 @@ pnpm typecheck
 pnpm dist:ios --test
 ```
 
-产物是 `release/OpenWar3-KXXY-<版本>-ios15.7-unsigned.ipa` 和同名 `.sha256`。`pnpm dist:ios` 跳过模拟器测试，仍会重新构建网页、用 `iphoneos` SDK 编译并校验产物。`node tools/release-ios.mjs --verify <文件.ipa>` 可在 Windows 或 macOS 独立检查包结构、真机 Mach-O、网页入口和校验值（需系统 bsdtar，Windows 自带 `tar.exe`）。模拟器和 iPhone 都可能是 arm64，所以打包器会检查 Mach-O 的 `LC_BUILD_VERSION` 和其中的最低系统版本，还会核对 `Info.plist` 的 `MinimumOSVersion`。请认准 `ios15.7` 文件名，不要拿旧的 iOS 16 包自签。
+产物是 `release/OpenWar3-KXXY-<版本>-ios26.0-unsigned.ipa` 和同名 `.sha256`。`pnpm dist:ios` 跳过模拟器，但仍编译并验证真机包。`node tools/release-ios.mjs --verify <文件.ipa>` 可在 Windows 或 macOS 校验包结构、网页入口、真机架构及 SHA-256（需 bsdtar，Windows 自带 `tar.exe`）。`ios26.0` 是最低系统，不是最高支持版本。
 
-GitHub 工作流只在指定的 `build/ios-v1` 构建分支推送或手动调度时运行。网页构建、真机编译和 IPA 校验通过后可取带 `device-trial` 的自测包；模拟器仍独立执行，失败会让工作流报错，也不会上传不带 `device-trial` 的产物。它不要 Apple Secrets，不创建 Release，不需要玩家的安装文件；产物按该仓库的 Actions 权限提供，保留 14 天。
+工作流 `build/ios26-27` 构建同一份源码：iPhone 16 / iOS 26 和 iPhone 15 / iOS 27 分别跑模拟器用例，只有 26 作业生成 arm64 真机 IPA。下载时核对两项作业的结果；成功的真机编译不能代替另一系统的模拟器结果。不使用签名密钥、安装目录或游戏素材，也不创建 Release。Actions 产物保留 14 天。
 
 ## 平台接口
 

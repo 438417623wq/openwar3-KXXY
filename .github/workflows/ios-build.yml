@@ -1,8 +1,8 @@
-name: iOS unsigned device build
+name: iOS 26 and 27 unsigned device build
 
 on:
   push:
-    branches: [build/ios-v1]
+    branches: [build/ios26-27]
   workflow_dispatch:
 
 permissions:
@@ -13,11 +13,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  ipa:
-    # The host runs the simulator; iphoneos/arm64 in release-ios.mjs selects the shipped binary.
-    runs-on: macos-15-intel
+  ios:
+    name: iOS ${{ matrix.ios }} — ${{ matrix.phone }}
+    # Each runner has the Xcode for its OS. Only the 26 job makes a phone binary:
+    # the same IPA keeps that deployment floor when installed on 27.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ios: '26'
+            phone: iPhone 16
+            runner: macos-15-intel
+            xcode: Xcode_26.0.1.app
+          - ios: '27'
+            phone: iPhone 15
+            runner: xcode-27
+            xcode: Xcode_27.2.app
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     env:
+      DEVELOPER_DIR: /Applications/${{ matrix.xcode }}/Contents/Developer
+      OW3_TEST_IOS_MAJOR: ${{ matrix.ios }}
+      OW3_TEST_IPHONE: ${{ matrix.phone }}
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v4
@@ -36,66 +53,44 @@ jobs:
           node tools/ios-install-bridge-test.cjs
           node tools/ios-touch-controls-test.cjs
           node tools/ios-ipa-test.mjs
-      - name: Build the game for iOS 15 WebKit
+      - name: Build the game for WebKit
         run: |
           set -o pipefail
           node tools/release-ios.mjs --ci-stage web 2>&1 | tee "$RUNNER_TEMP/ios-web.log"
       - name: Compile the arm64 iPhone application
+        if: matrix.ios == '26'
         run: |
           set -o pipefail
           node tools/release-ios.mjs --ci-stage device 2>&1 | tee "$RUNNER_TEMP/ios-device.log"
-      - name: Package and verify the iPhone application
-        run: |
-          set -o pipefail
-          node tools/release-ios.mjs --ci-stage package 2>&1 | tee "$RUNNER_TEMP/ios-package.log"
-      - name: Label the unsigned on-device trial
-        run: |
-          set -euo pipefail
-          trial="$RUNNER_TEMP/ow3-device-trial"
-          mkdir "$trial"
-          for ipa in release/*-ios15.7-unsigned.ipa; do
-            name="$(basename "$ipa" -unsigned.ipa)-device-trial-unsigned.ipa"
-            cp "$ipa" "$trial/$name"
-            read -r sha _ < "$ipa.sha256"
-            printf '%s  %s\n' "$sha" "$name" > "$trial/$name.sha256"
-            (cd "$trial" && shasum -a 256 -c "$name.sha256")
-            printf '::notice title=Unsigned device trial SHA-256::%s  %s (simulator not yet verified)\n' "$sha" "$name"
-          done
-      - id: trial
-        uses: actions/upload-artifact@v4
-        with:
-          name: OpenWar3-KXXY-ios15.7-device-trial-unsigned
-          path: ${{ runner.temp }}/ow3-device-trial/
-          if-no-files-found: error
-          retention-days: 14
-          compression-level: 0
-      - name: Record the device trial
-        env:
-          TRIAL_URL: ${{ steps.trial.outputs.artifact-url }}
-        run: printf '[Unsigned on-device trial](%s) — package verified, simulator not yet verified.\n\n' "$TRIAL_URL" >> "$GITHUB_STEP_SUMMARY"
       - name: Exercise the picker, WebKit and byte ranges on the simulator
         run: |
           set -o pipefail
-          # The Intel image provisions iOS 18.x runtimes for Xcode 16.4 (runner-images toolset-15).
-          if test -d /Applications/Xcode_16.4.app/Contents/Developer; then
-            export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
-          fi
           xcodebuild -version
           node tools/release-ios.mjs --ci-stage simulator 2>&1 | tee "$RUNNER_TEMP/ios-simulator.log"
+      - name: Package and verify the iPhone application
+        if: matrix.ios == '26'
+        run: |
+          set -o pipefail
+          node tools/release-ios.mjs --ci-stage package 2>&1 | tee "$RUNNER_TEMP/ios-package.log"
       - name: Report source diagnostics
         if: failure()
-        run: node tools/ios-build-errors.mjs "$RUNNER_TEMP"/ios-*.log
+        run: |
+          shopt -s nullglob
+          logs=("$RUNNER_TEMP"/ios-*.log)
+          if (( ${#logs[@]} )); then node tools/ios-build-errors.mjs "${logs[@]}"; fi
       - id: artifact
+        if: matrix.ios == '26'
         uses: actions/upload-artifact@v4
         with:
-          name: OpenWar3-KXXY-ios15.7-unsigned
+          name: OpenWar3-KXXY-ios26.0-unsigned
           path: |
-            release/OpenWar3-KXXY-*-ios15.7-unsigned.ipa
-            release/OpenWar3-KXXY-*-ios15.7-unsigned.ipa.sha256
+            release/OpenWar3-KXXY-*-ios26.0-unsigned.ipa
+            release/OpenWar3-KXXY-*-ios26.0-unsigned.ipa.sha256
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
       - name: Report the verified download
+        if: matrix.ios == '26'
         env:
           ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
         run: |

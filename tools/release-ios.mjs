@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const app = 'Payload/OpenWar3.app';
 const project = join(root, 'ios', 'OpenWar3.xcodeproj');
 const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
-const iosTarget = '15.7'; // The iPhone 7 test device runs 15.7.8. Keep the Xcode project and both version stamps together.
+const iosTarget = '26.0'; // The deployment floor, not the SDK or the newest tested OS.
 const [major, minor] = iosTarget.split('.').map(Number);
 const minOS = (major << 16) | (minor << 8); // mach-o/loader.h: xxxx.yy.zz
 const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, stdio: 'inherit' });
@@ -33,6 +33,7 @@ export function checkDeviceExecutable(bytes) {
     if (cmd === 0x32) {
       if (length < 24 || bytes.readUInt32LE(at + 8) !== 2) throw new Error('Not built for an iPhone device');
       if (bytes.readUInt32LE(at + 12) !== minOS) throw new Error(`Executable does not target iOS ${iosTarget}`);
+      if (bytes.readUInt32LE(at + 16) < minOS) throw new Error(`Executable was built with an SDK older than iOS ${iosTarget}`);
       device = true;
     }
     if (cmd === 0x80000028 && length >= 24) entry = true; // LC_MAIN
@@ -69,17 +70,18 @@ export async function verifyIpa(file) {
 
 const xcode = ['-project', project, '-scheme', 'OpenWar3'];
 
-export function selectSimulator(devices, destinations) {
+export function selectSimulator(devices, destinations, sdk, phone) {
   // simctl also lists devices belonging to other Xcode versions on a hosted Mac.
+  const runtimePrefix = `com.apple.CoreSimulator.SimRuntime.iOS-${sdk.split('.')[0]}-`;
   const available = destinations.split('Ineligible destinations')[0];
   const ids = new Set(available.split('\n').filter(line => /platform:\s*iOS Simulator\s*,/.test(line))
     .map(line => line.match(/\bid:\s*([a-f0-9-]{36})\b/i)?.[1]?.toUpperCase()).filter(Boolean));
-  for (const runtime of Object.keys(devices).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))) {
-    if (!runtime.includes('.iOS-')) continue;
-    const phones = devices[runtime].filter(d => d.isAvailable && d.name.startsWith('iPhone') && ids.has(d.udid.toUpperCase()));
-    if (phones.length) return (phones.find(d => d.state === 'Booted') ?? phones[0]).udid;
+  for (const runtime of Object.keys(devices).filter(key => key.startsWith(runtimePrefix)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))) {
+    const found = devices[runtime].filter(d => d.isAvailable && d.name === phone && ids.has(d.udid.toUpperCase()));
+    const device = found.find(d => d.state === 'Booted') ?? found[0];
+    if (device) return { id: device.udid, runtime };
   }
-  throw new Error('The active Xcode has no eligible iPhone Simulator destination');
+  throw new Error(`The active Xcode has no eligible iPhone Simulator destination for ${phone} on iOS ${sdk.split('.')[0]}`);
 }
 
 function compileDevice(temp) {
@@ -97,42 +99,58 @@ export function matchingRuntime(runtimes, sdk) {
 
 function testPhone() {
   const list = kind => JSON.parse(output('xcrun', ['simctl', 'list', kind, '--json']))[kind];
-  const devices = list('devices');
+  const sdk = output('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-version']).toString().trim();
+  const sdkMajor = sdk.split('.')[0];
+  const testOS = process.env.OW3_TEST_IOS_MAJOR ?? sdkMajor;
+  const phone = process.env.OW3_TEST_IPHONE ?? 'iPhone 16';
+  if (!['26', '27'].includes(testOS) || sdkMajor !== testOS) throw new Error(`iOS ${testOS} simulator tests need the matching SDK (found ${sdk})`);
+  if (!['iPhone 15', 'iPhone 16'].includes(phone)) throw new Error('Use iPhone 15 or iPhone 16 for this compatibility test');
+
   const shown = spawnSync('xcodebuild', [...xcode, '-sdk', 'iphonesimulator', '-showdestinations'], { encoding: 'utf8' });
   if (shown.status === 0) {
-    try { return { id: selectSimulator(devices, `${shown.stdout}\n${shown.stderr}`), created: false }; }
-    catch { /* A runtime can be installed with no device created yet. */ }
+    let selected;
+    try { selected = selectSimulator(list('devices'), `${shown.stdout}\n${shown.stderr}`, sdk, phone); }
+    catch { /* A compatible runtime can be installed without this iPhone model. */ }
+    if (selected) {
+      const runtime = list('runtimes').find(r => r.isAvailable && r.identifier === selected.runtime);
+      if (runtime) return { id: selected.id, created: false, phone, version: runtime.version };
+    }
   }
-  const sdk = output('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-version']).toString().trim();
   let runtime = matchingRuntime(list('runtimes'), sdk);
   if (!runtime && process.env.GITHUB_ACTIONS === 'true') {
     run('xcodebuild', ['-downloadPlatform', 'iOS', '-buildVersion', sdk]);
     runtime = matchingRuntime(list('runtimes'), sdk);
   }
   if (!runtime) throw new Error(`Install an iOS ${sdk} simulator runtime in Xcode Settings > Components`);
-  const existing = list('devices')[runtime.identifier]?.find(d => d.isAvailable && d.name.startsWith('iPhone'));
-  if (existing) return { id: existing.udid, created: false };
   const types = runtime.supportedDeviceTypes?.length ? runtime.supportedDeviceTypes : list('devicetypes');
-  const phones = types.filter(t => t.productFamily === 'iPhone' || t.name?.startsWith('iPhone'));
-  // The Intel image's 18.5 runtime supports iPhone 16. Other runtimes name their own types.
-  const type = phones.find(t => t.name === 'iPhone 16') ?? phones[0];
-  if (!type) throw new Error(`No iPhone device type for simulator runtime ${runtime.version}`);
+  const type = types.find(t => t.name === phone);
+  if (!type) throw new Error(`No ${phone} Simulator device type for iOS ${runtime.version}`);
   const id = output('xcrun', ['simctl', 'create', `OpenWar3-Test-${process.pid}`, type.identifier, runtime.identifier]).toString().trim();
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new Error('simctl did not create an iPhone test device');
-  return { id, created: true };
+  return { id, created: true, phone, version: runtime.version };
+}
+
+function testSummary(result) {
+  return JSON.parse(output('xcrun', ['xcresulttool', 'get', 'test-results', 'summary', '--path', result]));
 }
 
 function testSimulator(temp) {
-  const { id, created } = testPhone(), result = join(temp, 'Simulator.xcresult');
+  const { id, created, phone, version } = testPhone(), result = join(temp, 'Simulator.xcresult');
+  const target = `${phone} / iOS ${version}`;
+  console.log(`Testing ${target} in Simulator`);
   try {
     run('xcrun', ['simctl', 'bootstatus', id, '-b']);
     run('xcodebuild', [...xcode, '-derivedDataPath', join(temp, 'sim-build'), '-configuration', 'Debug', '-sdk', 'iphonesimulator', '-destination', `platform=iOS Simulator,id=${id}`, '-parallel-testing-enabled', 'NO', '-test-timeouts-enabled', 'YES', '-default-test-execution-time-allowance', '180', '-maximum-test-execution-time-allowance', '240', '-resultBundlePath', result, 'test']);
+    const { passedTests, skippedTests = 0 } = testSummary(result);
+    if (!Number.isInteger(passedTests) || passedTests < 1) throw new Error(`XCTest did not report a passing test on ${target}`);
+    const report = `${target}: ${passedTests} passed, ${skippedTests} skipped`;
+    console.log(process.env.GITHUB_ACTIONS === 'true' ? `::notice title=iOS simulator tests::${report}` : report);
   } catch (error) {
     // Parallel XCTest runners don't always put the assertion in stdout. The xcresult
     // still contains the failing test and its message; never replace the original failure.
     if (existsSync(result)) {
       try {
-        const summary = JSON.parse(output('xcrun', ['xcresulttool', 'get', 'test-results', 'summary', '--path', result]));
+        const summary = testSummary(result);
         for (const f of summary.testFailures ?? []) console.error(`XCTest: error: ${f.testIdentifierString ?? f.testName}: ${f.failureText}`);
       } catch { /* Some Xcodes only populate xcresult after XCTest launched. */ }
     }
