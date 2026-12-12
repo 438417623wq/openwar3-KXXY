@@ -154,12 +154,25 @@ function testSummary(result) {
   return JSON.parse(output('xcrun', ['xcresulttool', 'get', 'test-results', 'summary', '--path', result]));
 }
 
+export function bootTestPhone(id, created, invoke = spawnSync) {
+  const boot = () => invoke('xcrun', ['simctl', 'bootstatus', id, '-b'], { stdio: 'inherit', timeout: 120000, killSignal: 'SIGKILL' });
+  let result = boot();
+  if (result.status === 0 && !result.error) return;
+  if (!created) throw new Error('The selected Simulator did not finish booting; no existing device was modified');
+  console.log('Fresh Simulator boot failed; reset this test device once and retry');
+  invoke('xcrun', ['simctl', 'shutdown', id], { stdio: 'ignore', timeout: 20000 });
+  result = invoke('xcrun', ['simctl', 'erase', id], { stdio: 'inherit', timeout: 60000 });
+  if (result.status !== 0 || result.error) throw new Error('The fresh Simulator could not be reset after boot failure');
+  result = boot();
+  if (result.status !== 0 || result.error) throw new Error('The fresh Simulator failed to boot twice; no app tests ran');
+}
+
 function testSimulator(temp) {
   const { id, created, phone, version } = testPhone(), result = join(temp, 'Simulator.xcresult');
   const target = `${phone} / iOS ${version}`;
   console.log(`Testing ${target} in Simulator`);
   try {
-    run('xcrun', ['simctl', 'bootstatus', id, '-b']);
+    bootTestPhone(id, created);
     run('xcodebuild', [...xcode, '-derivedDataPath', join(temp, 'sim-build'), '-configuration', 'Debug', '-sdk', 'iphonesimulator', '-destination', `platform=iOS Simulator,id=${id}`, '-parallel-testing-enabled', 'NO', '-test-timeouts-enabled', 'YES', '-default-test-execution-time-allowance', '180', '-maximum-test-execution-time-allowance', '240', '-resultBundlePath', result, 'test']);
     const { passedTests, skippedTests = 0 } = testSummary(result);
     if (!Number.isInteger(passedTests) || passedTests < 1) throw new Error(`XCTest did not report a passing test on ${target}`);

@@ -30,8 +30,11 @@ final class OpenWar3UITests: XCTestCase {
     }
 
     private func selectAndReject(_ folder: String, errorPrefix: String) throws {
-        app.launchEnvironment["OW3_PICKER_TEST_FOLDER"] = folder
+        app.launchArguments.append("--ow3-picker-folder=" + folder)
         app.launch()
+        let marker = app.staticTexts["ow3-picker-fixture-status"]
+        XCTAssertTrue(marker.waitForExistence(timeout: 30), "The app must execute the explicit fixture preparation")
+        XCTAssertEqual(marker.label, "Picker fixture ready")
         let initialWeb = app.webViews.firstMatch
         XCTAssertTrue(initialWeb.waitForExistence(timeout: 40), "The bundled game page must load")
         let gate = initialWeb.buttons.matching(NSPredicate(

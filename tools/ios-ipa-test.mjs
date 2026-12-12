@@ -28,7 +28,7 @@ for (const name of ['War3.mpq', 'Maps/camp.w3x', 'data/data.003', 'embedded.mobi
 console.log('iOS IPA verifier: device vs simulator, executable, web entry and file boundaries passed');
 
 import { buildErrorAnnotations } from './ios-build-errors.mjs';
-import { matchingRuntime, selectSimulator, simulatorPhoneType } from './release-ios.mjs';
+import { bootTestPhone, matchingRuntime, selectSimulator, simulatorPhoneType } from './release-ios.mjs';
 
 const runtime = (version, isAvailable = true) => ({ identifier: `com.apple.CoreSimulator.SimRuntime.iOS-${version.replaceAll('.', '-')}`, version, isAvailable });
 const runtimes = [runtime('27.2'), runtime('26.0.2'), runtime('26.0.1'), runtime('26.2', false)];
@@ -62,6 +62,21 @@ assert.equal(simulatorPhoneType({}, types, 'iPhone 15'), model15);
 assert.equal(simulatorPhoneType({ supportedDeviceTypes: ['phone16', 'pad'] }, types, 'iPhone 15'), model16);
 assert.equal(simulatorPhoneType({ supportedDeviceTypes: [modelPro] }, types, 'iPhone 15'), modelPro);
 assert.equal(simulatorPhoneType({ supportedDeviceTypes: [tablet] }, types, 'iPhone 15'), undefined);
+
+const bootCommands = [];
+let boots = 0;
+bootTestPhone('fixture-device', true, (_cmd, args, options) => {
+  assert.ok(options.timeout > 0, 'every simulator recovery command has a deadline');
+  bootCommands.push(args[1]);
+  return { status: args[1] === 'bootstatus' && ++boots === 1 ? 3 : 0 };
+});
+assert.deepEqual(bootCommands, ['bootstatus', 'shutdown', 'erase', 'bootstatus']);
+const existingCommands = [];
+assert.throws(() => bootTestPhone('existing-device', false, (_cmd, args) => {
+  existingCommands.push(args[1]); return { status: 3 };
+}), /no existing device was modified/);
+assert.deepEqual(existingCommands, ['bootstatus']);
+assert.throws(() => bootTestPhone('fixture-device', true, (_cmd, args) => ({ status: args[1] === 'bootstatus' ? 3 : 0 })), /failed to boot twice/);
 
 const swift = '/runner/work/repo/ios/OpenWar3/GameBridge.swift:12:4: \x1b[31merror:\x1b[0m cannot find \'Store\' in scope (100%)';
 const unwrap = 'OpenWar3Tests.swift:89: error: -[OpenWar3Tests.OpenWar3Tests testRead] : XCTUnwrap failed: expected non-nil value of type "URL"';

@@ -100,7 +100,8 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
             // Set only the initial directory. The UI test must still press UIKit's Open,
             // receive the real selected URL/grant, and exercise the production handler.
             if ProcessInfo.processInfo.arguments.contains("--ow3-picker-ui-test"),
-               let name = ProcessInfo.processInfo.environment["OW3_PICKER_TEST_FOLDER"],
+               let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--ow3-picker-folder=") }),
+               case let name = String(argument.dropFirst("--ow3-picker-folder=".count)),
                ["OpenWar3UITest-Invalid", "OpenWar3UITest-Classic"].contains(name) {
                 let target = picker.directoryURL?.appendingPathComponent(name, isDirectory: true)
                 var isDirectory: ObjCBool = false
