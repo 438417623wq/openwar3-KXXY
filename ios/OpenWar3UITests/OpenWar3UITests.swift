@@ -43,9 +43,9 @@ final class OpenWar3UITests: XCTestCase {
 
         // Enter the folder, then press the real system Open, not a contextual selection action.
         let title = app.navigationBars.matching(NSPredicate(format: "identifier == %@", folder)).firstMatch
-        let heading = app.navigationBars.staticTexts.matching(NSPredicate(format: "label == %@", folder)).firstMatch
+        let heading = app.navigationBars.descendants(matching: .any).matching(NSPredicate(format: "label == %@", folder)).firstMatch
         XCTAssertTrue(wait { title.exists || heading.exists }, "Files must show the selected fixture folder")
-        let open = try uniqueVisibleButton("Open", in: app.navigationBars.buttons)
+        let open = try uniqueVisibleButton("Open", in: app.buttons)
         evidence("Fixture folder before system Open")
         try tapWhenReady(open)
         try waitForPickerDismissal()
@@ -64,7 +64,7 @@ final class OpenWar3UITests: XCTestCase {
         try tapWhenReady(retry)
         try waitForPicker()
         evidence("Files picker reopened after rejection")
-        let cancel = try uniqueVisibleButton("Cancel", in: app.navigationBars.buttons)
+        let cancel = try dismissButton()
         try tapWhenReady(cancel)
         try waitForPickerDismissal()
         XCTAssertTrue(wait { retry.exists && retry.isEnabled && retry.isHittable },
@@ -76,17 +76,32 @@ final class OpenWar3UITests: XCTestCase {
         evidence("Game gate after actual Files Cancel")
     }
 
+    private var pickerDismissButtons: XCUIElementQuery {
+        // iOS 26 may place the sheet dismissal affordance outside its navigation bar.
+        app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "Cancel", "Close"))
+    }
+
+    private func dismissButton() throws -> XCUIElement {
+        let buttons = pickerDismissButtons.allElementsBoundByIndex.filter { $0.isHittable && $0.isEnabled }
+        guard buttons.count == 1, let button = buttons.first else {
+            evidence("Missing or ambiguous Files dismissal button")
+            throw NSError(domain: "OpenWar3UITests", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "Expected one Cancel/Close button, found \(buttons.count)"])
+        }
+        return button
+    }
+
     private func waitForPicker() throws {
-        XCTAssertTrue(wait(timeout: 20) {
-            self.app.navigationBars.buttons.matching(NSPredicate(format: "label == %@", "Cancel"))
-                .allElementsBoundByIndex.contains { $0.isHittable }
-        }, "The system Files picker must appear")
+        let appeared = wait(timeout: 25) {
+            self.pickerDismissButtons.allElementsBoundByIndex.contains { $0.isHittable }
+        }
+        if !appeared { evidence("System picker did not expose Cancel or Close") }
+        XCTAssertTrue(appeared, "The system Files picker must appear")
     }
 
     private func waitForPickerDismissal() throws {
         XCTAssertTrue(wait(timeout: 20) {
-            !self.app.navigationBars.buttons.matching(NSPredicate(format: "label == %@", "Cancel"))
-                .allElementsBoundByIndex.contains { $0.isHittable }
+            !self.pickerDismissButtons.allElementsBoundByIndex.contains { $0.isHittable }
         }, "The system Files picker must dismiss")
         XCTAssertTrue(app.webViews.firstMatch.exists, "The bundled game page must survive Files dismissal")
     }
@@ -180,7 +195,11 @@ final class OpenWar3UITests: XCTestCase {
         screenshot.name = name
         screenshot.lifetime = .keepAlways
         add(screenshot)
-        let tree = XCTAttachment(string: app.debugDescription)
+        let hierarchy = app.debugDescription
+        // Fixtures contain no player files. Keep a bounded AX trace available with the
+        // normal CI log too, so a selector mismatch can be diagnosed without guessing.
+        print("Picker UI evidence: \(name)\n\(hierarchy.prefix(18000))")
+        let tree = XCTAttachment(string: hierarchy)
         tree.name = name + " accessibility tree"
         tree.lifetime = .keepAlways
         add(tree)

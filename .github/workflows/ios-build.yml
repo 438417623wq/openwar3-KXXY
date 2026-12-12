@@ -73,6 +73,14 @@ jobs:
         run: |
           set -o pipefail
           node tools/release-ios.mjs --ci-stage package 2>&1 | tee "$RUNNER_TEMP/ios-package.log"
+      - name: Preserve simulator UI evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: picker-evidence-ios${{ matrix.ios }}
+          path: ${{ runner.temp }}/openwar3-ios/Simulator.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Report source diagnostics
         if: failure()
         run: |
