@@ -255,7 +255,9 @@ function testSummary(result) {
 }
 
 export function bootTestPhone(id, created, invoke = spawnSync) {
-  const boot = () => invoke('xcrun', ['simctl', 'bootstatus', id, '-b'], { stdio: 'inherit', timeout: 120000, killSignal: 'SIGKILL' });
+  // Fresh iOS 26 runtimes on the Intel runner spend several minutes in LaunchServices migration
+  // (Actions #16). Let that migration finish rather than erasing its progress after two minutes.
+  const boot = () => invoke('xcrun', ['simctl', 'bootstatus', id, '-b'], { stdio: 'inherit', timeout: 600000, killSignal: 'SIGKILL' });
   let result = boot();
   if (result.status === 0 && !result.error) return;
   if (!created) throw new Error('The selected Simulator did not finish booting; no existing device was modified');
