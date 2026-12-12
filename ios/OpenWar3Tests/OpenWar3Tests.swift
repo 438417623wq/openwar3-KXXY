@@ -295,7 +295,7 @@ final class OpenWar3Tests: XCTestCase {
             return ok as? Bool == true ? true : nil
         }
         _ = try await web.evaluateJavaScript("document.querySelector('.ios-kxxy-launcher #replace').click(); true")
-        _ = try await until("folder chooser reopened") {
+        let _: UIDocumentPickerViewController = try await until("folder chooser reopened") {
             guard let picker = host.presentedViewController as? UIDocumentPickerViewController,
                   !picker.isBeingPresented else { return nil }
             return picker
