@@ -11,7 +11,6 @@ final class OpenWar3UITests: XCTestCase {
         app.launchArguments = ["--ow3-picker-ui-test", "-AppleLanguages", "(en)",
                                "-AppleLocale", "en_US"]
         XCUIDevice.shared.orientation = .landscapeLeft
-        app.launch()
     }
 
     override func tearDownWithError() throws {
@@ -31,6 +30,8 @@ final class OpenWar3UITests: XCTestCase {
     }
 
     private func selectAndReject(_ folder: String, errorPrefix: String) throws {
+        app.launchEnvironment["OW3_PICKER_TEST_FOLDER"] = folder
+        app.launch()
         let initialWeb = app.webViews.firstMatch
         XCTAssertTrue(initialWeb.waitForExistence(timeout: 40), "The bundled game page must load")
         let gate = initialWeb.buttons.matching(NSPredicate(
@@ -39,12 +40,13 @@ final class OpenWar3UITests: XCTestCase {
         try tapWhenReady(gate)
         try waitForPicker()
         evidence("Files picker opened from actual gate")
-        try navigateToFixture(folder)
-
-        // Enter the folder, then press the real system Open, not a contextual selection action.
+        // Debug only sets directoryURL to this existing fixture. It does not bypass Files,
+        // synthesize the delegate callback, or replace the production selected-URL handler.
         let title = app.navigationBars.matching(NSPredicate(format: "identifier == %@", folder)).firstMatch
-        let heading = app.navigationBars.descendants(matching: .any).matching(NSPredicate(format: "label == %@", folder)).firstMatch
-        XCTAssertTrue(wait { title.exists || heading.exists }, "Files must show the selected fixture folder")
+        let heading = app.navigationBars.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR label BEGINSWITH %@", folder, folder + ","
+        )).firstMatch
+        XCTAssertTrue(wait(timeout: 20) { title.exists || heading.exists }, "Files must show the selected fixture folder")
         let open = try uniqueVisibleButton("Open", in: app.buttons)
         evidence("Fixture folder before system Open")
         try tapWhenReady(open)
@@ -104,62 +106,6 @@ final class OpenWar3UITests: XCTestCase {
             !self.pickerDismissButtons.allElementsBoundByIndex.contains { $0.isHittable }
         }, "The system Files picker must dismiss")
         XCTAssertTrue(app.webViews.firstMatch.exists, "The bundled game page must survive Files dismissal")
-    }
-
-    private func navigateToFixture(_ name: String) throws {
-        // GameBridge sets directoryURL to Documents. Usually the fixture is already visible;
-        // a fresh Files provider may instead start on Recents. Use English system labels and
-        // folder content, never coordinates, generated UIKit identifiers, or a guessed index.
-        if try tapFolderIfVisible(name) { return }
-
-        let browseTab = app.tabBars.buttons.matching(NSPredicate(format: "label == %@", "Browse")).firstMatch
-        if browseTab.exists && browseTab.isHittable { browseTab.tap() }
-        if try tapFolderIfVisible(name) { return }
-
-        let browseButtons = app.navigationBars.buttons.matching(NSPredicate(format: "label == %@", "Browse"))
-        if browseButtons.allElementsBoundByIndex.contains(where: { $0.isHittable }) {
-            try uniqueVisibleButton("Browse", in: app.navigationBars.buttons).tap()
-        }
-        if try tapFolderIfVisible(name) { return }
-
-        // Browse may be showing a previously visited directory. A second Browse returns
-        // to Locations on systems that keep a navigation back button with that same label.
-        if !location("On My iPhone").exists,
-           browseButtons.allElementsBoundByIndex.contains(where: { $0.isHittable }) {
-            try uniqueVisibleButton("Browse", in: app.navigationBars.buttons).tap()
-        }
-        try tapWhenReady(location("On My iPhone"))
-        try tapWhenReady(location("OpenWar3"))
-        XCTAssertTrue(wait(timeout: 15) { self.folderElement(name).exists },
-                      "The seeded fixture must be visible in On My iPhone / OpenWar3")
-        try tapWhenReady(folderElement(name))
-    }
-
-    private func location(_ label: String) -> XCUIElement {
-        // Scope to provider rows: OpenWar3 is also the game/document navigation title.
-        let text = NSPredicate(format: "label == %@", label)
-        let cell = app.cells.containing(.staticText, identifier: label).firstMatch
-        if cell.exists { return cell }
-        return app.staticTexts.matching(text).firstMatch
-    }
-
-    private func folderElement(_ name: String) -> XCUIElement {
-        let cell = app.cells.containing(.staticText, identifier: name).firstMatch
-        if cell.exists { return cell }
-        // Files grid rows may expose their own folder label instead of a UILabel child.
-        let labelledCell = app.cells.matching(NSPredicate(
-            format: "label == %@ OR label BEGINSWITH %@", name, name + ","
-        )).firstMatch
-        if labelledCell.exists { return labelledCell }
-        return app.staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
-    }
-
-    private func tapFolderIfVisible(_ name: String) throws -> Bool {
-        guard wait(timeout: 3, { self.folderElement(name).exists && self.folderElement(name).isHittable }) else {
-            return false
-        }
-        try tapWhenReady(folderElement(name))
-        return true
     }
 
     private func uniqueVisibleButton(_ label: String, in query: XCUIElementQuery) throws -> XCUIElement {

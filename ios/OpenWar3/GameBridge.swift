@@ -96,6 +96,21 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
             picker.allowsMultipleSelection = false
             picker.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            #if DEBUG
+            // Set only the initial directory. The UI test must still press UIKit's Open,
+            // receive the real selected URL/grant, and exercise the production handler.
+            if ProcessInfo.processInfo.arguments.contains("--ow3-picker-ui-test"),
+               let name = ProcessInfo.processInfo.environment["OW3_PICKER_TEST_FOLDER"],
+               ["OpenWar3UITest-Invalid", "OpenWar3UITest-Classic"].contains(name) {
+                let target = picker.directoryURL?.appendingPathComponent(name, isDirectory: true)
+                var isDirectory: ObjCBool = false
+                guard let target = target, FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+                    replyHandler(nil, "UI-test fixture directory was not prepared."); return
+                }
+                picker.directoryURL = target
+                NSLog("OpenWar3 picker UI-test initial folder: %@", name)
+            }
+            #endif
             picker.delegate = self
             self.picker = picker
             pickReply = replyHandler

@@ -137,7 +137,11 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         bridge = nil
         cancelDialog?()
         cancelDialog = nil
-        if presentedViewController != nil { dismiss(animated: false) }
+        let finished = DispatchGroup()
+        if presentedViewController != nil {
+            finished.enter()
+            dismiss(animated: false) { finished.leave() }
+        }
         let web = webView
         webView = nil // A late startup/cookie/navigation callback may not resurrect the session.
         web?.navigationDelegate = nil
@@ -149,8 +153,11 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         let oldServer = server
         server = nil
         clearNotice()
-        if let oldServer = oldServer { oldServer.stop(completion: completion) }
-        else { completion?() }
+        if let oldServer = oldServer {
+            finished.enter()
+            oldServer.stop { finished.leave() }
+        }
+        finished.notify(queue: .main) { completion?() }
     }
 
     func endSession(_ message: String) {

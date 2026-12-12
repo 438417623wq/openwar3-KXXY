@@ -5,13 +5,18 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--ow3-picker-ui-test") {
+        if ProcessInfo.processInfo.arguments.contains("--ow3-picker-ui-test") ||
+           ProcessInfo.processInfo.environment["OW3_PICKER_TEST_FOLDER"] != nil {
             // Only the explicit UI-test launch forgets selection and the Web Storage origin.
             // InstallStore.recordKey and GameViewController.portKey are the production keys.
             UserDefaults.standard.removeObject(forKey: "OpenWar3.installFolder")
             UserDefaults.standard.removeObject(forKey: GameViewController.portKey)
-            do { try seedPickerUITestFolders() }
-            catch { NSLog("OpenWar3 picker UI-test seed failed: %@", String(describing: error)) }
+            do {
+                try seedPickerUITestFolders()
+                NSLog("OpenWar3 picker UI-test fixtures prepared")
+            } catch {
+                NSLog("OpenWar3 picker UI-test seed failed: %@", String(describing: error))
+            }
         }
         #endif
         return true

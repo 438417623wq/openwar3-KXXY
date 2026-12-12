@@ -166,13 +166,14 @@ final class OpenWar3Tests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         window.rootViewController = controller
         window.makeKeyAndVisible()
-        addTeardownBlock {
-            await MainActor.run {
-                controller.stop()
-                window.isHidden = true
-                window.rootViewController = nil
-                previous?.makeKeyAndVisible()
+        addTeardownBlock { @MainActor in
+            // Finish the server and sheet lifecycle before the next test replaces its window.
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                controller.stop { done.resume() }
             }
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
         }
         return window
     }
