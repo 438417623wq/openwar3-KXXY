@@ -120,7 +120,7 @@ function testPhone() {
   if (!['iPhone 15', 'iPhone 16'].includes(phone)) throw new Error('Use iPhone 15 or iPhone 16 for this compatibility test');
 
   const shown = spawnSync('xcodebuild', [...xcode, '-sdk', 'iphonesimulator', '-showdestinations'], { encoding: 'utf8' });
-  if (shown.status === 0) {
+  if (shown.status === 0 && process.env.GITHUB_ACTIONS !== 'true') {
     let selected;
     try { selected = selectSimulator(list('devices'), `${shown.stdout}\n${shown.stderr}`, sdk, phone); }
     catch { /* A compatible runtime can be installed without this iPhone model. */ }
@@ -137,7 +137,7 @@ function testPhone() {
   if (!runtime) throw new Error(`Install an iOS ${sdk} simulator runtime in Xcode Settings > Components`);
   const type = simulatorPhoneType(runtime, list('devicetypes'), phone);
   if (!type) throw new Error(`No iPhone Simulator device type for iOS ${runtime.version}`);
-  if (shown.status === 0 && type.name !== phone) {
+  if (shown.status === 0 && process.env.GITHUB_ACTIONS !== 'true' && type.name !== phone) {
     // Reuse an eligible device of the fallback model rather than making a clone.
     let selected;
     try { selected = selectSimulator(list('devices'), `${shown.stdout}\n${shown.stderr}`, sdk, type.name); }
