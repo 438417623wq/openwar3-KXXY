@@ -15,6 +15,7 @@
 		A10000000000000000000007 /* OpenWar3Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* OpenWar3Tests.swift */; };
 		A10000000000000000000008 /* OpenWar3UITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000B /* OpenWar3UITests.swift */; };
 		A10000000000000000000009 /* InstallSelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000D /* InstallSelectionTests.swift */; };
+		A1000000000000000000000A /* LocalFolderPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000E /* LocalFolderPicker.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -36,6 +37,7 @@
 		A2000000000000000000000B /* OpenWar3UITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenWar3UITests.swift; sourceTree = "<group>"; };
 		A2000000000000000000000C /* OpenWar3UITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OpenWar3UITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A2000000000000000000000D /* InstallSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallSelectionTests.swift; sourceTree = "<group>"; };
+		A2000000000000000000000E /* LocalFolderPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalFolderPicker.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -58,6 +60,7 @@
 			A20000000000000000000003 /* GameBridge.swift */,
 			A20000000000000000000004 /* InstallStore.swift */,
 			A20000000000000000000005 /* GameServer.swift */,
+			A2000000000000000000000E /* LocalFolderPicker.swift */,
 			A20000000000000000000008 /* Info.plist */,
 		); path = OpenWar3; sourceTree = "<group>"; };
 		A50000000000000000000003 /* OpenWar3Tests */ = {isa = PBXGroup; children = (A20000000000000000000007 /* OpenWar3Tests.swift */, A2000000000000000000000D /* InstallSelectionTests.swift */,); path = OpenWar3Tests; sourceTree = "<group>"; };
@@ -84,7 +87,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		AA0000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001, A10000000000000000000002, A10000000000000000000003, A10000000000000000000004, A10000000000000000000005,); runOnlyForDeploymentPostprocessing = 0; };
+		AA0000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001, A10000000000000000000002, A10000000000000000000003, A10000000000000000000004, A10000000000000000000005, A1000000000000000000000A,); runOnlyForDeploymentPostprocessing = 0; };
 		AA0000000000000000000002 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000007, A10000000000000000000009,); runOnlyForDeploymentPostprocessing = 0; };
 		AA0000000000000000000003 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000008,); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */

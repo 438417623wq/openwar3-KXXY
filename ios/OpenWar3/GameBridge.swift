@@ -46,6 +46,7 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
     private let origin: GameOrigin
     private let store: InstallStore
     private var picker: UIDocumentPickerViewController?
+    private var localPicker: UINavigationController?
     private var pickReply: ((Any?, String?) -> Void)?
     private var selection: InstallSelection?
     private var selectionTimer: Timer?
@@ -67,6 +68,7 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
           Object.defineProperty(window, 'ow3native', {value: Object.freeze({
             platform: 'ios', installBase: '/_ow3install',
             installPath: () => call('installPath'), pickInstall: () => call('pickInstall'),
+            pickLocalInstall: () => call('pickLocalInstall'),
             servers: async () => [], onServers: () => () => {}
           })});
           window.close = () => { void call('close'); };
@@ -90,42 +92,86 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
                 let folder = store.remembered()
                 DispatchQueue.main.async { replyHandler(folder, nil) }
             }
+        case "pickLocalInstall":
+            guard pickReply == nil else { replyHandler(nil, "A folder selection is already in progress."); return }
+            guard owner.canPresentDialog else { replyHandler(nil, "Close the current panel, then choose the folder again."); return }
+            pickReply = replyHandler
+            showLocalPicker()
         case "pickInstall":
             guard pickReply == nil else { replyHandler(nil, "A folder selection is already in progress."); return }
             guard owner.canPresentDialog else { replyHandler(nil, "Close the current panel, then choose the folder again."); return }
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-            picker.allowsMultipleSelection = false
-            picker.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            #if DEBUG
-            // Set only the initial directory. The UI test must still press UIKit's Open,
-            // receive the real selected URL/grant, and exercise the production handler.
-            if ProcessInfo.processInfo.arguments.contains("--ow3-picker-ui-test"),
-               let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--ow3-picker-folder=") }),
-               case let name = String(argument.dropFirst("--ow3-picker-folder=".count)),
-               ["OpenWar3UITest-Invalid", "OpenWar3UITest-Classic"].contains(name) {
-                let target = picker.directoryURL?.appendingPathComponent(name, isDirectory: true)
-                var isDirectory: ObjCBool = false
-                guard let target = target, FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-                    replyHandler(nil, "UI-test fixture directory was not prepared."); return
-                }
-                picker.directoryURL = target
-                NSLog("OpenWar3 picker UI-test initial folder: %@", name)
-            }
-            #endif
-            picker.delegate = self
-            self.picker = picker
             pickReply = replyHandler
-            owner.present(picker, animated: true) { [weak self, weak picker] in
-                guard let self = self, let picker = picker, self.picker === picker else { return }
-                picker.presentationController?.delegate = self
-            }
-            picker.presentationController?.delegate = self
+            showSystemPicker()
         case "close":
             replyHandler(NSNull(), nil)
             owner.endSession("Game closed.")
         default:
             replyHandler(nil, "Unknown game operation.")
         }
+    }
+
+    private func showSystemPicker() {
+        guard let owner = owner, owner.canPresentDialog else {
+            finishPick(error: "Close the current panel, then choose the folder again."); return
+        }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.allowsMultipleSelection = false
+        picker.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        picker.delegate = self
+        self.picker = picker
+        owner.present(picker, animated: true) { [weak self, weak picker] in
+            guard let self = self, let picker = picker, self.picker === picker else { return }
+            picker.presentationController?.delegate = self
+        }
+        picker.presentationController?.delegate = self
+    }
+
+    private func showLocalPicker() {
+        guard let owner = owner,
+              let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            finishPick(error: "OpenWar3's local folder is unavailable."); return
+        }
+        let folders = LocalFolderPicker(root: root, onOpen: { [weak self] url in
+            guard let self = self, let nav = self.localPicker, self.pickReply != nil else { return }
+            nav.presentationController?.delegate = nil
+            self.localPicker = nil
+            nav.dismiss(animated: true) { [weak self] in self?.checkFolder(url) }
+        }, onCancel: { [weak self] in
+            guard let self = self, let nav = self.localPicker else { return }
+            self.localPicker = nil
+            nav.dismiss(animated: true) { [weak self] in self?.finishPick() }
+        }, onBrowse: { [weak self] in
+            guard let self = self, let nav = self.localPicker else { return }
+            self.localPicker = nil
+            nav.dismiss(animated: true) { [weak self] in self?.showSystemPicker() }
+        })
+        let nav = UINavigationController(rootViewController: folders)
+        localPicker = nav
+        owner.present(nav, animated: true) { [weak self, weak nav] in
+            guard let self = self, let nav = nav, self.localPicker === nav else { return }
+            nav.presentationController?.delegate = self
+        }
+    }
+
+    private func checkFolder(_ url: URL, afterDismiss: ((@escaping () -> Void) -> Void)? = nil) {
+        guard pickReply != nil else { return }
+        let access = PickedDirectoryAccess(url)
+        let request = InstallSelection(timeout: checkingSeconds)
+        selection = request
+        owner?.showFolderCheck { [weak self] in self?.cancelSelection() }
+        owner?.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ow3-install-selection', {detail: 'checking'}))", completionHandler: nil)
+        selectionTimer = Timer.scheduledTimer(withTimeInterval: checkingSeconds, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self = self, self.selection === request else { return }
+                request.cancel()
+                self.finishPick(error: "Checking this folder took too long. Keep the game files under On My iPhone > OpenWar3, then choose the local folder.")
+            }
+        }
+        let begin: () -> Void = { [weak self] in
+            guard let self = self, self.selection === request else { return }
+            self.prepare(access, request: request)
+        }
+        if let afterDismiss = afterDismiss { afterDismiss(begin) } else { begin() }
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
@@ -139,23 +185,8 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
             }
             return
         }
-        let access = PickedDirectoryAccess(url)
-        let request = InstallSelection(timeout: checkingSeconds)
-        selection = request
-        owner?.showFolderCheck { [weak self] in self?.cancelSelection() }
-        owner?.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ow3-install-selection', {detail: 'checking'}))", completionHandler: nil)
-        selectionTimer = Timer.scheduledTimer(withTimeInterval: checkingSeconds, repeats: false) { [weak self] _ in
-            Task { @MainActor in
-                guard let self = self, self.selection === request else { return }
-                request.cancel()
-                self.finishPick(error: "Checking this folder took too long. Keep the game files under On My iPhone, then choose the folder again.")
-            }
-        }
-        // Files may still coordinate the selected directory while its sheet is closing.
-        // Dismiss before opening it; don't hide a provider failure under the system panel.
-        dismissPicker(controller) { [weak self] in
-            guard let self = self, self.selection === request else { return }
-            self.prepare(access, request: request)
+        checkFolder(url) { [weak self] begin in
+            self?.dismissPicker(controller, completion: begin)
         }
     }
 
@@ -220,7 +251,7 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        if presentationController.presentedViewController === picker { cancelSelection() }
+        if presentationController.presentedViewController === picker || presentationController.presentedViewController === localPicker { cancelSelection() }
     }
 
     private func finishPick(_ value: Any = NSNull(), error: String? = nil) {
@@ -229,6 +260,7 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
         selection = nil
         picker?.delegate = nil
         picker = nil
+        localPicker = nil
         owner?.hideFolderCheck()
         let reply = pickReply
         pickReply = nil

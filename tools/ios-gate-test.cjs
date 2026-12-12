@@ -17,7 +17,7 @@ const deferred = () => {
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 class UnsupportedBuildError extends Error {}
 
-function page() {
+function page(local = false) {
   const elements = [], listeners = new Map(), intervals = new Map(), timeouts = new Map(), frames = new Map();
   let now = 0, nextId = 0, pickerCalls = 0, readCalls = 0, profileCalls = 0, unbound = 0;
   let inClick = false, picker = deferred(), read = deferred(), profile = deferred(), progress;
@@ -41,6 +41,14 @@ function page() {
   let onRead = () => {};
   const native = {
     isDesktopApp: () => true,
+    hasLocalInstallPicker: () => local,
+    pickLocalNativeInstall: () => {
+      assert.ok(inClick);
+      assert.equal(button.disabled, true);
+      assert.match(status().textContent, /On My iPhone/);
+      pickerCalls++;
+      return picker.promise;
+    },
     rememberedInstall: () => remembered.promise,
     pickNativeInstall: () => {
       assert.ok(inClick, 'native picker must be called directly in the click, without a timer/await first');
@@ -99,6 +107,8 @@ function page() {
   return {
     gate, root, button, buttonRoot, bar, values, intervals, timeouts, frames, remembered, loaded,
     status, cancel, fire, click,
+    localButton: () => elements.find(e => e.className === 'load-gate-link load-gate-local'),
+    clickLocal: () => { inClick = true; try { return elements.find(e => e.className === 'load-gate-link load-gate-local').onclick(); } finally { inClick = false; } },
     get picker() { return picker; }, get read() { return read; }, get profile() { return profile; },
     get pickerCalls() { return pickerCalls; }, get readCalls() { return readCalls; },
     get profileCalls() { return profileCalls; }, get unbound() { return unbound; },
@@ -251,5 +261,16 @@ const select = async p => {
     if (stage === 'read') assert.equal(q.profileCalls, 0);
     await q.click();
   }
-  console.log('iOS gate: immediate picker feedback, retry, stage events, pre-read progress, mount handoff, cancellation and disposal passed');
+  const local = page(true);
+  local.remembered.resolve({ path: null, valid: false }); await flush();
+  assert.equal(local.localButton().disabled, false);
+  assert.equal(local.localButton().hidden, false);
+  const localPick = local.clickLocal();
+  assert.equal(local.localButton().disabled, true);
+  await local.clickLocal(); assert.equal(local.pickerCalls, 1);
+  local.picker.resolve(null); await localPick;
+  assert.equal(local.localButton().disabled, false);
+  assert.match(local.status().textContent, /No Warcraft III folder selected/);
+  local.gate.dispose();
+  console.log('iOS gate: immediate picker feedback, retry, local browser, stage events, pre-read progress, mount handoff, cancellation and disposal passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

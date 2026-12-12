@@ -1,5 +1,5 @@
 import { pickInstall, requestPersistence, storedInstall, type PickedInstall } from "../assets/opfs";
-import { isDesktopApp, loadNativeInstall, pickNativeInstall, rememberedInstall } from "../assets/nativeInstall";
+import { hasLocalInstallPicker, isDesktopApp, loadNativeInstall, pickLocalNativeInstall, pickNativeInstall, rememberedInstall } from "../assets/nativeInstall";
 import { loadProfile } from "../vfs/loader";
 import { RECOMMENDED_INSTALL, refusedFolderMessage, SUPPORTED_BUILDS, UnsupportedBuildError, wrongVersionMessage } from "../vfs/version";
 import { DEFAULT_PROFILE } from "../vfs/profiles";
@@ -97,6 +97,12 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
   cancelLink.className = "load-gate-link load-gate-cancel";
   cancelLink.textContent = "Cancel";
   cancelLink.hidden = true;
+  const localLink = document.createElement("button");
+  localLink.type = "button";
+  localLink.className = "load-gate-link load-gate-local";
+  localLink.textContent = "Open OpenWar3 local folder";
+  localLink.hidden = !hasLocalInstallPicker();
+  localLink.disabled = true;
 
   /** `cancelable` puts the Cancel link under the bar — a player watching "Loading game data…" may
    *  have realised it is the WRONG folder (or the desktop app went straight into the one it
@@ -106,6 +112,7 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
     bar.root.hidden = !on;
     btn.root.hidden = on;
     cancelLink.hidden = !on || !cancelable;
+    localLink.hidden = on || !hasLocalInstallPicker();
   };
 
   const fail = (msg: string): void => {
@@ -113,6 +120,7 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
     status.textContent = msg;
     status.classList.add("error");
     btn.setDisabled(false);
+    localLink.disabled = false;
     btn.setLabel(idleLabel);
   };
 
@@ -260,24 +268,26 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
     status.classList.remove("error");
     status.textContent = "";
     btn.setDisabled(false);
+    localLink.disabled = false;
     btn.setLabel(idleLabel);
   };
 
   cancelLink.onclick = (): void => cancelled();
 
-  btn.button.onclick = async (): Promise<void> => {
+  const choose = async (local = false): Promise<void> => {
     if (disposed || selecting || mounting || btn.button.disabled) return;
     status.classList.remove("error");
     if (native) {
       selecting = true;
       idleLabel = "Choose Warcraft III Folder";
       btn.setDisabled(true);
+      localLink.disabled = true;
       btn.setLabel("Choosing folder…");
-      status.textContent = "Choose your Warcraft III folder in the system picker.";
+      status.textContent = local ? "Choose the game folder copied to Files > On My iPhone > OpenWar3." : "Choose your Warcraft III folder in the system picker.";
       // Keep this call in the real click's stack (touchControls.ts leaves the gate alone).
       // The bridge owns its timeout; a JS race would only pretend the picker was cancelled.
       try {
-        const picked = await pickNativeInstall();
+        const picked = await (local ? pickLocalNativeInstall() : pickNativeInstall());
         if (disposed) return;
         if (picked?.refused) return fail(refusedFolderMessage(picked.refused));
         if (!picked?.path) { status.textContent = "No Warcraft III folder selected. You can choose again."; return; }
@@ -290,6 +300,7 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
         selecting = false;
         if (!disposed && !mounting) {
           btn.setDisabled(false);
+          localLink.disabled = false;
           btn.setLabel(idleLabel);
         }
       }
@@ -299,7 +310,10 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
     return mount(async () => install);
   };
 
-  panel.append(title, sub, action, cancelLink, status);
+  btn.button.onclick = () => choose();
+  localLink.onclick = () => choose(true);
+
+  panel.append(title, sub, action, localLink, cancelLink, status);
   gate.appendChild(panel);
   root.appendChild(gate);
   const unbindHotkeys = bindHotkeys(gate);
@@ -318,6 +332,7 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
       // screen a player who updated Warcraft III between sessions arrives at.
       if (path) idleLabel = "Choose Warcraft III Folder";
       btn.setDisabled(false);
+      localLink.disabled = false;
       btn.setLabel(idleLabel);
       if (path && !present) fail(`Your Warcraft III folder is no longer at ${path}.`);
       else if (path) fail(wrongVersionMessage(version));

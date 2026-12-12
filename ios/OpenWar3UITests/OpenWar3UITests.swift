@@ -1,7 +1,7 @@
 import XCTest
 
-/// End-to-end coverage: the bundled game gate -> UIKit Files picker -> native selection ->
-/// the same game page. No JavaScript evaluation, bridge calls, or delegate invocation.
+/// End-to-end coverage of the local-folder workaround: real taps, selection, validation,
+/// visible errors and retry. A separate test keeps the system Files entry available.
 final class OpenWar3UITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -37,23 +37,16 @@ final class OpenWar3UITests: XCTestCase {
         XCTAssertEqual(marker.label, "Picker fixture ready")
         let initialWeb = app.webViews.firstMatch
         XCTAssertTrue(initialWeb.waitForExistence(timeout: 40), "The bundled game page must load")
-        let gate = initialWeb.buttons.matching(NSPredicate(
-            format: "label == %@ OR label == %@", "Load Game Files", "Choose Warcraft III Folder"
-        )).firstMatch
+        let gate = initialWeb.buttons["Open OpenWar3 local folder"]
         try tapWhenReady(gate)
-        try waitForPicker()
-        evidence("Files picker opened from actual gate")
-        // Debug only sets directoryURL to this existing fixture. It does not bypass Files,
-        // synthesize the delegate callback, or replace the production selected-URL handler.
-        let title = app.navigationBars.matching(NSPredicate(format: "identifier == %@", folder)).firstMatch
-        let heading = app.navigationBars.descendants(matching: .any).matching(NSPredicate(
-            format: "label == %@ OR label BEGINSWITH %@", folder, folder + ","
-        )).firstMatch
-        XCTAssertTrue(wait(timeout: 20) { title.exists || heading.exists }, "Files must show the selected fixture folder")
-        let open = try uniqueVisibleButton("Open", in: app.buttons)
-        evidence("Fixture folder before system Open")
+        let folders = app.tables["ow3-local-folders"]
+        XCTAssertTrue(folders.waitForExistence(timeout: 20), "The local folder browser must appear")
+        let cell = folders.cells["ow3-folder-" + folder]
+        try tapWhenReady(cell)
+        let open = app.buttons["ow3-local-open"]
+        evidence("Local fixture folder before Open")
         try tapWhenReady(open)
-        try waitForPickerDismissal()
+        XCTAssertTrue(wait(timeout: 20) { !self.app.tables["ow3-local-folders"].exists }, "The local picker must dismiss")
 
         let rejection = initialWeb.staticTexts.matching(NSPredicate(
             format: "label BEGINSWITH %@", errorPrefix
@@ -65,20 +58,34 @@ final class OpenWar3UITests: XCTestCase {
                        "A checking timeout is not a successful folder rejection")
         evidence("Game page visibly rejected selected fixture")
 
-        let retry = initialWeb.buttons.matching(NSPredicate(format: "label == %@", "Choose Warcraft III Folder")).firstMatch
+        let retry = initialWeb.buttons["Open OpenWar3 local folder"]
         try tapWhenReady(retry)
-        try waitForPicker()
-        evidence("Files picker reopened after rejection")
-        let cancel = try dismissButton()
+        XCTAssertTrue(app.tables["ow3-local-folders"].waitForExistence(timeout: 20))
+        evidence("Local folder picker reopened after rejection")
+        let cancel = app.buttons["ow3-local-cancel"]
         try tapWhenReady(cancel)
-        try waitForPickerDismissal()
+        XCTAssertTrue(wait(timeout: 20) { !self.app.tables["ow3-local-folders"].exists }, "The local picker must dismiss")
         XCTAssertTrue(wait { retry.exists && retry.isEnabled && retry.isHittable },
                       "Cancel must leave the actual gate ready for another choice")
         let cancelled = initialWeb.staticTexts.matching(NSPredicate(
             format: "label == %@", "No Warcraft III folder selected. You can choose again."
         )).firstMatch
         XCTAssertTrue(cancelled.waitForExistence(timeout: 10), "The real picker cancellation must reach the gate")
-        evidence("Game gate after actual Files Cancel")
+        evidence("Game gate after local folder Cancel")
+    }
+
+    func testSystemFolderPickerRemainsAvailableAndCanCancel() throws {
+        app.launch()
+        XCTAssertTrue(app.staticTexts["ow3-picker-fixture-status"].waitForExistence(timeout: 30))
+        let web = app.webViews.firstMatch
+        XCTAssertTrue(web.waitForExistence(timeout: 40))
+        try tapWhenReady(web.buttons["Load Game Files"])
+        try waitForPicker()
+        evidence("System Files entry retained")
+        try tapWhenReady(dismissButton())
+        try waitForPickerDismissal()
+        let ready = web.buttons["Choose Warcraft III Folder"]
+        XCTAssertTrue(wait { ready.exists && ready.isEnabled && ready.isHittable })
     }
 
     private var pickerDismissButtons: XCUIElementQuery {

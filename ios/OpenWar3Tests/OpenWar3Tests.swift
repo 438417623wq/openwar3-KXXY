@@ -150,7 +150,7 @@ final class OpenWar3Tests: XCTestCase {
         try await until("bundled HTTP document") {
             if let reason = host.stoppedMessage { throw CheckError(message: reason) }
             guard let web = host.webView, web.url?.scheme == "http", !web.isLoading else { return nil }
-            let ready = try await web.evaluateJavaScript("document.readyState === 'complete' && location.protocol === 'http:'")
+            let ready = try await web.evaluateJavaScript("(document.readyState === 'interactive' || document.readyState === 'complete') && location.protocol === 'http:' && window.ow3native?.platform === 'ios'")
             return ready as? Bool == true ? web : nil
         }
     }
@@ -250,7 +250,7 @@ final class OpenWar3Tests: XCTestCase {
         XCTAssertEqual(stored as? String, "survives")
     }
 
-    @MainActor func testSelectedFolderClosesPickerAndReturnsManifest() async throws {
+    @MainActor func testASelectedFolderClosesPickerAndReturnsManifest() async throws {
         let f = try await fixture()
         let host = GameViewController(webRoot: f.web, store: f.store, defaults: f.defaults,
                                       makeDataStore: { .nonPersistent() })
@@ -311,8 +311,14 @@ final class OpenWar3Tests: XCTestCase {
             return ok as? Bool == true ? true : nil
         }
         _ = try await web.evaluateJavaScript("document.querySelector('.load-gate-action .ow3-glue-btn:not(:disabled)').click(); true")
-        let _: UIDocumentPickerViewController = try await until("folder chooser reopened") {
-            host.presentedViewController as? UIDocumentPickerViewController
+        let reopened: UIDocumentPickerViewController = try await until("folder chooser reopened") {
+            guard let picker = host.presentedViewController as? UIDocumentPickerViewController,
+                  !picker.isBeingPresented else { return nil }
+            return picker
+        }
+        reopened.delegate?.documentPickerWasCancelled?(reopened)
+        let _: Bool = try await until("reopened folder chooser closed") {
+            host.presentedViewController == nil ? true : nil
         }
     }
 }

@@ -29,6 +29,7 @@ interface NativeBridge {
   installBase?: "/_ow3install";
   installPath(): Promise<InstalledFolder>;
   pickInstall(): Promise<PickedFolder | null>;
+  pickLocalInstall?(): Promise<PickedFolder | null>;
   servers?(): Promise<Array<{ id: string; url: string }>>;
   onServers?(fn: (peers: Array<{ id: string; url: string }>) => void): () => void;
   vsync?: {
@@ -198,6 +199,10 @@ export interface PickedFolder {
 export async function pickNativeInstall(): Promise<PickedFolder | null> {
   return (await bridge()?.pickInstall()) ?? null;
 }
+
+/** The iPhone can browse its own Documents without asking the Files provider for a grant. */
+export const hasLocalInstallPicker = (): boolean => typeof bridge()?.pickLocalInstall === "function";
+export const pickLocalNativeInstall = async (): Promise<PickedFolder | null> => (await bridge()?.pickLocalInstall?.()) ?? null;
 
 const DESKTOP_INSTALL_BASE = "ow3-install://local";
 
