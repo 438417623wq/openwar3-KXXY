@@ -63,16 +63,39 @@ jobs:
         run: |
           set -o pipefail
           node tools/release-ios.mjs --ci-stage device 2>&1 | tee "$RUNNER_TEMP/ios-device.log"
-      - name: Exercise the picker, WebKit and byte ranges on the simulator
-        run: |
-          set -o pipefail
-          xcodebuild -version
-          node tools/release-ios.mjs --ci-stage simulator 2>&1 | tee "$RUNNER_TEMP/ios-simulator.log"
       - name: Package and verify the iPhone application
         if: matrix.ios == '26'
         run: |
           set -o pipefail
           node tools/release-ios.mjs --ci-stage package 2>&1 | tee "$RUNNER_TEMP/ios-package.log"
+      - name: Label the on-device folder selection trial
+        if: matrix.ios == '26'
+        run: |
+          set -euo pipefail
+          trial="$RUNNER_TEMP/ow3-folderfix-trial"
+          mkdir "$trial"
+          for ipa in release/*-ios26.0-folderfix-unsigned.ipa; do
+            name="$(basename "$ipa" -unsigned.ipa)-device-trial-unsigned.ipa"
+            cp "$ipa" "$trial/$name"
+            read -r sha _ < "$ipa.sha256"
+            printf '%s  %s\n' "$sha" "$name" > "$trial/$name.sha256"
+            (cd "$trial" && shasum -a 256 -c "$name.sha256")
+            printf '::notice title=Folder selection trial SHA-256::%s  %s (simulator not yet verified)\n' "$sha" "$name"
+          done
+      - id: trial
+        if: matrix.ios == '26'
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWar3-KXXY-ios26.0-folderfix-device-trial-unsigned
+          path: ${{ runner.temp }}/ow3-folderfix-trial/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - name: Exercise the picker, WebKit and byte ranges on the simulator
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          node tools/release-ios.mjs --ci-stage simulator 2>&1 | tee "$RUNNER_TEMP/ios-simulator.log"
       - name: Preserve simulator UI evidence
         if: failure()
         uses: actions/upload-artifact@v4
