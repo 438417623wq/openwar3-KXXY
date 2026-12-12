@@ -192,7 +192,7 @@ async function packageDevice(temp) {
   const stage = join(temp, 'Payload');
   mkdirSync(stage);
   run('ditto', ['--norsrc', built, join(stage, 'OpenWar3.app')]);
-  const name = `OpenWar3-KXXY-${version}-ios${iosTarget}-unsigned.ipa`;
+  const name = `OpenWar3-KXXY-${version}-ios${iosTarget}-folderfix-unsigned.ipa`;
   const candidate = join(temp, name);
   run('ditto', ['-c', '-k', '--norsrc', '--keepParent', stage, candidate]);
   const sha = await verifyIpa(candidate);

@@ -2,11 +2,66 @@ import Foundation
 import Darwin      // libSystem: descriptor-relative no-follow opens and fstat.
 import ObjectiveC  // Keep the exact security grant alive with a caller-owned FileHandle.
 
+/// One picker attempt. Cancellation and the entire state commit have one linearization point.
+/// Never call cancel/check recursively from a commit body (NSLock is deliberately nonrecursive).
+final class InstallSelection: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private let deadline: TimeInterval
+
+    init(timeout: TimeInterval = 30) {
+        deadline = ProcessInfo.processInfo.systemUptime + max(0, timeout)
+    }
+
+    private func checkLocked() throws {
+        if cancelled { throw CancellationError() }
+        if ProcessInfo.processInfo.systemUptime >= deadline { throw URLError(.timedOut) }
+    }
+
+    func cancel() {
+        lock.lock()
+        defer { lock.unlock() }
+        cancelled = true
+    }
+
+    func check() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try checkLocked()
+    }
+
+    func commit<T>(_ body: () throws -> T) throws -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        try checkLocked()
+        return try body()
+    }
+}
+
+// A cancelled provider call may finish physically, but its result (including an error) must
+// never escape as a live selection. No store queue or request lock is held across these reads.
+private func selectionRead<T>(_ request: InstallSelection?, _ body: () throws -> T) throws -> T {
+    try request?.check()
+    do {
+        let result = try body()
+        try request?.check()
+        return result
+    } catch {
+        try request?.check()
+        throw error
+    }
+}
+
 /// Each open has its own file position. The caller closes the handle (including on cancellation).
 struct InstallResource {
     let handle: FileHandle
     let size: Int64
     let requiresRange: Bool
+}
+
+private enum InstallFolderError: LocalizedError {
+    case notLocal
+    var errorDescription: String? { "Choose a local Warcraft III folder under On My iPhone." }
 }
 
 private func jsonString(_ value: String?) -> Any {
@@ -36,17 +91,30 @@ private func coordinated<T>(_ url: URL, _ read: () throws -> T) throws -> T {
 private final class FolderGrant {
     let url: URL
     private let started: Bool
+    let needsCoordination: Bool
 
-    init(_ url: URL) throws {
+    init(_ url: URL, request: InstallSelection? = nil) throws {
         guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
         self.url = url
-        started = url.startAccessingSecurityScopedResource()
-        if !started {
-            // A folder in our own container needs no extension; never fall back to opening
-            // an external path when the picker/bookmark no longer grants access to it.
-            let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path
-            let path = url.resolvingSymlinksInPath().path
-            guard path == home || path.hasPrefix(home + "/") else { throw CocoaError(.fileReadNoPermission) }
+        try request?.check()
+        let started = url.startAccessingSecurityScopedResource()
+        self.started = started
+        do {
+            try request?.check()
+            let home = try selectionRead(request) {
+                URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path
+            }
+            let path = try selectionRead(request) { url.resolvingSymlinksInPath().path }
+            let inContainer = path == home || path.hasPrefix(home + "/")
+            // Files → On My iPhone → OpenWar3 is our own app container: ordinary sandbox
+            // permission is sufficient, and coordinating its root can stall behind Files
+            // while the picker is open. External folders still require the picker grant.
+            guard started || inContainer else { throw CocoaError(.fileReadNoPermission) }
+            needsCoordination = !inContainer
+        } catch {
+            // A throwing initializer has no deinit to balance the independently owned grant.
+            if started { url.stopAccessingSecurityScopedResource() }
+            throw error
         }
     }
 
@@ -78,9 +146,12 @@ private final class InstallDirectory {
     let grant: FolderGrant
     private let root: FileHandle
 
-    init(_ url: URL) throws {
-        grant = try FolderGrant(url)
-        root = try coordinated(url) {
+    init(_ url: URL, request: InstallSelection? = nil) throws {
+        let grant = try FolderGrant(url, request: request)
+        self.grant = grant
+        // Pin the root directly. NSFileCoordinator is needed for provider contents, not
+        // opening a directory descriptor; asking it for the root can wait on the picker.
+        root = try selectionRead(request) {
             let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
                 guard let path = path else { return -1 }
                 return openat(AT_FDCWD, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -90,30 +161,45 @@ private final class InstallDirectory {
         }
     }
 
+    private func read<T>(_ url: URL, request: InstallSelection?, _ body: () throws -> T) throws -> T {
+        try selectionRead(request) {
+            if grant.needsCoordination {
+                return try coordinated(url) { try selectionRead(request, body) }
+            }
+            return try body()
+        }
+    }
+
     // Anchor both listing and opening at the pinned directory. Darwin's O_NOFOLLOW_ANY
     // rejects links in EVERY relative component, including ones swapped in after listing.
-    func children(_ dir: InstallEntry? = nil) throws -> [InstallEntry] {
+    func children(_ dir: InstallEntry? = nil, request: InstallSelection? = nil) throws -> [InstallEntry] {
         let url = dir.map { grant.url.appendingPathComponent($0.diskPath, isDirectory: true) } ?? grant.url
-        return try coordinated(url) {
+        return try read(url, request: request) {
             // Open a fresh directory description: dup(root) would SHARE readdir's offset.
+            try request?.check()
             let fd = openat(root.fileDescriptor, dir?.diskPath ?? ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
             guard fd >= 0 else { throw posixError(errno) }
+            do { try request?.check() } catch { _ = close(fd); throw error }
             guard let stream = fdopendir(fd) else {
                 let error = posixError(errno); _ = close(fd); throw error
             }
             defer { closedir(stream) } // owns fd after fdopendir succeeds
+            try request?.check()
             var entries: [InstallEntry] = []
             while true {
+                try request?.check()
                 errno = 0
                 guard let entry = readdir(stream) else {
                     if errno != 0 { throw posixError(errno) }
                     break
                 }
+                try request?.check()
                 let length = Int(entry.pointee.d_namlen)
                 let name = withUnsafeBytes(of: &entry.pointee.d_name) { String(bytes: $0.prefix(length), encoding: .utf8) }
                 guard let n = name, !n.isEmpty, n != ".", n != "..", !n.contains("\\"), !n.contains("/"), !n.contains(":") else { continue }
                 var st = stat()
-                guard fstatat(fd, n, &st, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+                let status = try selectionRead(request) { fstatat(fd, n, &st, AT_SYMLINK_NOFOLLOW) }
+                guard status == 0 else { continue }
                 let kind = st.st_mode & mode_t(S_IFMT)
                 guard kind == mode_t(S_IFDIR) || (kind == mode_t(S_IFREG) && st.st_size >= 0) else { continue }
                 entries.append(InstallEntry(name: n, path: dir.map { $0.path + "\\" + n } ?? n,
@@ -125,14 +211,16 @@ private final class InstallDirectory {
         }
     }
 
-    func file(_ entry: InstallEntry) throws -> InstallResource {
+    func file(_ entry: InstallEntry, request: InstallSelection? = nil) throws -> InstallResource {
         let url = grant.url.appendingPathComponent(entry.diskPath, isDirectory: false)
-        return try coordinated(url) {
-            let fd = openat(root.fileDescriptor, entry.diskPath, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
-            guard fd >= 0 else { throw posixError(errno) }
-            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        return try read(url, request: request) {
+            let handle = try selectionRead(request) { () throws -> FileHandle in
+                let fd = openat(root.fileDescriptor, entry.diskPath, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+                guard fd >= 0 else { throw posixError(errno) }
+                return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            }
             var st = stat()
-            guard fstat(fd, &st) == 0 else { throw posixError(errno) }
+            guard try selectionRead(request, { fstat(handle.fileDescriptor, &st) }) == 0 else { throw posixError(errno) }
             guard (st.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG), st.st_size >= 0, st.st_size == entry.size else {
                 throw CocoaError(.fileReadCorruptFile)
             }
@@ -143,15 +231,25 @@ private final class InstallDirectory {
 
     // .build.info is the ONLY file read by the store itself. Match installVersion's typed
     // header, active branch and first-row fallback; bound it as Android's InstallStore does.
-    func version(_ entry: InstallEntry?) -> String? {
-        guard let entry = entry, !entry.directory, entry.size > 0, entry.size <= 64 * 1024,
-              let resource = try? file(entry) else { return nil }
+    func version(_ entry: InstallEntry?, request: InstallSelection? = nil) throws -> String? {
+        try request?.check()
+        guard let entry = entry, !entry.directory, entry.size > 0, entry.size <= 64 * 1024 else { return nil }
+        let resource: InstallResource
+        do { resource = try file(entry, request: request) }
+        catch { try request?.check(); return nil }
         defer { try? resource.handle.close() }
         var bytes = Data()
         while bytes.count < Int(resource.size) {
-            guard let chunk = try? resource.handle.read(upToCount: Int(resource.size) - bytes.count), !chunk.isEmpty else { return nil }
+            let chunk: Data?
+            do {
+                chunk = try selectionRead(request) {
+                    try resource.handle.read(upToCount: Int(resource.size) - bytes.count)
+                }
+            } catch { try request?.check(); return nil }
+            guard let chunk = chunk, !chunk.isEmpty else { return nil }
             bytes.append(chunk)
         }
+        try request?.check()
         let text = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}"))
         let rows = text.split(whereSeparator: { $0.isNewline }).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         guard let header = rows.first else { return nil }
@@ -208,15 +306,15 @@ final class InstallStore {
         let mpq: Bool
         let valid: Bool
 
-        init(_ dir: InstallDirectory) throws {
-            let entries = try dir.children()
+        init(_ dir: InstallDirectory, request: InstallSelection? = nil) throws {
+            let entries = try dir.children(request: request)
             top = entries
             let names = Set(entries.filter { !$0.directory }.map { $0.lower })
             roc = names.contains("war3.mpq")
             mpq = roc && names.contains("war3x.mpq")
             info = entries.first { !$0.directory && $0.lower == ".build.info" }
             data = entries.first { $0.directory && $0.lower == "data" }
-            version = dir.version(info)
+            version = try dir.version(info, request: request)
             // electron/install.mjs looksLikeInstall, docs/versions.md: Legacy's archives win
             // over its launcher's Data folder. MPQ build fingerprints belong to the TS loader.
             let build = version?.components(separatedBy: ".").prefix(3).joined(separator: ".") ?? ""
@@ -244,20 +342,50 @@ final class InstallStore {
         }
     }
 
-    func select(_ url: URL) throws -> [String: Any] {
-        try io.sync {
-            // Picker cancellation doesn't call select. Refusal or failure at ANY step leaves
-            // both the saved bookmark and the last directory's live allowlist alone.
-            let candidate = try InstallDirectory(url)
-            let layout = try Layout(candidate)
-            guard layout.valid else {
-                return ["refused": ["version": jsonString(layout.version), "reignOfChaos": layout.roc] as [String: Any]]
-            }
-            try save(url)
-            files = nil
-            current = candidate
-            return ["path": url.path]
+    /// Prepare on the caller's independent worker. A stalled File Provider never owns io,
+    /// and each attempt owns its security scope until discarded or installed as current.
+    /// The bridge must cancel this request when it times out, dismisses, or is superseded.
+    func prepareSelection(_ url: URL, request: InstallSelection) throws -> () throws -> [String: Any] {
+        try request.check()
+        guard url.isFileURL, (url.host ?? "").isEmpty else { throw InstallFolderError.notLocal }
+        let candidate = try InstallDirectory(url, request: request)
+        let values = try selectionRead(request) {
+            try url.resourceValues(forKeys: [.isDirectoryKey, .isUbiquitousItemKey, .volumeIsLocalKey])
         }
+        guard values.isDirectory == true, values.isUbiquitousItem != true, values.volumeIsLocal != false else {
+            throw InstallFolderError.notLocal
+        }
+        let layout = try Layout(candidate, request: request)
+        try request.check()
+        guard layout.valid else {
+            let refused: [String: Any] = ["refused": ["version": jsonString(layout.version),
+                                                       "reignOfChaos": layout.roc] as [String: Any]]
+            return { try request.commit { refused } }
+        }
+        // iOS embeds the picker grant while access is live. Bookmark creation can call a
+        // provider too, so it must happen before, and entirely outside, the store queue.
+        let bookmark = try selectionRead(request) {
+            try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        }
+        let saved: [String: Any] = ["bookmark": bookmark, "path": url.path]
+        return {
+            try request.check()
+            // Queue first, request lock second: cancel (including on the main thread) must
+            // never wait for an unrelated provider read occupying io. Recheck the monotonic
+            // deadline after the queue wait, before writing ANY state.
+            return try self.io.sync {
+                try request.commit {
+                    self.defaults.set(saved, forKey: Self.recordKey)
+                    self.current = candidate
+                    self.files = nil
+                    return ["path": url.path]
+                }
+            }
+        }
+    }
+
+    func select(_ url: URL) throws -> [String: Any] {
+        try prepareSelection(url, request: InstallSelection())()
     }
 
     func manifest() throws -> Data {

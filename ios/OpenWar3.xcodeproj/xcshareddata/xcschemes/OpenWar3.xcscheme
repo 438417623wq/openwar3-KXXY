@@ -8,6 +8,9 @@
       <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="NO">
         <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A70000000000000000000002" BuildableName="OpenWar3Tests.xctest" BlueprintName="OpenWar3Tests" ReferencedContainer="container:OpenWar3.xcodeproj"/>
       </BuildActionEntry>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="NO">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A70000000000000000000003" BuildableName="OpenWar3UITests.xctest" BlueprintName="OpenWar3UITests" ReferencedContainer="container:OpenWar3.xcodeproj"/>
+      </BuildActionEntry>
     </BuildActionEntries>
   </BuildAction>
   <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES">
@@ -17,6 +20,9 @@
     <Testables>
       <TestableReference skipped="NO" parallelizable="NO">
         <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A70000000000000000000002" BuildableName="OpenWar3Tests.xctest" BlueprintName="OpenWar3Tests" ReferencedContainer="container:OpenWar3.xcodeproj"/>
+      </TestableReference>
+      <TestableReference skipped="NO" parallelizable="NO">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A70000000000000000000003" BuildableName="OpenWar3UITests.xctest" BlueprintName="OpenWar3UITests" ReferencedContainer="container:OpenWar3.xcodeproj"/>
       </TestableReference>
     </Testables>
   </TestAction>

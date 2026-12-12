@@ -249,6 +249,32 @@ final class OpenWar3Tests: XCTestCase {
         XCTAssertEqual(stored as? String, "survives")
     }
 
+    @MainActor func testSelectedFolderClosesPickerAndReturnsManifest() async throws {
+        let f = try await fixture()
+        let host = GameViewController(webRoot: f.web, store: f.store, defaults: f.defaults,
+                                      makeDataStore: { .nonPersistent() })
+        _ = try await show(host)
+        let web = try await page(host)
+        _ = try await web.evaluateJavaScript("void window.ow3native.pickInstall().then(x => { window.pickedFolder = x; }, e => { window.pickedFolder = {error: String(e)}; }); true")
+        let picker: UIDocumentPickerViewController = try await until("folder picker") {
+            guard let p = host.presentedViewController as? UIDocumentPickerViewController,
+                  p.viewIfLoaded?.window != nil, !p.isBeingPresented else { return nil }
+            return p
+        }
+        picker.delegate?.documentPicker?(picker, didPickDocumentsAt: [f.install])
+        let picked: [String: Any] = try await until("selected directory reply") {
+            try await web.evaluateJavaScript("window.pickedFolder || null") as? [String: Any]
+        }
+        XCTAssertNil(picked["error"], String(describing: picked["error"]))
+        XCTAssertEqual(picked["path"] as? String, f.install.path)
+        XCTAssertNil(host.presentedViewController)
+        XCTAssertFalse(host.view.subviews.contains { $0.accessibilityIdentifier == "ow3-folder-check" })
+        let manifest = try await web.callAsyncJavaScript("return await (await fetch('/_ow3install/manifest.json')).json();",
+                                                       arguments: [:], in: nil, contentWorld: .page)
+        let listed = try XCTUnwrap(manifest as? [String: Any])
+        XCTAssertEqual(Set(listed["archives"] as? [String] ?? []), ["War3.mpq", "War3x.mpq"])
+    }
+
     @MainActor func testBundledDistGateOpensFolderPickerAndCanCancel() async throws {
         let f = try await fixture()
         let dist = try XCTUnwrap(Bundle.main.url(forResource: "dist", withExtension: nil))

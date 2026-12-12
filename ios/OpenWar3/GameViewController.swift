@@ -15,6 +15,8 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
     private let status = UILabel()
     private let restart = UIButton(type: .system)
     private let notice = UIButton(type: .system)
+    private let folderCheck = UIStackView()
+    private var cancelFolderCheck: (() -> Void)?
     private var cancelDialog: (() -> Void)?
     var stoppedMessage: String? { server == nil && !restart.isHidden ? status.text : nil }
 
@@ -159,6 +161,48 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
             self.restart.isHidden = false // The saved port is free before offering a retry.
         }
     }
+
+    func showFolderCheck(cancel: @escaping () -> Void) {
+        hideFolderCheck()
+        cancelFolderCheck = cancel
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        let label = UILabel()
+        label.text = "Checking game folder…"
+        label.numberOfLines = 0
+        label.textColor = .white
+        let cancelButton = UIButton(type: .system)
+        cancelButton.setTitle("Cancel", for: .normal)
+        cancelButton.addTarget(self, action: #selector(cancelFolderSelection), for: .touchUpInside)
+        folderCheck.axis = .horizontal
+        folderCheck.spacing = 12
+        folderCheck.alignment = .center
+        folderCheck.isLayoutMarginsRelativeArrangement = true
+        folderCheck.layoutMargins = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        folderCheck.backgroundColor = .darkGray
+        folderCheck.layer.cornerRadius = 8
+        folderCheck.accessibilityIdentifier = "ow3-folder-check"
+        folderCheck.translatesAutoresizingMaskIntoConstraints = false
+        [spinner, label, cancelButton].forEach { folderCheck.addArrangedSubview($0) }
+        view.addSubview(folderCheck)
+        NSLayoutConstraint.activate([
+            folderCheck.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            folderCheck.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+            folderCheck.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, multiplier: 0.9)
+        ])
+        view.bringSubviewToFront(notice)
+    }
+
+    func hideFolderCheck() {
+        cancelFolderCheck = nil
+        folderCheck.removeFromSuperview()
+        for child in folderCheck.arrangedSubviews {
+            folderCheck.removeArrangedSubview(child)
+            child.removeFromSuperview()
+        }
+    }
+
+    @objc private func cancelFolderSelection() { cancelFolderCheck?() }
 
     func showNotice(_ message: String) {
         notice.setTitle("\(message)   Dismiss", for: .normal)

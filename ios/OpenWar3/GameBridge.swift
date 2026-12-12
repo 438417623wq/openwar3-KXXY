@@ -29,6 +29,15 @@ struct GameOrigin {
     }
 }
 
+// Keep the picker extension alive across dismissal and the background preparation.
+// InstallStore acquires its own extension when it adopts the directory.
+private final class PickedDirectoryAccess {
+    let url: URL
+    private let scoped: Bool
+    init(_ url: URL) { self.url = url; scoped = url.startAccessingSecurityScopedResource() }
+    deinit { if scoped { url.stopAccessingSecurityScopedResource() } }
+}
+
 @MainActor
 final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPickerDelegate,
                         UIAdaptivePresentationControllerDelegate {
@@ -36,20 +45,21 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
     private weak var owner: GameViewController? // WKUserContentController retains the handler.
     private let origin: GameOrigin
     private let store: InstallStore
-    private let io = DispatchQueue(label: "dev.openwar3.install-picker", qos: .userInitiated)
-    private weak var picker: UIDocumentPickerViewController?
+    private var picker: UIDocumentPickerViewController?
     private var pickReply: ((Any?, String?) -> Void)?
+    private var selection: InstallSelection?
+    private var selectionTimer: Timer?
+    private let checkingSeconds: TimeInterval
 
-    init(owner: GameViewController, origin: GameOrigin, store: InstallStore) {
+    init(owner: GameViewController, origin: GameOrigin, store: InstallStore, checkingSeconds: TimeInterval = 30) {
         self.owner = owner
         self.origin = origin
         self.store = store
+        self.checkingSeconds = checkingSeconds
     }
 
     func attach(to content: WKUserContentController) {
         content.addScriptMessageHandler(self, contentWorld: .page, name: Self.name)
-        // src/assets/nativeInstall.ts: only these four calls are required. In particular
-        // platform isn't "android": ordinary coarse-pointer controls belong to the engine.
         let script = """
         (() => {
           if (window !== window.top || location.origin !== '\(origin.address)') return;
@@ -59,8 +69,6 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
             installPath: () => call('installPath'), pickInstall: () => call('pickInstall'),
             servers: async () => [], onServers: () => () => {}
           })});
-          // exitApp() uses window.close() outside Android. WKWebView ignores that on a
-          // non-popup window. End the game session, never forcibly exit the iOS process.
           window.close = () => { void call('close'); };
         })();
         """
@@ -73,26 +81,28 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
                                replyHandler: @escaping (Any?, String?) -> Void) {
         guard let owner = owner, let view = owner.webView, message.webView === view,
               message.name == Self.name, origin.trusts(message.frameInfo),
-              let op = message.body as? String else {
+              origin.allowsDocument(view.url), let op = message.body as? String else {
             replyHandler(nil, "Not the game document."); return
         }
         switch op {
         case "installPath":
-            io.async { [store] in
+            DispatchQueue.global(qos: .userInitiated).async { [store] in
                 let folder = store.remembered()
                 DispatchQueue.main.async { replyHandler(folder, nil) }
             }
         case "pickInstall":
-            guard pickReply == nil, owner.canPresentDialog else {
-                replyHandler(NSNull(), nil); return
-            }
+            guard pickReply == nil else { replyHandler(nil, "A folder selection is already in progress."); return }
+            guard owner.canPresentDialog else { replyHandler(nil, "Close the current panel, then choose the folder again."); return }
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
             picker.allowsMultipleSelection = false
             picker.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             picker.delegate = self
             self.picker = picker
             pickReply = replyHandler
-            owner.present(picker, animated: true)
+            owner.present(picker, animated: true) { [weak self, weak picker] in
+                guard let self = self, let picker = picker, self.picker === picker else { return }
+                picker.presentationController?.delegate = self
+            }
             picker.presentationController?.delegate = self
         case "close":
             replyHandler(NSNull(), nil)
@@ -103,57 +113,116 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard controller === picker else { return }
-        picker = nil // An ensuing sheet dismissal is not a cancellation of this read.
-        guard urls.count == 1, let url = urls.first else { finishPick(NSNull()); return }
-        io.async { [store, weak self] in
-            let result = Result { () throws -> [String: Any] in
-                guard url.isFileURL, (url.host ?? "").isEmpty else { throw FolderError.notLocal }
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let v = try url.resourceValues(forKeys: [.isDirectoryKey, .isUbiquitousItemKey, .volumeIsLocalKey])
-                guard v.isDirectory == true, v.isUbiquitousItem != true, v.volumeIsLocal != false else {
-                    throw FolderError.notLocal
-                }
-                return try store.select(url)
+        guard controller === picker, pickReply != nil else { return }
+        picker = nil
+        controller.delegate = nil
+        controller.presentationController?.delegate = nil
+        guard urls.count == 1, let url = urls.first else {
+            dismissPicker(controller) { [weak self] in
+                self?.finishPick(error: "Choose one Warcraft III folder, not an individual file.")
             }
+            return
+        }
+        let access = PickedDirectoryAccess(url)
+        let request = InstallSelection(timeout: checkingSeconds)
+        selection = request
+        owner?.showFolderCheck { [weak self] in self?.cancelSelection() }
+        owner?.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ow3-install-selection', {detail: 'checking'}))", completionHandler: nil)
+        selectionTimer = Timer.scheduledTimer(withTimeInterval: checkingSeconds, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self = self, self.selection === request else { return }
+                request.cancel()
+                self.finishPick(error: "Checking this folder took too long. Keep the game files under On My iPhone, then choose the folder again.")
+            }
+        }
+        // Files may still coordinate the selected directory while its sheet is closing.
+        // Dismiss before opening it; don't hide a provider failure under the system panel.
+        dismissPicker(controller) { [weak self] in
+            guard let self = self, self.selection === request else { return }
+            self.prepare(access, request: request)
+        }
+    }
+
+    private func dismissPicker(_ controller: UIDocumentPickerViewController, completion: @escaping () -> Void) {
+        if controller.presentingViewController == nil { completion(); return }
+        // Selection may already be animating the sheet out. Waiting until that transition
+        // completes avoids opening the provider while Files still holds its read request.
+        if controller.isBeingDismissed, let transition = controller.transitionCoordinator {
+            transition.animate(alongsideTransition: nil) { _ in completion() }
+        } else {
+            controller.dismiss(animated: true, completion: completion)
+        }
+    }
+
+    private func prepare(_ access: PickedDirectoryAccess, request: InstallSelection) {
+        // A stalled provider must not serialize every subsequent folder choice behind it.
+        DispatchQueue.global(qos: .userInitiated).async { [store, weak self] in
+            let prepared = Result { try store.prepareSelection(access.url, request: request) }
             DispatchQueue.main.async {
-                guard let self = self, self.pickReply != nil else { return }
-                switch result {
-                case .success(let folder): self.finishPick(folder)
-                case .failure(let error):
-                    // gate.ts treats null as retryable; its picker call has no rejection
-                    // handler. Keep the actual error visible even while Files is dismissing.
-                    self.owner?.showNotice(error.localizedDescription)
-                    self.finishPick(NSNull())
+                guard let self = self, self.selection === request else { request.cancel(); return }
+                switch prepared {
+                case .failure(let error): self.selectionFailed(error)
+                case .success(let commit):
+                    // Commit separately and check identity again when it returns. The request
+                    // owns the atomic cancellation/deadline boundary inside InstallStore.
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let result = Result { try commit() }
+                        DispatchQueue.main.async {
+                            guard self.selection === request else { return }
+                            switch result {
+                            case .success(let folder): self.finishPick(folder)
+                            case .failure(let error): self.selectionFailed(error)
+                            }
+                        }
+                    }
                 }
+                withExtendedLifetime(access) {}
             }
         }
     }
 
+    private func selectionFailed(_ error: Error) {
+        if error is CancellationError { finishPick(); return }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorTimedOut {
+            finishPick(error: "Checking this folder took too long. Copy the complete game folder to On My iPhone, then try again.")
+        } else {
+            finishPick(error: "Could not read this folder: \(error.localizedDescription)")
+        }
+    }
+
+    private func cancelSelection() {
+        selection?.cancel()
+        finishPick()
+    }
+
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        if controller === picker { finishPick(NSNull()) }
+        guard controller === picker else { return }
+        controller.delegate = nil
+        picker = nil
+        dismissPicker(controller) { [weak self] in self?.finishPick() }
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        if presentationController.presentedViewController === picker { finishPick(NSNull()) }
+        if presentationController.presentedViewController === picker { cancelSelection() }
     }
 
-    private func finishPick(_ value: Any) {
+    private func finishPick(_ value: Any = NSNull(), error: String? = nil) {
+        selectionTimer?.invalidate(); selectionTimer = nil
+        selection?.cancel()
+        selection = nil
+        picker?.delegate = nil
         picker = nil
+        owner?.hideFolderCheck()
         let reply = pickReply
         pickReply = nil
-        reply?(value, nil)
+        if let error = error { owner?.showNotice(error) }
+        reply?(error == nil ? value : nil, error)
     }
 
     func invalidate() {
+        selection?.cancel()
+        finishPick()
         owner = nil
-        picker?.delegate = nil
-        finishPick(NSNull())
     }
-}
-
-private enum FolderError: LocalizedError {
-    case notLocal
-    var errorDescription: String? { "Choose a local Warcraft III folder under On My iPhone." }
 }

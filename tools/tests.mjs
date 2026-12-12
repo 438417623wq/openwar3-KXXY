@@ -34,6 +34,7 @@ export const SUITES = {
     "tip-refs-test.cjs",
     "mpq-protection-test.cjs",
     "ios-install-bridge-test.cjs",
+    "ios-gate-test.cjs",
     "ios-touch-controls-test.cjs",
     "ios-ipa-test.mjs",
     { file: "map-preview-test.cjs", data: true },

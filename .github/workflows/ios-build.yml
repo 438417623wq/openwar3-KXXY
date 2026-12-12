@@ -51,6 +51,7 @@ jobs:
         run: |
           pnpm exec tsc -p tools/tsconfig.casc.json
           node tools/ios-install-bridge-test.cjs
+          node tools/ios-gate-test.cjs
           node tools/ios-touch-controls-test.cjs
           node tools/ios-ipa-test.mjs
       - name: Build the game for WebKit
@@ -82,10 +83,10 @@ jobs:
         if: matrix.ios == '26'
         uses: actions/upload-artifact@v4
         with:
-          name: OpenWar3-KXXY-ios26.0-unsigned
+          name: OpenWar3-KXXY-ios26.0-folderfix-unsigned
           path: |
-            release/OpenWar3-KXXY-*-ios26.0-unsigned.ipa
-            release/OpenWar3-KXXY-*-ios26.0-unsigned.ipa.sha256
+            release/OpenWar3-KXXY-*-ios26.0-folderfix-unsigned.ipa
+            release/OpenWar3-KXXY-*-ios26.0-folderfix-unsigned.ipa.sha256
           if-no-files-found: error
           retention-days: 14
           compression-level: 0

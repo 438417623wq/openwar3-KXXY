@@ -7,7 +7,7 @@ import { stripVTControlCharacters } from 'node:util';
 const limit = 8, maxLine = 8192;
 const generic = 'The iOS stage reported failure, but the supplied logs contain no specific publishable diagnostic.';
 // Only the source and test targets in ios/OpenWar3.xcodeproj can supply annotation properties.
-const location = /(?:^(?:\.\/)?(?:ios\/)?|\/ios\/|[ (]ios\/)(OpenWar3(?:Tests)?\/(?:[\w-]+\/)*[\w-]+\.swift):([1-9]\d{0,8})(?::([1-9]\d{0,8}))?\b/;
+const location = /(?:^(?:\.\/)?(?:ios\/)?|\/ios\/|[ (]ios\/)((?:OpenWar3(?:UI)?Tests|OpenWar3)\/(?:[\w-]+\/)*[\w-]+\.swift):([1-9]\d{0,8})(?::([1-9]\d{0,8}))?\b/;
 const testLocation = /(?:^|[ (])(OpenWar3Tests\.swift):([1-9]\d{0,8})(?::([1-9]\d{0,8}))?\b/;
 const assertion = /\b(XCT(?:Assert\w*|Unwrap|Fail)) failed\b/;
 const command = /^(?:Error:\s*)?(?:Command failed(?: with exit code \d+)?|spawnSync)\b[:\s]*(?:(?:\/[^\s]*\/)?(ditto|tar|plutil|xcrun|pnpm|xcodebuild)\b)?/i;
@@ -29,7 +29,7 @@ function diagnostic(raw) {
   const xc = /^XCTest:\s*error:\s*/i.exec(s);
   const text = xc ? s.slice(xc[0].length) : s;
   const test = text.match(/\b(test[A-Za-z0-9_]+)(?:\(\))?(?=[\]'":\s]|$)/)?.[1];
-  const at = (xc || /^(?:[A-Z]:[\\/]|\/|(?:\.\/)?ios\/|OpenWar3(?:Tests)?[/.])/i.test(s)) &&
+  const at = (xc || /^(?:[A-Z]:[\\/]|\/|(?:\.\/)?ios\/|(?:OpenWar3(?:UI)?Tests|OpenWar3)[/.])/i.test(s)) &&
     (location.exec(text.replaceAll('\\', '/')) ?? testLocation.exec(text));
   const after = at ? text.slice(at.index + at[0].length).replace(/^:\s*/, '') : text;
   const error = /^(?:fatal )?error:\s*(.+)/i.exec(after);
