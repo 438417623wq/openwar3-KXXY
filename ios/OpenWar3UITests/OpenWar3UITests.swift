@@ -45,7 +45,9 @@ final class OpenWar3UITests: XCTestCase {
         let folders = app.tables["ow3-local-folders"]
         XCTAssertTrue(folders.waitForExistence(timeout: 20), "The local folder browser must appear")
         let cell = folders.cells["ow3-folder-" + folder]
-        try tapWhenReady(cell)
+        // UIKit's disclosure cell contains a disabled chevron on iOS 26. The visible name is
+        // the row's tap target; testing the container's aggregate enabled/hittable state is flaky.
+        try tapWhenReady(cell.staticTexts[folder])
         let open = app.buttons["ow3-local-open"]
         evidence("Local fixture folder before Open")
         try tapWhenReady(open)
@@ -152,6 +154,9 @@ final class OpenWar3UITests: XCTestCase {
         screenshot.name = name
         screenshot.lifetime = .keepAlways
         add(screenshot)
+        // A full WebKit AX dump takes tens of seconds on the hosted Intel simulator. Keep it
+        // for failures; screenshots already record each successful step without delaying the next tap.
+        guard name.contains("unavailable") || name.contains("Missing") || name.contains("did not") else { return }
         let hierarchy = app.debugDescription
         // Fixtures contain no player files. Keep a bounded AX trace available with the
         // normal CI log too, so a selector mismatch can be diagnosed without guessing.
