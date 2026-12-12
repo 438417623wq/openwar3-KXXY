@@ -1,10 +1,12 @@
 import { pickInstall, requestPersistence, storedInstall, type PickedInstall } from "../assets/opfs";
-import { isDesktopApp, loadNativeInstall, pickNativeInstall, rememberedInstall } from "../assets/nativeInstall";
+import { hasLocalInstallPicker, isDesktopApp, loadNativeInstall, pickLocalNativeInstall, pickNativeInstall, rememberedInstall } from "../assets/nativeInstall";
 import { loadProfile } from "../vfs/loader";
 import { RECOMMENDED_INSTALL, refusedFolderMessage, SUPPORTED_BUILDS, UnsupportedBuildError, wrongVersionMessage } from "../vfs/version";
 import { DEFAULT_PROFILE } from "../vfs/profiles";
 import type { DataSource } from "../vfs/types";
 import { bindHotkeys, createGlueButton, createPanel, createProgressBar } from "@openwar3/ui/dom";
+import { isIOSApp } from "../platform/kxxy";
+import { mountIOSLauncher } from "./iosLauncher";
 
 // The load-files gate (issue #54). WC3's menus are constructed from the game's own
 // UI\FrameDef\*.fdf files and textures, so the install must be mounted before the
@@ -50,6 +52,9 @@ export interface LoadGate {
 }
 
 export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void): LoadGate {
+  // The iPhone shell opens on the KXXY launcher (the APK's own 资源管理 screen, src/ui/iosLauncher.ts)
+  // instead of this gate: the same native folder doors behind it, a different face in front.
+  if (isIOSApp()) return mountIOSLauncher(root, onLoaded);
   const native = isDesktopApp();
   const gate = document.createElement("div");
   gate.className = "load-gate";
@@ -97,6 +102,12 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
   cancelLink.className = "load-gate-link load-gate-cancel";
   cancelLink.textContent = "Cancel";
   cancelLink.hidden = true;
+  const localLink = document.createElement("button");
+  localLink.type = "button";
+  localLink.className = "load-gate-link load-gate-local";
+  localLink.textContent = "Open OpenWar3 local folder";
+  localLink.hidden = !hasLocalInstallPicker();
+  localLink.disabled = true;
 
   /** `cancelable` puts the Cancel link under the bar — a player watching "Loading game data…" may
    *  have realised it is the WRONG folder (or the desktop app went straight into the one it
@@ -106,6 +117,7 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
     bar.root.hidden = !on;
     btn.root.hidden = on;
     cancelLink.hidden = !on || !cancelable;
+    localLink.hidden = on || !hasLocalInstallPicker();
   };
 
   const fail = (msg: string): void => {
@@ -113,8 +125,28 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
     status.textContent = msg;
     status.classList.add("error");
     btn.setDisabled(false);
+    localLink.disabled = false;
     btn.setLabel(idleLabel);
   };
+
+  let disposed = false;
+  let selecting = false;
+  let stopMount: (() => void) | undefined;
+
+  // The iOS bridge may report these stages while its picker promise is pending.
+  // Native owns cancellation/timeouts and the remembered authorization (docs/ios.md).
+  const selectionStage = (event: Event): void => {
+    if (disposed || !selecting) return;
+    const stage = (event as CustomEvent<unknown>).detail;
+    if (stage === "checking") {
+      btn.setLabel("Checking folder…");
+      status.textContent = "Checking the selected Warcraft III folder…";
+    } else if (stage === "choosing") {
+      btn.setLabel("Choosing folder…");
+      status.textContent = "Choose your Warcraft III folder in the system picker.";
+    }
+  };
+  if (native) window.addEventListener("ow3-install-selection", selectionStage);
 
   /** Mount whatever was picked and hand it on. Shared by both doors, because past the picking
    *  there is no difference between them: a `PickedInstall` is a `PickedInstall`. It is handed a
@@ -125,8 +157,10 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
     // A mount cannot be stopped part-way (the CASC index is read in one go, vfs/casc.ts), so
     // Cancel ABANDONS it instead: every await below asks whether it is still the current one,
     // and one that is not hands nothing on — what it read is dropped with it.
+    if (disposed) return;
+    stopMount?.();
     const gen = ++mountGen;
-    const stale = (): boolean => gen !== mountGen;
+    const stale = (): boolean => disposed || gen !== mountGen;
     mounting = true;
     btn.setDisabled(true);
     status.textContent = "";
@@ -137,13 +171,24 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
     // player needs from this screen is "it is loading", then "it loaded" — or, in red, why not.
     bar.setLabel(LOADING);
     showBar(true, true);
+    // Start the animation BEFORE reading the folder: the native manifest can itself be slow.
+    let creep: number | undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let frame: number | undefined;
+    let releaseWait: (() => void) | undefined;
+    const stopCreep = (): void => {
+      if (creep !== undefined) window.clearInterval(creep);
+      creep = undefined;
+    };
+    const cleanup = (): void => {
+      stopCreep();
+      if (timeout !== undefined) clearTimeout(timeout);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      releaseWait?.();
+      releaseWait = undefined;
+    };
+    stopMount = cleanup;
     try {
-      // Browser only: the desktop app reads the folder off disk and has no quota to be evicted
-      // from, which is the other half of why the export is native.
-      if (!native) await requestPersistence();
-      if (stale()) return;
-      const install = await read();
-      if (stale()) return;
       // ONE bar for the whole load, and it only ever moves forward. The mount is stages (vfs/casc.ts:
       // the content index, then the ~291 MB preload, then "Preparing icons…"), and only the
       // preload knows how far through it is — drawn stage by stage, the bar swept the hole while
@@ -159,20 +204,21 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
         bar.set(shown);
       };
       const crept = performance.now();
-      const creep = window.setInterval(
+      creep = window.setInterval(
         () => advance(INDEX_SHARE * (1 - Math.exp(-(performance.now() - crept) / INDEX_CREEP_MS))),
         100,
       );
-      let load: Awaited<ReturnType<typeof loadProfile>>;
-      try {
-        load = await loadProfile(install, DEFAULT_PROFILE, (_msg, fraction) => {
-          if (fraction == null) return;
-          window.clearInterval(creep);
-          advance(INDEX_SHARE + (LOADED_SHARE - INDEX_SHARE) * fraction);
-        });
-      } finally {
-        window.clearInterval(creep);
-      }
+      // Browser only: the desktop app reads the folder off disk and has no quota to be evicted.
+      if (!native) await requestPersistence();
+      if (stale()) return;
+      const install = await read();
+      if (stale()) return;
+      const load = await loadProfile(install, DEFAULT_PROFILE, (_msg, fraction) => {
+        if (stale() || fraction == null) return;
+        stopCreep();
+        advance(INDEX_SHARE + (LOADED_SHARE - INDEX_SHARE) * fraction);
+      });
+      stopCreep();
       if (stale()) return;
       // Past here it has loaded, and there is nothing left to cancel.
       mounting = false;
@@ -182,8 +228,15 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
       // Let the full bar and that line reach the screen and be READ first: building the menu
       // holds the main thread, and whatever frame was painted last is what the player looks at
       // until it lets go — a confirmation shown for one frame is a confirmation nobody saw.
-      await new Promise((r) => setTimeout(r, 600));
-      await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+      await new Promise<void>((resolve) => {
+        releaseWait = resolve;
+        timeout = setTimeout(resolve, 600);
+      });
+      if (stale()) return;
+      await new Promise<void>((resolve) => {
+        releaseWait = resolve;
+        frame = requestAnimationFrame(() => { timeout = setTimeout(resolve); });
+      });
       if (stale()) return;
       onLoaded(load);
     } catch (err) {
@@ -194,7 +247,10 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
       // failure, as it does for a remembered one that cannot be used (it always opens the picker).
       const unsupported = err instanceof UnsupportedBuildError;
       if (native) idleLabel = "Choose Warcraft III Folder";
-      fail(unsupported ? err.message : `Couldn't load that folder: ${(err as Error).message}`);
+      fail(unsupported ? err.message : `Couldn't load that folder: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      cleanup();
+      if (stopMount === cleanup) stopMount = undefined;
     }
   };
 
@@ -204,8 +260,10 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
   let mountGen = 0;
 
   const cancelled = (): void => {
-    if (!mounting) return;
+    if (disposed || !mounting) return;
     mountGen++;
+    stopMount?.();
+    stopMount = undefined;
     mounting = false;
     // Back to the choice this screen exists for. On the desktop the button now picks a folder
     // (the shell's dialog), so it says so, as it does for a remembered folder that failed.
@@ -215,27 +273,52 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
     status.classList.remove("error");
     status.textContent = "";
     btn.setDisabled(false);
+    localLink.disabled = false;
     btn.setLabel(idleLabel);
   };
 
   cancelLink.onclick = (): void => cancelled();
 
-  btn.button.onclick = async (): Promise<void> => {
+  const choose = async (local = false): Promise<void> => {
+    if (disposed || selecting || mounting || btn.button.disabled) return;
     status.classList.remove("error");
     if (native) {
-      // The shell's own folder dialog, and it refuses a folder that is not an install before
-      // anything is mounted — so "that is not it" arrives at the moment of choosing.
-      const picked = await pickNativeInstall();
-      if (picked?.refused) return fail(refusedFolderMessage(picked.refused));
-      if (!picked?.path) { status.textContent = "No Warcraft III folder selected."; return; }
-      return mount(loadNativeInstall);
+      selecting = true;
+      idleLabel = "Choose Warcraft III Folder";
+      btn.setDisabled(true);
+      localLink.disabled = true;
+      btn.setLabel("Choosing folder…");
+      status.textContent = local ? "Choose the game folder copied to Files > On My iPhone > OpenWar3." : "Choose your Warcraft III folder in the system picker.";
+      // Keep this call in the real click's stack (touchControls.ts leaves the gate alone).
+      // The bridge owns its timeout; a JS race would only pretend the picker was cancelled.
+      try {
+        const picked = await (local ? pickLocalNativeInstall() : pickNativeInstall());
+        if (disposed) return;
+        if (picked?.refused) return fail(refusedFolderMessage(picked.refused));
+        if (!picked?.path) { status.textContent = "No Warcraft III folder selected. You can choose again."; return; }
+        selecting = false;
+        return mount(loadNativeInstall);
+      } catch (err) {
+        if (disposed) return;
+        return fail(`Couldn't open that folder: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        selecting = false;
+        if (!disposed && !mounting) {
+          btn.setDisabled(false);
+          localLink.disabled = false;
+          btn.setLabel(idleLabel);
+        }
+      }
     }
     const install = await pickInstall();
     if (!install) { status.textContent = "No folder selected."; return; }
     return mount(async () => install);
   };
 
-  panel.append(title, sub, action, cancelLink, status);
+  btn.button.onclick = () => choose();
+  localLink.onclick = () => choose(true);
+
+  panel.append(title, sub, action, localLink, cancelLink, status);
   gate.appendChild(panel);
   root.appendChild(gate);
   const unbindHotkeys = bindHotkeys(gate);
@@ -245,6 +328,7 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
   if (native) {
     btn.setDisabled(true);
     void rememberedInstall().catch(() => ({ path: null, valid: false, present: false, version: null })).then(({ path, valid, present, version }) => {
+      if (disposed) return;
       if (valid) return mount(loadNativeInstall);
       // A remembered folder that cannot be used is NAMED, and named for the right reason:
       // "pick your folder again" with no explanation is the same screen as a first run, and a
@@ -253,6 +337,7 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
       // screen a player who updated Warcraft III between sessions arrives at.
       if (path) idleLabel = "Choose Warcraft III Folder";
       btn.setDisabled(false);
+      localLink.disabled = false;
       btn.setLabel(idleLabel);
       if (path && !present) fail(`Your Warcraft III folder is no longer at ${path}.`);
       else if (path) fail(wrongVersionMessage(version));
@@ -264,6 +349,7 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
   if (!native) {
     btn.setDisabled(true);
     void storedInstall().catch(() => null).then((install) => {
+      if (disposed) return;
       if (install) return mount(async () => install);
       btn.setDisabled(false);
     });
@@ -271,6 +357,13 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
 
   return {
     dispose: () => {
+      disposed = true;
+      selecting = false;
+      mountGen++;
+      mounting = false;
+      stopMount?.();
+      stopMount = undefined;
+      if (native) window.removeEventListener("ow3-install-selection", selectionStage);
       unbindHotkeys();
       gate.remove();
     },

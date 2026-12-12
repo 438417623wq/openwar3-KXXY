@@ -1,0 +1,220 @@
+import launcherHtml from '../../public/launcher/index.html?raw';
+import launcherCss from '../../public/launcher/launcher.css?raw';
+import { loadNativeInstall, openProjectLink, pickNativeInstall, pickLocalNativeInstall, rememberedInstall } from '../assets/nativeInstall';
+import { primeAudio } from '../audio/session';
+import type { InstallManifest } from '../assets/remoteInstall';
+import { loadProfile } from '../vfs/loader';
+import { DEFAULT_PROFILE } from '../vfs/profiles';
+import { refusedFolderMessage, UnsupportedBuildError, wrongVersionMessage } from '../vfs/version';
+import { localizeInstallVerdict, localizeLoadStage, localizeShellError } from './installTextZh';
+import type { GateLoad, LoadGate } from './gate';
+
+declare const __OW3_VERSION__: string;
+
+/** The APK's stylesheet is written for a page of its own. Worn inside the game page it is scoped
+ * to the launcher, so its bare `header`/`main`/`button` rules cannot reach the HUD. `body` is
+ * rewritten at selector positions only (`body{`, `html,body{`, `body,` — a rule may start a line),
+ * never inside a value. */
+export const scopeLauncherCss = (css: string): string =>
+  css.replace(/(^|[{},])html,body(?=[{,])/gm, '$1:scope').replace(/(^|[{},])body(?=[{,])/gm, '$1:scope');
+
+/** Why the folder the shell remembered cannot be played, when it cannot. `path` is a label the
+ * shell kept; `present`/`valid` are what it found on disk this launch (InstallStore.remembered). */
+export const rememberedFolderMessage = (folder: { path: string | null; valid: boolean; present?: boolean; version?: string | null }): string => {
+  if (folder.valid) return '';
+  if (!folder.path) return '尚未选择游戏资源目录。';
+  if (folder.present === false) return '上次的游戏目录找不到了（已移动、删除或未连接），请重新选择。';
+  const why = folder.version ? localizeInstallVerdict(wrongVersionMessage(folder.version)) : '';
+  return '记住的游戏目录现在用不了。' + (why || '请重新选择资源目录。');
+};
+
+/** The about page's project links: the APK's five (launcher.js), in its order. The shell opens
+ * these addresses and no others (ios/OpenWar3/GameBridge.swift `ProjectLinks`); tools/ios-launcher-test.cjs
+ * holds the two lists together. The first is this app's corresponding source (AGPL-3.0 §13). */
+export const PROJECT_LINKS: ReadonlyArray<readonly [label: string, url: string]> = [
+  ['我的项目 · OpenWar3 KXXY', 'https://github.com/438417623wq/openwar3-KXXY'],
+  ['上游引擎 · OpenWar3', 'https://github.com/elevchyt/openwar3'],
+  ['操控源码 · KXXY', 'https://github.com/438417623wq/W3AndroidEngine-KXXY-CN'],
+  ['操控项目上游 · W3AndroidEngine', 'https://github.com/nikoltu/W3AndroidEngine'],
+  ['MOBA 操控来源 · Warsmash-Mobile-MOBA', 'https://github.com/Veigar890/Warsmash-Mobile-MOBA'],
+];
+
+/** The licence texts shipped in the app (public/licenses/, copied to the same paths). */
+const LICENSES: ReadonlyArray<readonly [title: string, file: string]> = [
+  ['KXXY 操控及 iOS 移植 · AGPL-3.0', 'licenses/KXXY-AGPL-3.0.txt'],
+  ['OpenWar3 引擎 · MIT', 'licenses/OpenWar3-MIT.txt'],
+];
+
+/** APK launcher artwork/layout is our fork's original CSS/SVG (2026-12-08), driven here the way
+ * launcher.js drives it on Android. Keep the native bridge asynchronous and on the trusted root
+ * document. */
+export function mountIOSLauncher(root: HTMLElement, loaded: (load: GateLoad) => void): LoadGate {
+  const gate = document.createElement('div');
+  gate.className = 'ios-kxxy-launcher';
+  const parsed = new DOMParser().parseFromString(launcherHtml, 'text/html');
+  // launcher.js is the Android page's own script (AndroidHost.*); the iPhone answers the same
+  // buttons from here, so the script is dropped rather than shipped dead in the app.
+  parsed.querySelectorAll('script').forEach(script => script.remove());
+  gate.innerHTML = parsed.body.innerHTML;
+  const style = document.createElement('style');
+  // #ui passes clicks through to the world. The launcher, like the ordinary load gate, must take them back.
+  style.textContent = `@scope (.ios-kxxy-launcher) {\n${scopeLauncherCss(launcherCss)}\n}\n.ios-kxxy-launcher{position:fixed;inset:0;z-index:1000;pointer-events:auto;overflow:hidden;color:#e7dbb7;background:#040b15;font-family:system-ui,sans-serif}.ios-kxxy-launcher [hidden]{display:none!important}.ios-kxxy-launcher a{-webkit-touch-callout:none}.ios-kxxy-launcher .entry.license{white-space:pre-wrap;font:11px/1.5 ui-monospace,Menlo,monospace;max-height:46vh;overflow:auto}`;
+  gate.prepend(style); root.append(gate);
+  const $ = <T extends HTMLElement = HTMLElement>(id: string): T => gate.querySelector<T>('#' + id)!;
+  gate.querySelector('.tiny')!.textContent = 'iOS · KXXY EDITION';
+  $('version').textContent = __OW3_VERSION__;
+  $('browser').textContent = '打开本机资源目录';
+  $('stop-browser').hidden = true;
+  $('import-extra').textContent = '如何添加地图 / 战役';
+  let disposed = false, busy = false, manifest: InstallManifest | null = null, folder = '';
+  const status = (text: string, error = false): void => { if (disposed) return; $('status').textContent = text; $('status').classList.toggle('error', error); };
+  // The shell and the engine say what went wrong in their own words; the launcher says it in Chinese.
+  const failed = (error: unknown): string => localizeShellError(error instanceof Error ? error.message : String(error));
+  const paint = (): void => {
+    if (disposed) return;
+    $('badge').textContent = manifest ? '经典资源已就绪 · 本地读取' : '等待导入游戏资源';
+    $('badge').classList.toggle('ready', !!manifest);
+    $('primary').firstChild!.textContent = busy ? '正在加载 ' : manifest ? '开始游戏 ' : '导入资源 ';
+    for (const id of ['primary', 'replace', 'browser', 'refresh']) $(id).toggleAttribute('disabled', busy);
+    $('progress').hidden = !busy;
+    // launcher.js's own hint, for the iPhone's door: the folder is read where it lies, never copied.
+    $('browser-hint').textContent = manifest ? '目录直接挂载读取，无需复制' : '把游戏目录放进「文件 → 我的 iPhone → OpenWar3」，即可选择';
+  };
+  // A manifest that cannot be had leaves nothing to start: the badge goes back to waiting and the
+  // primary button reads 导入资源, rather than 开始游戏 into a folder the shell just said it has not got.
+  const unreadable = (error: unknown): void => { manifest = null; paint(); status('读取资源状态失败：' + failed(error), true); };
+  const refresh = async (): Promise<void> => {
+    const remembered = await rememberedInstall();
+    if (disposed) return;
+    folder = remembered.path ?? '';
+    manifest = null;
+    const note = rememberedFolderMessage(remembered);
+    if (note) { paint(); status(note, !!remembered.path); return; }
+    const response = await fetch('/_ow3install/manifest.json');
+    if (!response.ok) throw new Error(await response.text());
+    const next = await response.json() as InstallManifest;
+    if (!disposed) { manifest = next; paint(); status(''); }
+  };
+  const choose = async (local: boolean): Promise<void> => {
+    if (busy || disposed) return;
+    busy = true; paint(); status('请选择游戏资源目录…');
+    try {
+      // Invoke the actual native picker directly in this click's stack.
+      const result = await (local ? pickLocalNativeInstall() : pickNativeInstall());
+      if (disposed) return;
+      if (!result) status('未选择游戏目录，可以重新选择。');
+      // Why it was refused is the engine's own sentence (vfs/version.ts: which build, what it
+      // recommends), said in Chinese; the words are the desktop door's.
+      else if (result.refused) status('该目录无法使用：' + localizeInstallVerdict(refusedFolderMessage(result.refused)), true);
+      else {
+        await refresh();
+        status(manifest ? '资源已就绪，点击开始游戏。' : '目录未就绪，请重新选择。', !manifest);
+      }
+    } catch (error) { status('无法打开游戏目录：' + failed(error), true); }
+    finally { busy = false; paint(); }
+  };
+  const start = async (): Promise<void> => {
+    if (busy || disposed) return;
+    if (!manifest) return choose(false);
+    // Still inside the tap: the page's AudioContext is made here and not after the archives have
+    // loaded, past the gesture WebKit accepts (audio/session.ts).
+    primeAudio();
+    busy = true; paint(); status('准备进入战场…');
+    try {
+      const install = await loadNativeInstall();
+      // The gate can only have gone with the page (nobody returns to it once the game is up), but a
+      // mount is seconds of work: none of it after the page is gone.
+      if (disposed) return;
+      const result = await loadProfile(install, DEFAULT_PROFILE, (message, fraction) => {
+        if (disposed) return; status(localizeLoadStage(message));
+        const bar = $<HTMLProgressElement>('progress');
+        if (fraction === undefined) bar.removeAttribute('value'); else { bar.max = 1; bar.value = fraction; }
+      });
+      if (!disposed) loaded(result);
+    } catch (error) {
+      // A build the engine will not play says so in the engine's words; anything else is a read.
+      // (The reason ends a sentence of its own or does not; one full stop either way.)
+      const reason = failed(error), stop = /[\u3002]$/.test(reason) ? '' : '。';
+      const why = error instanceof UnsupportedBuildError ? localizeInstallVerdict(error.message) : '无法加载资源：' + reason + stop + '请确认目录完整，或重新选择资源目录。';
+      status(why, true);
+    }
+    finally { busy = false; paint(); }
+  };
+  const line = (text: string, small = ''): void => {
+    const entry = document.createElement('div'); entry.className = 'entry'; entry.textContent = text;
+    if (small) { const detail = document.createElement('small'); detail.textContent = small; entry.append(detail); }
+    $('dialog-content').append(entry);
+  };
+  const TITLES: Readonly<Record<string, string>> = { mods: '模组管理', maps: '地图管理', campaigns: '战役管理', help: '手机操作说明', about: '关于 OpenWar3 · KXXY', licenses: '许可证' };
+  const door = (text: string, open: () => void): void => {
+    const button = document.createElement('button'); button.className = 'entry'; button.textContent = text;
+    button.onclick = open; $('dialog-content').append(button);
+  };
+  /** One licence text, read out of the app's own files and shown in the dialog. */
+  const view = async (title: string, file: string): Promise<void> => {
+    $('dialog-title').textContent = title; $('import-extra').hidden = true;
+    const body = document.createElement('pre'); body.className = 'entry license'; body.textContent = '正在读取…';
+    $('dialog-content').replaceChildren(body);
+    try {
+      const response = await fetch('/' + file);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      body.textContent = await response.text();
+    } catch (error) { body.textContent = '无法读取许可证：' + failed(error); }
+  };
+  const show = (kind: string): void => {
+    $('dialog-content').replaceChildren();
+    $('dialog-title').textContent = TITLES[kind] ?? '资源管理';
+    $('import-extra').hidden = !['maps', 'campaigns'].includes(kind);
+    if (kind === 'mods') {
+      line('当前资源：经典 Warcraft III', folder || '尚未选择资源');
+      door('地图管理', () => show('maps')); door('战役管理', () => show('campaigns'));
+      // launcher.js's two notes; the second is the Android MPQ import's, so here it is the iPhone's rule.
+      line('兼容经典地图与自定义战役。Windows DLL / EXE 插件和重制版高清模组不在此版本的支持范围内。');
+      line('更换基础资源请关闭此窗口，选择「选择资源目录」或「打开本机资源目录」。目录直接挂载读取，不复制游戏文件。');
+    } else if (kind === 'maps' || kind === 'campaigns') {
+      const paths = (manifest?.maps ?? []).filter(path => /\.w3n$/i.test(path) === (kind === 'campaigns'));
+      line(kind === 'maps' ? '已导入的地图可在游戏「单人游戏 → 自定义游戏」选择。' : '原版战役位于游戏「单人游戏 → 战役」；自定义战役在下方管理。');
+      if (!paths.length) line(manifest ? '尚未导入自定义文件。' : '请先导入经典版游戏资源。');
+      for (const path of paths) line(path.split('\\').pop()!, path);
+    } else if (kind === 'about') {
+      line('OpenWar3 · KXXY iOS 版', '项目维护：438417623wq / KXXY');
+      for (const [label, url] of PROJECT_LINKS) {
+        const entry = document.createElement('a'); entry.className = 'entry project-link'; entry.href = url;
+        const name = document.createElement('strong'); name.textContent = label;
+        const address = document.createElement('small'); address.textContent = url; entry.append(name, address);
+        // The shell cancels every navigation off the game page; it opens these addresses itself.
+        entry.onclick = event => { event.preventDefault(); void openProjectLink(url).then(opened => { if (!opened) status('无法打开链接：' + url, true); }).catch(error => status('无法打开链接：' + failed(error), true)); };
+        $('dialog-content').append(entry);
+      }
+      line('开源致谢', 'OpenWar3：MIT；KXXY 操控源码：AGPL-3.0。保留原作者及上游项目署名。游戏资源由玩家从自己的本地安装导入。');
+      line('iOS 外壳与移植', '源码在 github.com/438417623wq/openwar3-KXXY 的 build/ios-kxxy 分支，版本 ' + __OW3_VERSION__ + '。应用不附带 Blizzard 游戏资源。');
+      for (const [title, file] of LICENSES) door('查看许可证 · ' + title, () => void view(title, file));
+    } else if (kind === 'licenses') {
+      for (const [title, file] of LICENSES) door(title, () => void view(title, file));
+    } else {
+      // launcher.js's 手机操作说明, line for line, except its 浏览器游戏 and 资源导入 entries, which
+      // are the Android app's: the iPhone reads a folder where it lies and has no back key.
+      line('悬浮球 / 模式', '点悬浮球，在「方案」中选择键鼠、触控、RTS、MOBA、RPG 或自动。悬浮球可以拖动到屏幕另一侧。');
+      line('自动 · 智能左右键', '点己方单位进行选择；选中可移动单位后点地面移动，选中工人后点树木或金矿采集。长按可强制查看。');
+      line('RTS', '拖动平移镜头；按住后拖动框选；左右键按钮切换落点操作；Shift / Ctrl 配合数字键编队。');
+      line('MOBA / RPG', '左侧摇杆移动选中的单位；技能点按后选择目标，或拖动瞄准后松手。拖到顶部取消。停止与守住独立，丢弃按钮配合物品栏和地面使用。');
+      line('镜头 / 选中', '点单位选中，双指拖动和平移缩放。英雄、工人和部队按钮快速选择；没有选中单位时战斗按钮不可用。');
+      line('返回 / 菜单', '使用屏幕上的取消和菜单按钮。操作面板底部有「返回资源管理」，对局结束前请先保存。');
+      line('资源与地图', '用「文件」把 Warcraft III 游戏根目录放进「我的 iPhone → OpenWar3」，再用「打开本机资源目录」选择；或用「选择资源目录」从「文件」里选。目录直接挂载读取，无需复制。地图放进目录的 Maps，战役放进 Campaigns。');
+      line('声音', '没有声音时检查媒体音量，然后点一下屏幕。来电或切到其他应用后再回来，会自动恢复。');
+    }
+    const dialog = $<HTMLDialogElement>('dialog'); if (!dialog.open) dialog.showModal();
+  };
+  $('primary').onclick = () => { void start(); };
+  $('replace').onclick = () => { void choose(false); };
+  $('browser').onclick = () => { void choose(true); };
+  $('refresh').onclick = () => { if (!busy) void refresh().catch(unreadable); };
+  $('help').onclick = () => show('help'); $('about').onclick = () => show('about');
+  $('close').onclick = () => $<HTMLDialogElement>('dialog').close();
+  $('import-extra').onclick = () => { $('dialog-content').replaceChildren(); line('用系统「文件」添加自己的地图到已选游戏目录的 Maps、战役到 Campaigns，再关闭此窗口点击刷新。'); };
+  gate.querySelectorAll<HTMLElement>('[data-panel]').forEach(button => button.onclick = () => show(button.dataset.panel!));
+  const checking = (): void => { if (busy) status('正在检查游戏目录…'); };
+  window.addEventListener('ow3-install-selection', checking);
+  paint(); void refresh().catch(unreadable);
+  return { dispose() { disposed = true; window.removeEventListener('ow3-install-selection', checking); gate.remove(); } };
+}

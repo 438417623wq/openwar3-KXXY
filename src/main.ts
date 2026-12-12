@@ -60,6 +60,9 @@ import { confirmNativeRenderer, exitApp, isAndroidApp, onServersFound, onShellCl
 import { watchForUpdates } from "./ui/updatePrompt";
 import { gpuToJudge, maybeAskWeakGpu } from "./ui/weakGpu";
 import { startGamepad } from "./ui/gamepad";
+import { startAndroidTouch } from './ui/androidTouch';
+import { isIOSApp, usesKxxyControls } from './platform/kxxy';
+import { saveOptions, withLowestVideo } from './data/options';
 import { startMouseConfine } from "./ui/mouseConfine";
 import { mountOptions } from "./ui/fdfOptions";
 import { applyAudioOptions, loadOptions, sliderGain } from "./data/options";
@@ -81,6 +84,7 @@ import { probeWebgl } from "./render/webglSupport";
 import { setFdfClickSound, type FdfScreen } from "./ui/fdf/render";
 import { GlueAudio } from "./ui/glueAudio";
 import { SoundBoard } from "./audio/sounds";
+import { declarePlayback, onResume } from "./audio/session";
 import type { DataSource } from "./vfs/types";
 import type { MeleeConfig, SlotConfig } from "./ui/lobby";
 import { readMapInfo, readMapPreviewBytes } from "./ui/mapBrowser";
@@ -131,6 +135,11 @@ const ui = document.getElementById("ui") as HTMLElement;
 // HERE, at module scope, rather than beside the audio applier down in the gate: texture quality
 // is read as a texture is uploaded, so a setting applied after the first viewer exists would
 // miss everything that viewer had already loaded.
+// Ours: initialize mobile to the existing low-cost settings once; subsequent user choices win.
+if (usesKxxyControls() && !localStorage.getItem('openwar3.android.initialized')) {
+  saveOptions(withLowestVideo(loadOptions()));
+  localStorage.setItem('openwar3.android.initialized', '1');
+}
 const bootOptions = loadOptions();
 applyVideoOptions(bootOptions);
 // …and the Gameplay panel's two health-bar rows (issue #141), which the world overlays read
@@ -174,6 +183,18 @@ let menuDebug: { dispose(): void } | null = null;
 // The page's audio. Built once the archives are mounted (every sound is read out of them)
 // and handed on to the match, so the menu and the game share one AudioContext.
 let sounds: SoundBoard | null = null;
+/** A tap anywhere asks a board that cannot sound to run again (audio/session.ts). On the iPhone a
+ *  context that is not running at mount — or was interrupted by a call — stays that way until the
+ *  next user activation, and the next tap is it; `needsUnlock` keeps this to one compare while
+ *  the board is running. Only the iPhone shell needs the nudge: the other hosts already ask on
+ *  every play. */
+const wakeSounds = (): void => { if (sounds?.needsUnlock) sounds.unlock(); };
+if (isIOSApp()) {
+  // Said before anything can play, so even the menu theme is not the silent switch's to mute.
+  declarePlayback();
+  onResume(wakeSounds);
+  for (const type of ["pointerdown", "touchend", "keydown"]) window.addEventListener(type, wakeSounds, { capture: true, passive: true });
+}
 let glueAudio: GlueAudio | null = null;
 let meleeConfig: MeleeConfig | null = null; // consumed by the melee initializer (next)
 // The LIVE match's end of the wire, held here because the match outlives the screen that
@@ -1867,6 +1888,7 @@ startMouseConfine();
 // A gamepad (issue #162) may be paired from any screen — the menus as much as a match — so its
 // poll runs for the life of the page. See ui/gamepad.ts.
 startGamepad();
+void startAndroidTouch().catch(error => console.error('[android-controls]', error));
 
 // Boot. Normally the load gate: a human picks their Warcraft III folder, because that gesture
 // is also what opens the browser's autoplay gate. Under `?dev` on a DEV SERVER ONLY, a scripted

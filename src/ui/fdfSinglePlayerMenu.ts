@@ -138,6 +138,7 @@ export function mountSinglePlayerMenu(
   /** Guards a toggle while the chrome is mid-flight, as GlueManager guards a screen change. */
   let moving = false;
 
+  let draftName = '';
   return mountFdfScreen({
     container,
     vfs,
@@ -179,7 +180,8 @@ export function mountSinglePlayerMenu(
       // The FDF sets no EditTextLength; the cap is ours (data/profiles.ts MAX_PROFILE_NAME).
       const input = s.frame("NewProfileEditBox")?.querySelector("input");
       if (input) input.maxLength = MAX_PROFILE_NAME;
-      box.onChange = () => refresh(s);
+      box.value = draftName;
+      box.onChange = () => { draftName = box.value; refresh(s); };
       box.onSubmit = () => create();
     }
 
@@ -289,6 +291,7 @@ export function mountSinglePlayerMenu(
     // the player watching it vanish behind the screen that now insists on one (data/profiles.ts).
     if (first) adoptOrphanedData(name);
     box.value = "";
+    draftName = '';
     picked = name;
     refresh(s);
     // …and the button column drops in beside the picker, which stays up with the new profile on it.

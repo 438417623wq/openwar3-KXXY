@@ -51,6 +51,7 @@
     "android:sync": "pnpm build && cap sync android",
     "dist:android": "node tools/release-android.mjs",
     "dist:android:debug": "node tools/release-android.mjs --debug",
+    "dist:ios": "node tools/release-ios.mjs",
     "release:android": "node tools/release-android.mjs --publish",
     "release:win": "pnpm build && node tools/make-icon.mjs && electron-builder --win -c.electronVersion=43.7.0 --publish always",
     "relay": "node server/relay.mjs",

@@ -14,6 +14,18 @@ import { isDesktopApp } from "../assets/nativeInstall";
 
 /** The Enter of an Alt+Enter is down: its key-up belongs to this chord even if Alt was let go
  *  first, and is swallowed with it. */
+export async function toggleBrowserFullscreen(): Promise<boolean> {
+  if (isDesktopApp()) return false;
+  try {
+    if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen();
+    else if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
+    else return false; // iPhone Safari can still run in a tab or as a home-screen app.
+    return true;
+  } catch {
+    return false; // a refused gesture must not interrupt loading or a match
+  }
+}
+
 let enterTaken = false;
 
 window.addEventListener("keydown", (e) => {
@@ -22,8 +34,7 @@ window.addEventListener("keydown", (e) => {
   e.stopImmediatePropagation();
   enterTaken = true;
   if (e.repeat || isDesktopApp()) return;
-  if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-  else void document.documentElement.requestFullscreen().catch(() => {});
+  void toggleBrowserFullscreen();
 }, true);
 
 const swallowEnter = (e: KeyboardEvent): void => {

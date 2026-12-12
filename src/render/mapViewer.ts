@@ -180,6 +180,8 @@ import { edgeScrollScale, keyScrollScale } from "./scrollOptions";
 import { ZOOM_MIN_DISTANCE, zoomMax, zoomSteps } from "./zoomRange";
 import { centreGamepadCursor, gamepadPan, setGamepadHost } from "../ui/gamepad";
 import { touchControlsOn } from "../ui/touchControls";
+import { setAndroidMatch } from "../ui/androidMatch";
+import { autoWorldButton } from "../ui/kxxy/autoMouse";
 import { setMouseConfine } from "../ui/mouseConfine";
 import { TerrainCull } from "./terrainCull";
 import type { PickVolume } from "./modelCollision";
@@ -13414,6 +13416,73 @@ export class MapViewerScene {
     });
     this.consoleUi.setObserver(this.observer);
     this.hud = new GameHud(ui, driver);
+    // Our phone controls borrow the console's commands, target validation and pause gates.
+    // Movement is the existing Move order at a projected point, recorded by Authority.
+    const androidBaseDistance = this.distance;
+    setAndroidMatch({
+      driver,
+      busy: () => { const u = this.rts?.selectedSimUnit(); return !!u && (u.order === 'cast' || u.swingLeft >= 0); },
+      walkDirection: (x, y, reach) => {
+        if (!this.hud?.acceptsInput() || this.hardPaused || this.placement || this.rts?.orderMode) return;
+        const u = this.rts?.selectedSimUnit(); if (!u || !this.commandCard().some(c => c.id === 'move' && !c.disabled)) return;
+        const len = Math.hypot(x, y); if (!len) return;
+        const dx = (Math.sin(this.yaw) * x - Math.cos(this.yaw) * y) / len;
+        const dy = (-Math.cos(this.yaw) * x - Math.sin(this.yaw) * y) / len;
+        const p = this.worldToCss(u.x + dx * reach, u.y + dy * reach); if (!p) return;
+        driver.setOrderMode('move'); this.rts?.orderClickAt(p.x, p.y, false); this.hud?.clearOrderMode();
+      },
+      smart: (x,y) => { if (this.hud?.acceptsInput() && !this.hardPaused) this.rts?.moveAt(x-this.frame.left,y-this.frame.top); },
+      nearby: (kind, range) => {
+        const rts = this.rts, own = rts?.selectedSimUnit(); if (!rts || !own) return [];
+        const list: import('../ui/androidMatch').MobileTarget[] = [];
+        if (kind === 'items') {
+          for (const it of rts.simView.items.values()) {
+            const distance = Math.hypot(it.x-own.x,it.y-own.y); if (distance > range || !rts.itemVisible(it.id)) continue;
+            const p = this.worldToCss(it.x,it.y); if (!p) continue; const def = this.items.get(it.itemId);
+            list.push({id:it.id,name:def?.name??it.itemId,icon:def?.icon??'',x:p.x+this.frame.left,y:p.y+this.frame.top,distance,hp:it.hp,maxHp:it.maxHp,building:false,hero:false,owned:false});
+          }
+        } else {
+          for (const u of rts.simView.units.values()) {
+            if (u.hp <= 0 || !(rts.seenByMask(u.id,[this.localPlayer]) & (1 << this.localPlayer))) continue;
+            const distance = Math.hypot(u.x-own.x,u.y-own.y); if (distance > range) continue;
+            const enemy = rts.simWorld.hostile(own,u);
+            if (kind === 'enemies' ? !enemy : kind === 'owned' ? u.owner !== own.owner : enemy || !u.neutralPassive) continue;
+            const p = this.worldToCss(u.x,u.y); if (!p) continue; const def = this.registry.get(u.typeId);
+            list.push({id:u.id,name:def?.name??u.typeId,icon:def?.icon??'',x:p.x+this.frame.left,y:p.y+this.frame.top,distance,hp:u.hp,maxHp:u.maxHp,building:!!u.building,hero:u.isHero,owned:u.owner===own.owner});
+          }
+        }
+        return list.sort((a,b)=>a.distance-b.distance);
+      },
+      pan: (dx, dy) => { if (this.userControl && !this.hardPaused) this.midPan(dx, dy); },
+      // KXXY RtsOverlayState.viewZoom: eye distance relative to the map's default.
+      zoom: factor => {
+        if (!this.userControl) return;
+        this.playerDistance = this.distance = androidBaseDistance / factor;
+        this.zoomT = 1;
+      },
+      canAct: () => !!this.hud?.acceptsInput() && !this.hardPaused,
+      targeting: () => !!this.rts?.orderMode || !!this.placement,
+      placingBuilding: () => !!this.placement,
+      autoButton: (x, y) => this.rts && this.userControl && !this.placement && !this.rts.orderMode
+        ? autoWorldButton(this.rts, x - this.frame.left, y - this.frame.top) : 0,
+      anchor: () => {
+        const p = this.rts?.selectedPosition();
+        const s = p && this.worldToCss(p[0], p[1]);
+        return s ? { x: s.x + this.frame.left, y: s.y + this.frame.top } : null;
+      },
+      aim: (x, y) => {
+        if (!this.hud?.acceptsInput() || this.hardPaused) return;
+        if (this.placement) this.placeBuilding(x - this.frame.left, y - this.frame.top, false);
+        else if (this.rts?.orderClickAt(x - this.frame.left, y - this.frame.top, false)) this.hud?.clearOrderMode();
+      },
+      walk: (x, y) => {
+        if (!this.hud?.acceptsInput() || this.hardPaused || this.placement || this.rts?.orderMode) return;
+        if (!this.commandCard().some(c => c.id === "move" && !c.disabled)) return;
+        driver.setOrderMode("move");
+        this.rts?.orderClickAt(x - this.frame.left, y - this.frame.top, false);
+        this.hud?.clearOrderMode();
+      },
+    });
     this.consoleUi.mountQuestGlow(); // the strip may have built before there was a HUD to ask
     this.installGamepad();
     this.installVoiceControl(ui, driver);
@@ -19836,6 +19905,7 @@ export class MapViewerScene {
   dispose(): void {
     this.disposed = true;
     setGamepadHost(null); // the pad's match actions die with the match
+    setAndroidMatch(null);
     setMouseConfine(false); // …and the pointer is the OS's again
     this.stop();
     // The listeners first: they are the only leak that would keep FIRING — every keydown
@@ -21834,7 +21904,9 @@ export class MapViewerScene {
     // Left-drag rotates the camera; a left-click (no drag) selects a unit;
     // right-click issues a move order for the selection.
     this.on(c, "pointerdown", (e: PointerEvent) => {
-      c.setPointerCapture(e.pointerId);
+      // Android/gamepad virtual mouse events have no browser pointer to capture.
+      // The mobile adapter already captures the real finger until the gesture ends.
+      if (e.isTrusted) c.setPointerCapture(e.pointerId);
       this.sounds?.unlock(); // browsers gate audio until the first user gesture
       // EnableUserControl(false) — a cinematic owns the mouse (7.24). No selecting, no
       // orders, no drag-pan; the shot is the script's to compose.
@@ -21916,7 +21988,7 @@ export class MapViewerScene {
     this.on(c, "pointerup", (e: PointerEvent) => {
       // Release capture only once ALL buttons are up, so a second button's release
       // can't strand the primary button's pointerup off-target (stuck marquee).
-      if (e.buttons === 0) c.releasePointerCapture(e.pointerId);
+      if (e.isTrusted && e.buttons === 0 && c.hasPointerCapture(e.pointerId)) c.releasePointerCapture(e.pointerId);
       if (e.button === 1) this.midPanning = false;
       if (e.button === 0) {
         const wasDragging = this.dragging;

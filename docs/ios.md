@@ -1,0 +1,47 @@
+# KXXY 界面版 iPhone 测试构建
+
+基于本地 OpenWar3-KXXY 0.4.32 的 APK 界面源码：中文「重返战场」启动器、资源管理和 KXXY 悬浮球。最低系统 iOS 26.0，同一未签名 arm64 IPA 用于 iPhone 15／16 的 iOS 26.x 和 27.x。实际模拟器型号、系统、通过和跳过数量以对应 Actions 为准；真机结果由签名后测试确认。
+
+## 安装和资源
+
+在 Actions 的 **KXXY interface iOS 26 and 27 unsigned build** 下载该次产物。`OpenWar3-KXXY-ios26.0-kxxy-ui-unsigned` 只在 iOS 26 模拟器测试成功后上传；`ahead-of-simulator` 是先保留的真机编译与包体校验产物，不代表模拟器测试通过。两代系统的测试结果分别查看，不把其中一代成功当作两代成功。解开外层 ZIP，保持里面的 IPA 完整，自行签名；不需要向项目提供 Apple 密码或证书。保留相同应用标识和签名身份升级，卸载会删除本地数据。
+
+包名为 `OpenWar3-KXXY-0.4.32-ios26.0-kxxy-ui-unsigned.ipa`，旁边的 `.sha256` 是 **IPA 自身** 的摘要。可用 PowerShell `Get-FileHash <IPA路径> -Algorithm SHA256` 核对。`ios26.0` 是最低版本。
+
+将玩家自己的完整经典版魔兽目录放入「文件 → 我的 iPhone → OpenWar3」。在中文启动器点本机目录入口，进入含 `War3.mpq`／`War3x.mpq` 的层级再点 Open。系统目录选择仍可用；若系统右上角“打开”不响应，请用本机目录入口。这里只浏览应用 Documents，不能读取其它应用的私有目录。选择完成有检查提示和取消，30 秒超时不保存迟到结果。iCloud 目录需先复制到本机。
+
+目录授权记住后，启动器显示就绪，点「开始游戏」进入游戏菜单。Maps 子目录中的 `.w3m`／`.w3x` 和 Campaigns 中的 `.w3n` 会列入资源管理。通过系统「文件」管理自有资源后，在启动器刷新；本版不提供 Android 后台浏览器服务。
+
+## KXXY 操控
+
+开局后悬浮球打开「方案／镜头／专属／显示」四页：键鼠、触控、RTS、MOBA、RPG、自动六方案。复用 APK 适配层的真实游戏输入、选中单位能力和指令合法性。RTS 按住后拖动框选，直接拖动平移；自动方案按目标与所选单位选择左右键。MOBA／RPG 的轮盘、技能和物品读取当前游戏 HUD。
+
+按键布局、模式配置和悬浮球位置存到同一应用本地网页存储，重启后恢复；布局文件兼容 KXXY 格式。默认配置和图标来自 fork 的控件源码，许可及出处见 `android/CONTROLS-SOURCE.md` 和包内 `licenses/`。`tools/kxxy-ios-defaults.mjs` 从独立的 `android/controls-source/` 生成数据，`tools/kxxy-ios-sources.json` 记录来源 SHA-256；来源原文不参与 Android 编译。OpenWar3 引擎为 MIT，KXXY 控件及对应移植为 AGPL-3.0；对应构建源码在本仓库 `build/ios-kxxy` 分支，保留原作者署名。
+
+关于页保留 APK 的五个项目链接，通过原生桥打开，两个许可证可在应用内查看。iPhone 外壳已经全屏，不显示网页全屏按钮；没有 Android 返回键，控制台提供「返回资源管理」并提示未保存进度会丢失。显示页的画面比例／分辨率不保留无效果的选项，分辨率使用游戏内「选项 → 视频」设置，震动接原生触感。悬浮球在对局外隐藏。启动器的资源判定、加载阶段和已知原生错误均为中文；原生本机目录列表的 Open／Cancel 仍沿用外壳的英文按钮。
+
+## 声音验收
+
+上一版用户反馈真机无声。外壳启用 `AVAudioSession.playback`，网页声明 `navigator.audioSession.type = 'playback'`，启动按钮在手势内创建并恢复 AudioContext，SoundBoard 接管同一个上下文；中断恢复时再唤醒声音。依据 Audio Session API §6.1，WebAudio 默认 ambient 会跟随静音开关。代码测试或模拟器不能证明手机扬声器已经发声。真机需分别验收菜单音乐、选兵语音、移动回应、战斗音效、音量设置，以及锁屏／切后台回来后的播放；并确认系统媒体音量及当前音频输出设备。
+
+## 验证范围
+
+本地生产页面以 iOS 桥替身在桌面 Chromium 中加载开发者自有的 1.29 安装，进入 Echo Isles 实际对局。已核对中文启动页、关于／许可证、本机目录入口、RTS／MOBA／RPG 实际画面、六方案切换、四页设置、按键拖动保存、布局 JSON 导出、返回资源管理后恢复方案与按键位置。测试服务和游戏资源不进入发布文件。此项不等同于 WebKit、原生文件选择器或 iPhone 触摸／声音测试。
+
+真实点击检查修复了启动器继承 `#ui` 的 `pointer-events:none` 导致按钮无法按下的问题；托管测试还用 `elementFromPoint` 检查三个入口的中心命中，防止仅有 DOM `.click()` 时漏掉这类故障。XCUITest 通过实际 tap 验证本机目录拒绝、取消、重开，以及系统目录入口。云端结果以该次构建为准。
+
+无游戏文件的回归在 `tools/tests.mjs` 登记：`ios-launcher-test.cjs`、`ios-audio-test.cjs`、`kxxy-ios-defaults-test.mjs`、`ios-touch-controls-test.cjs`，加上安装桥与 IPA 包体校验。包体必须包含 KXXY 启动器、六方案数据与样式、许可证和音频会话代码，防止再次误装上游页面。
+
+## 构建
+
+macOS + Xcode 26／27：
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm dist:ios --test
+```
+
+Windows 可以校验包体：`node tools/release-ios.mjs --verify <IPA路径>`，需系统 `tar.exe`。工作流只在批准的 `build/ios-kxxy` 构建，无 PR、Release 或签名材料。两代系统独立运行模拟器测试，只有 26 作业生成最低 26.0 的真机包。产物保留 14 天。
+
+WKWebView、`dist/` 和 `/_ow3install` 在同一受保护回环服务中。MPQ 只按 offset／length，CASC 按精确闭区间读取。保留取消、权限和路径边界，不将资源服务开放到局域网。构建不包含 Blizzard 游戏资产，游戏只读取玩家本机授权目录。

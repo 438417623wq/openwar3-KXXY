@@ -1,0 +1,7 @@
+# Source provenance is hashed byte for byte by tools/kxxy-ios-defaults.mjs.
+/android/controls-source/java/**/*.java -text
+/android/controls-source/launcher/launcher.js -text
+/public/launcher/index.html -text
+/public/launcher/launcher.css -text whitespace=cr-at-eol
+/src/ui/kxxy/iosDefaults.ts text eol=lf
+/tools/kxxy-ios-sources.json text eol=lf

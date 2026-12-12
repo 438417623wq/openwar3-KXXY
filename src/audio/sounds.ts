@@ -6,6 +6,7 @@ import { LayeredDataSource } from "../vfs/layered";
 import type { DataSource } from "../vfs/types";
 import { decodeGameText } from "../vfs/gameText";
 import { ResponsePacing, type PaceBody } from "./responsePacing";
+import { takePrimedAudioContext } from "./session";
 
 // Unit voice lines & sound effects, sourced entirely from the real WC3 sound data
 // (the safest source of truth). Mappings, verified against the real game data:
@@ -469,13 +470,26 @@ export class SoundBoard {
     return { data: m, index };
   }
 
+  /** Is the board unable to sound right now because its context is not running — not made yet,
+   *  or suspended (no gesture yet) or interrupted (a call, another app's audio)? `unlock` then
+   *  has something to do; while running it is a no-op, so a listener can call it on any tap. */
+  get needsUnlock(): boolean {
+    return !this.ctx || this.ctx.state !== "running";
+  }
+
   /** Resume the AudioContext from a user gesture (browsers block autoplay until
    *  the first interaction). Safe to call repeatedly; creates the context lazily. */
   unlock(): void {
     if (!this.ctx) {
-      const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!Ctor) return;
-      this.ctx = new Ctor();
+      // On the iPhone the launcher made the page's context inside the tap that started the game
+      // (audio/session.ts); take that one over. Elsewhere nobody primed one, and it is made here.
+      const ctx = takePrimedAudioContext();
+      if (ctx) this.ctx = ctx;
+      else {
+        const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!Ctor) return;
+        this.ctx = new Ctor();
+      }
       this.master = this.ctx.createGain();
       this.master.gain.value = this.muted ? 0 : this.volume;
       this.master.connect(this.ctx.destination);
@@ -484,12 +498,14 @@ export class SoundBoard {
       this.scriptBus.connect(this.master);
       this.applyListener(); // push the camera frame captured before the first gesture
     }
-    if (this.ctx.state === "suspended") {
-      void this.ctx.resume().then(() => {
-        this.applyListener(); // a context that was not running was not being told where the camera is
-        this.startPending();
-      });
-    } else this.startPending();
+    if (this.ctx.state === "running") { this.startPending(); return; }
+    // Anything but "running" is asked to resume — not only "suspended": WebKit's interrupted
+    // context (a phone call, another app taking audio) is a third state, and a board that only
+    // knew the second stayed silent after every interruption until the game was restarted.
+    void this.ctx.resume().then(() => {
+      this.applyListener(); // a context that was not running was not being told where the camera is
+      this.startPending();
+    }, () => { /* not allowed yet: the next gesture asks again */ });
   }
 
   /**

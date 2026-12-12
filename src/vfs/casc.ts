@@ -344,6 +344,9 @@ const DECODED_BUDGET = 96 * 1024 * 1024;
 /** Reads are coalesced into runs: entries this close together are fetched in one slice, since
  *  one 8 MB read beats two hundred 40 KB reads by far more than the skipped bytes cost. */
 const COALESCE_GAP = 256 * 1024;
+/** Ours: bound temporary preload reads to 8 MiB (one larger record still reads alone).
+ * docs/android.md "Reading the install": an unbounded 117 MB run exhausted the phone heap. */
+const COALESCE_BYTES = 8 * 1024 * 1024;
 
 interface Entry {
   ckey: string;
@@ -529,16 +532,20 @@ export class CascDataSource implements DataSource {
       if (!reader) continue;
       list.sort((a, b) => a.offset - b.offset);
       for (let i = 0; i < list.length; ) {
-        // Grow a run while the next entry is close enough that reading the gap is cheaper
-        // than issuing a second read.
-        let end = list[i].offset + list[i].size;
+        // Grow a run only while the next entry is close enough AND the temporary slice
+        // fits the budget. A single oversized entry is read alone rather than split mid-BLTE.
+        const runStart = list[i].offset;
+        let end = runStart + list[i].size;
         let j = i + 1;
         while (j < list.length && list[j].offset - end <= COALESCE_GAP) {
-          end = Math.max(end, list[j].offset + list[j].size);
+          const nextEnd = Math.max(end, list[j].offset + list[j].size);
+          if (nextEnd - runStart > COALESCE_BYTES) break;
+          end = nextEnd;
           j++;
         }
-        const runStart = list[i].offset;
-        const run = await reader.slice(runStart, Math.min(end, reader.size));
+        if (end > reader.size) throw new Error(`${this.label}: truncated data.${archive}`);
+        const run = await reader.slice(runStart, end);
+        if (run.length !== end - runStart) throw new Error(`${this.label}: truncated data.${archive} read`);
         for (let k = i; k < j; k++) {
           const from = list[k].offset - runStart + RECORD_HEADER;
           const length = list[k].size - RECORD_HEADER;
@@ -563,10 +570,19 @@ export class CascDataSource implements DataSource {
     const reader = this.data.get(location.archive);
     if (!reader) throw new Error(`${this.label}: ${label} wants data.${location.archive}`);
     const raw = await reader.slice(location.offset, location.offset + location.size);
+    if (raw.length !== location.size) throw new Error(`${this.label}: ${label}: truncated record`);
     return decodeBlte(raw.subarray(RECORD_HEADER), label);
   }
 
   private remember(key: string, bytes: Uint8Array): Uint8Array {
+    // A large file can be returned without keeping it. Replace an existing cache entry's
+    // accounting before adding its new decoded copy.
+    const previous = this.decoded.get(key);
+    if (previous) {
+      this.decoded.delete(key);
+      this.decodedBytes -= previous.length;
+    }
+    if (bytes.length > DECODED_BUDGET) return bytes;
     if (this.decodedBytes + bytes.length > DECODED_BUDGET) {
       // Plain FIFO. The access pattern is "read a table once, then never again", so a real
       // LRU would buy nothing over dropping whatever came first.

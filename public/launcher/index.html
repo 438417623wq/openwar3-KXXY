@@ -1,0 +1,18 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>OpenWar3 · 资源管理</title><link rel="stylesheet" href="launcher.css"></head>
+<body>
+<button id="about" aria-label="关于 OpenWar3 KXXY">关于</button>
+<div class="scene" aria-hidden="true"><div class="moon"></div><div class="mist"></div><svg class="citadel" viewBox="0 0 1200 600" preserveAspectRatio="xMidYMax slice"><path fill="#091324" d="M0 420L80 360L95 400L145 320L185 370L215 270L235 270L235 240L245 190L255 240L255 285L280 285L280 360L325 360L325 315L350 230L370 315L370 400L435 440L480 400L510 365L550 420L585 390L620 440L680 420L715 340L740 340L740 240L760 220L760 165L772 100L784 165L784 220L805 240L805 360L850 345L875 250L910 250L920 205L935 250L950 250L950 415L1005 360L1050 395L1100 340L1200 400V600H0Z"/><path fill="#040b16" d="M0 510L130 450L210 520L350 470L430 525L590 460L710 525L840 475L940 530L1080 470L1200 515V600H0Z"/></svg>
+<svg class="emblem" viewBox="0 0 400 540"><defs><linearGradient id="steel" x2="1" y2="1"><stop stop-color="#91b7cc"/><stop offset=".36" stop-color="#354f6c"/><stop offset=".65" stop-color="#101d32"/><stop offset="1" stop-color="#527995"/></linearGradient><linearGradient id="gold"><stop stop-color="#665534"/><stop offset=".5" stop-color="#dbcb98"/><stop offset="1" stop-color="#786342"/></linearGradient></defs><path d="M200 35L213 85V300L200 320L187 300V85Z" fill="url(#steel)" stroke="#b9d1da"/><path d="M115 282L285 282L270 300H130Z" fill="url(#gold)"/><path d="M194 300H206V395H194Z" fill="#171c26" stroke="#ae9769"/><path d="M200 175L323 218L304 360L200 456L96 360L77 218Z" fill="url(#steel)" stroke="url(#gold)" stroke-width="9"/><path d="M200 196L301 231L284 351L200 428L116 351L99 231Z" fill="#132840" stroke="#6c8b9f" stroke-width="2"/><path d="M200 215L221 281L271 302L221 320L200 391L179 320L129 302L179 281Z" fill="url(#gold)"/><path d="M200 215V391M129 302H271" stroke="#e0d4a5" opacity=".5"/><path d="M66 430L112 393M334 430L288 393" stroke="#7294a6" stroke-width="5"/></svg></div>
+<header><div class="brand">OPEN<span>WAR</span>3</div><div class="brand-sub">M O B I L E <i></i> 经典 · 随行</div></header>
+<section class="intro"><span class="eyebrow">属于你的艾泽拉斯</span><h1>重返战场</h1><p>经典战场，随时启程。</p><div id="badge" class="badge">等待导入游戏资源</div></section>
+<main><div class="panel-title"><span>游戏资源</span><span class="tiny">ANDROID EDITION</span></div>
+<button class="row" data-panel="mods"><span class="mark">◇</span><span>模组管理</span><small>经典版</small><span class="arrow">⌄</span></button>
+<button id="primary">导入资源 <span>›</span></button>
+<button id="browser" class="browser-launch"><span>使用浏览器打开</span><span aria-hidden="true">↗</span></button>
+<p id="browser-hint">选择喜欢的浏览器，继续使用本机资源</p>
+<button id="stop-browser" hidden>浏览器服务运行中 · 点击停止</button>
+<div class="bottom-actions"><button id="replace">选择资源目录</button><span>·</span><button id="refresh">刷新</button><span>·</span><button id="help">操作说明</button></div>
+<div id="status" role="status" aria-live="polite"></div><progress id="progress" hidden></progress></main>
+<footer><span>OPENWAR3 <b> / </b> <span id="version"></span></span><span>资源保存在本机</span></footer>
+<dialog id="dialog"><div class="dialog-head"><h2 id="dialog-title"></h2><button id="close" aria-label="关闭">×</button></div><div id="dialog-content"></div><button id="import-extra" hidden>导入地图 / 战役</button></dialog>
+<script src="launcher.js"></script></body></html>

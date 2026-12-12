@@ -7276,6 +7276,26 @@ export class RtsController {
     return pick.mine !== null || pick.cover !== null;
   }
 
+  /** Read-only hit for a context-sensitive world click (KXXY MeleeUIInput.autoTargetKindAt).
+   * Use the very same visible bodies, items, mine covers and tree canopy as the mouse. Do not
+   * select a unit to find out what it is: a selection is observable by the map's script. */
+  inspectWorldAt(x: number, y: number): { kind: "ground" | "item" | "mine" | "tree" | "none" } |
+      { kind: "unit"; id: number; side: RingInfo["allegiance"] } {
+    const g = this.groundPoint(x, y);
+    if (g && this.itemAt(g[0], g[1], ITEM_PICK_RADIUS)) return { kind: "item" };
+    let id = this.pickAt(x, y);
+    if (id === null && g) {
+      const pick = this.minePickAt(g[0], g[1], 300); // same bare rock / cover as hoverAt
+      if (pick.mine) return { kind: "mine" };
+      id = pick.cover;
+    }
+    const unit = id !== null && this.sim.units.get(id);
+    if (unit) return { kind: "unit", id: unit.id, side: this.ringAllegiance(unit) };
+    if (!g) return { kind: "none" };
+    const tree = this.treeAimAt(x, y);
+    return { kind: tree && !this.local.fogBlocksAt(tree) ? "tree" : "ground" };
+  }
+
   /** Is this unit the building standing on a gold mine — a Haunted or an Entangled Gold Mine,
    *  finished or rising (the same link `coverGold` reads)? */
   private isMineCover(id: number): boolean {
@@ -7761,14 +7781,14 @@ export class RtsController {
    *  Attack button hangs on it: a Goblin Zeppelin, a Wisp or a transport ship has none and the
    *  game's card has no Attack for them, while a Zeppelin grabbed with the Footmen it is about
    *  to carry still lets the group attack-move. */
-  selectionCanAttack(): boolean {
+  selectionCanAttack(ids: Iterable<number> = this.selected): boolean {
     // An ENABLED weapon, as the building card asks: a unit type whose `Attacks Enabled`
     // (`uaen`) is none still carries its base's weapon rows, switched off — Test of Balance's
     // invisible Dummy is a Peasant with both of the Peasant's attacks disabled.
     // A WARD is armed and still has no Attack (nor the Stop beside it): UnitBalance `type` =
     // "Ward" is the classification whose units take no orders from the card — the Serpent Ward
     // (osp1..4, showUI1 = 1 like any tower) only ever acquires its own targets in the game.
-    for (const id of this.selected) {
+    for (const id of ids) {
       const u = this.sim.units.get(id);
       if (u && !u.ward && u.weapons.some((w) => w.enabled && w.showUI)) return true;
     }
@@ -7814,8 +7834,8 @@ export class RtsController {
    *  Patrol)? The engine grants that ability to a unit with a movement type and a speed, and to
    *  nothing else: a ward, or Test of Balance's Dummy (no `umvt`, speed 0), has no Move on its
    *  card, and a press there could only be refused. Asked of the whole selection, like Attack. */
-  selectionCanMove(): boolean {
-    for (const id of this.selected) {
+  selectionCanMove(ids: Iterable<number> = this.selected): boolean {
+    for (const id of ids) {
       const u = this.sim.units.get(id);
       // An UPROOTED Ancient keeps its `building` record while it walks (its queue is halted,
       // not cancelled), and is a walker all the same: WC3 gives it Move, Hold Position and Patrol.

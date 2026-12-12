@@ -266,8 +266,27 @@ export async function mountFdfScreen(opts: FdfScreenOptions): Promise<FdfScreen>
   const backdrops = new WeakMap<HTMLElement, (height: number) => void>();
   const controls = new Map<string, EditBoxControl | PopupControl | ListControl>();
   let disposers: Array<() => void> = [];
+  let pendingEditLayout = false;
+  let editLayoutTimer = 0;
+  const editing = (): boolean => {
+    const active = document.activeElement;
+    return active instanceof HTMLElement && overlay.contains(active) &&
+      (active.matches('input,textarea') || active.isContentEditable);
+  };
+  // Mobile IMEs resize the viewport. Replacing the focused input closes the IME,
+  // resizes it back, and loses the composing text (reported on the profile screen).
+  // Keep that exact DOM node alive until editing ends, including font-ready rebuilds.
+  const afterEditing = (): void => {
+    window.clearTimeout(editLayoutTimer);
+    editLayoutTimer = window.setTimeout(() => {
+      if (pendingEditLayout && overlay.isConnected && !editing()) build();
+    }, 350);
+  };
+  overlay.addEventListener('focusout', afterEditing);
 
   const build = (): void => {
+    if (editing()) { pendingEditLayout = true; return; }
+    pendingEditLayout = false;
     for (const off of disposers) off();
     disposers = [];
     // A scrolling FRAME keeps its place across the rebuild. The lobby relayouts whenever the
@@ -407,6 +426,8 @@ export async function mountFdfScreen(opts: FdfScreenOptions): Promise<FdfScreen>
     slider: (name) => (controls.get(name) as SliderControl | undefined) ?? null,
     animatePanels: (dir, durationMs) => animate(dir, durationMs),
     dispose(): void {
+      window.clearTimeout(editLayoutTimer);
+      overlay.removeEventListener('focusout', afterEditing);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", onKey);
       offFontReady();

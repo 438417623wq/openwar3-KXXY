@@ -1,4 +1,6 @@
 import type { PickedInstall, InstallFiles } from "./opfs";
+import { androidMpqFile } from "./androidInstall";
+import { iosMpqFile } from "./iosInstall";
 import { isMpqEraInstall, MPQ_ERA_ORDER } from "../vfs/mpqEra";
 import type { RefusedFolder } from "../vfs/version";
 import {
@@ -26,6 +28,7 @@ import {
 interface NativeBridge {
   installPath(): Promise<InstalledFolder>;
   pickInstall(): Promise<PickedFolder | null>;
+  pickLocalInstall?(): Promise<PickedFolder | null>;
   servers(): Promise<Array<{ id: string; url: string }>>;
   onServers(fn: (peers: Array<{ id: string; url: string }>) => void): () => void;
   vsync?: {
@@ -54,11 +57,13 @@ interface NativeBridge {
    *  app serves them on the page's own origin (src/platform/android.ts), because its WebView
    *  will not fetch a scheme it does not know. */
   installBase?: string;
-  /** "android" in the Android app (src/platform/android.ts); absent on the desktop. */
+  /** Native mobile shell ("android" or "ios"); absent on the desktop. */
   platform?: string;
   /** Quit the app — Exit Program. Absent on the desktop, whose `window.close()` does it. */
   exit?(): void;
-  update: {
+  /** One of the about page's project addresses, in the browser (the iPhone shell, GameBridge). */
+  openLink?(url: string): Promise<{ opened: boolean } | null>;
+  update?: {
     state(): Promise<UpdateState>;
     download(): Promise<void>;
     install(): Promise<void>;
@@ -216,10 +221,19 @@ export async function pickNativeInstall(): Promise<PickedFolder | null> {
   return (await bridge()?.pickInstall()) ?? null;
 }
 
+/** The iPhone also offers its own Documents browser when Files cannot grant a folder. */
+export const hasLocalInstallPicker = (): boolean => typeof bridge()?.pickLocalInstall === "function";
+export const pickLocalNativeInstall = async (): Promise<PickedFolder | null> => (await bridge()?.pickLocalInstall?.()) ?? null;
+
+/** One of the about page's project addresses, in the browser (the shell opens those alone:
+ *  every other address off the page is cancelled). False where no shell offers it. */
+export async function openProjectLink(url: string): Promise<boolean> {
+  return (await bridge()?.openLink?.(url))?.opened === true;
+}
+
 /** `local` is the scheme's host and means nothing: a `standard` scheme needs an origin, and
  *  there is only ever one install. */
 const installBase = (): string => bridge()?.installBase ?? "ow3-install://local";
-const fileUrl: FileUrl = (path) => `${installBase()}/file?path=${encodeURIComponent(path)}`;
 
 /**
  * Read the remembered folder into the same `PickedInstall` the browser's picker produces, so
@@ -230,8 +244,9 @@ const fileUrl: FileUrl = (path) => `${installBase()}/file?path=${encodeURICompon
  * reading them all so the Custom Game screen can print their names would spend a few hundred
  * megabytes on a list — where the browser's picker, whose `File`s are handles, spends none.
  */
-export async function loadNativeInstall(): Promise<PickedInstall> {
-  const res = await fetch(`${installBase()}/manifest.json`);
+export async function loadNativeInstall(base = installBase()): Promise<PickedInstall> {
+  const fileUrl: FileUrl = (path) => `${base}/file?path=${encodeURIComponent(path)}`;
+  const res = await fetch(`${base}/manifest.json`);
   // The shell sends its reason as the body (electron/install.mjs `serveInstall`).
   if (!res.ok) throw new Error((await res.text().catch(() => "")) || `The install could not be read (${res.status}).`);
   const manifest = (await res.json()) as InstallManifest;
@@ -245,8 +260,15 @@ export async function loadNativeInstall(): Promise<PickedInstall> {
   // launcher's (src/vfs/mpqEra.ts).
   const mpqEra = isMpqEraInstall(manifest.archives);
   if (mpqEra) {
+    // The iPhone reads slices off disk. Falling back to a whole archive on a bad manifest
+    // can kill the WebKit process before the gate ever gets a chance to show the error.
+    if (bridge()?.platform === "ios" && !manifest.sizes) throw new Error("Missing archive sizes in the iPhone install manifest.");
     for (const name of manifest.archives) {
-      if ((MPQ_ERA_ORDER as readonly string[]).includes(name.toLowerCase())) files.set(name.toLowerCase(), await fetchInstallFile(fileUrl, name));
+      if (!(MPQ_ERA_ORDER as readonly string[]).includes(name.toLowerCase())) continue;
+      files.set(name.toLowerCase(), bridge()?.platform === "ios"
+        ? iosMpqFile(fileUrl, name, manifest.sizes![name])
+        : manifest.sizes ? androidMpqFile(fileUrl, name, manifest.sizes[name])
+        : await fetchInstallFile(fileUrl, name));
     }
   }
 
@@ -261,5 +283,5 @@ export async function loadNativeInstall(): Promise<PickedInstall> {
   // …and so does a map a LAN game hands us (assets/downloadedMaps.ts), for the same reason.
   const saveMap = native?.saveMap ? (name: string, bytes: Uint8Array) => native.saveMap!(name, bytes) : undefined;
 
-  return { files, casc: manifest.casc && !mpqEra ? await fetchCasc(fileUrl, manifest.casc) : null, customKeys, saveCustomKeys, saveMap };
+  return { files, casc: manifest.casc && !mpqEra ? await fetchCasc(fileUrl, manifest.casc, native?.platform === "ios") : null, customKeys, saveCustomKeys, saveMap };
 }

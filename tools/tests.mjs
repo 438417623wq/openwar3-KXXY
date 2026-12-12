@@ -28,6 +28,14 @@ export const SUITES = {
   sim: {
     build: ["tsc -p tools/tsconfig.casc.json", "tsc -p tools/tsconfig.sim.json", "tsc -p tools/tsconfig.w3g.json"],
     tests: [
+    "ios-install-bridge-test.cjs",
+    "ios-gate-test.cjs",
+    "ios-touch-controls-test.cjs",
+    "ios-ipa-test.mjs",
+    // The iPhone's KXXY launcher, its sound and the controls it is generated from (docs/ios.md).
+    "ios-launcher-test.cjs",
+    "ios-audio-test.cjs",
+    "kxxy-ios-defaults-test.mjs",
     "game-text-test.cjs",
     "w3g-parse-test.cjs",
     "w3g-driver-test.cjs",

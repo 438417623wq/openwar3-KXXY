@@ -1,0 +1,26 @@
+/* KXXY 7625b804's schemeCardGrid: two rows of three, caption above its description. */
+.kxxy-mode-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.kxxy-mode-grid button{text-align:start;min-width:0}
+.kxxy-mode-grid button small{display:block;font-size:10px;margin-top:3px;color:#a6bbb9}
+.kxxy-mode-grid button[aria-pressed=true]{border-color:#f5c86a;background:#493e25;color:#fde68a}
+.kxxy-auto-shift{position:fixed;right:2%;bottom:34%;z-index:100;padding:6px 12px;color:#e8f1f2;background:#192327d9;border:1px solid #66837f;border-radius:6px;touch-action:none;user-select:none}
+.kxxy-auto-shift[aria-pressed=true]{border-color:#f5c86a;color:#fde68a}
+.kxxy-auto-shift[hidden]{display:none}
+
+/* KXXY MeleeUIRpg render* tints and proportions, SpriteBatch to DOM adaptation. */
+.kxxy-mobile{position:fixed;inset:0;z-index:100;pointer-events:none;font-family:system-ui,sans-serif;color:#ebedf2;--gold:#edbf57;--teal:#4ad4db;--slate:#8a9ead}
+.kxxy-mobile[hidden],.kxxy-mobile [hidden],.kxxy-info[hidden]{display:none!important}
+.kxxy-button,.kxxy-panel{position:absolute;box-sizing:border-box;margin:0;padding:0;line-height:1.15;font:500 var(--control-font,1.8vh) system-ui,sans-serif;white-space:pre-line;overflow:hidden;display:flex;align-items:center;justify-content:center;text-align:center;background:rgba(15,23,33,.9);border:1px solid var(--gold);border-radius:1.2vh;color:#fff0ba;text-shadow:0 1px 3px #000;pointer-events:auto;touch-action:none}
+.kxxy-panel{border-color:#8a9ead88;background:rgba(10,16,23,.66);font-size:1.7vh;pointer-events:none}
+.kxxy-button{background-size:119%;background-position:center;box-shadow:0 .3vh 1vh #0006}
+.kxxy-button.teal{border-color:var(--teal);color:#d9f4ff}.kxxy-button.slate{border-color:var(--slate);background:#142131e6;color:#d9f2ff}
+.kxxy-button.attack{background:#4d1919f0;border:2px solid var(--gold);font-size:2.1vh;color:#ffeba8}
+.kxxy-button.skill{border:2px solid var(--gold)}.kxxy-button.item{border:1px solid #8a9eada8;border-radius:.6vh;background-size:cover}
+.kxxy-button.unavailable{opacity:.45}.kxxy-button.pressed,.kxxy-button:active{transform:scale(.94);box-shadow:0 0 1vh #edbf5777}
+.kxxy-button.learn{background:var(--gold);color:#141414;font-size:2.6vh}.kxxy-button.autocast{font-size:1.8vh}
+.kxxy-button.joystick{border-color:#edbf5794;background:#0d141c6b;overflow:visible}.kxxy-button.joystick i{position:absolute;left:32.5%;top:32.5%;width:35%;height:35%;background:#edbf57bd;border:1px solid #fff2c7e6;border-radius:50%}
+.kxxy-button.cancel{border-color:#f2616b;color:#f2616b;font-size:5vh}.aim-cancel .cancel{background:#9a253bcc}
+.kxxy-minimap{position:absolute!important;pointer-events:auto;z-index:1;border:1px solid #edbf5788;box-sizing:border-box}
+.kxxy-info{position:fixed;z-index:220;left:32%;top:25%;max-width:40%;white-space:pre-line;padding:2vh;border:1px solid #edbf57;background:#101a26ee;color:#f5e7be;font-size:2vh;pointer-events:none}
+body.kxxy-active:not(.kxxy-building) .hud-console,body.kxxy-active:not(.kxxy-building) .hud-console-background{visibility:hidden}
+.kxxy-hide-board .multiboard{display:none!important}

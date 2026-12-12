@@ -1,4 +1,5 @@
 import { Capacitor } from "@capacitor/core";
+import { usesKxxyControls } from "../platform/kxxy";
 import { matchHost, virtualMouse } from "./gamepad";
 
 // TOUCH CONTROLS — the Android app's hands (docs/android.md), and any touch-only screen's.
@@ -96,6 +97,7 @@ export function touchControlsOn(): boolean {
 }
 
 function wanted(): boolean {
+  if (usesKxxyControls()) return false;
   if (Capacitor.isNativePlatform()) return navigator.maxTouchPoints > 0;
   if (new URLSearchParams(location.search).has("touch")) return true;
   return matchMedia("(pointer: coarse)").matches && !matchMedia("(any-pointer: fine)").matches;
@@ -155,8 +157,14 @@ function beginDrag(): void {
   if (scrollEl) scrollEl.scrollTop -= lastY - startY;
 }
 
+// The pre-game browser importer needs genuine clicks for file-picker permissions,
+// and ordinary scrolling while reading its help. The match still uses our gestures.
+function nativeTouch(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest('[data-native-touch="true"]');
+}
+
 function onStart(e: TouchEvent): void {
-  if (!e.isTrusted) return;
+  if (!e.isTrusted || nativeTouch(e.target)) return;
   e.preventDefault();
   const now = e.timeStamp;
   for (let i = 0; i < e.changedTouches.length; i++) {
@@ -196,7 +204,7 @@ function onStart(e: TouchEvent): void {
 }
 
 function onMove(e: TouchEvent): void {
-  if (!e.isTrusted) return;
+  if (!e.isTrusted || nativeTouch(e.target)) return;
   e.preventDefault();
   const t = touchById(e.touches, first);
   if (mode === "two" || mode === "pinch") {
@@ -232,7 +240,7 @@ function onMove(e: TouchEvent): void {
 }
 
 function onEnd(e: TouchEvent): void {
-  if (!e.isTrusted) return;
+  if (!e.isTrusted || nativeTouch(e.target)) return;
   e.preventDefault();
   const cancelled = e.type === "touchcancel";
   const now = e.timeStamp;
@@ -317,7 +325,7 @@ function install(): void {
   // The browser's own reading of the same touch: a button-0 pointer, and the mouse events it
   // makes up for pages that know only the mouse. Neither may reach the game.
   const stopTouchPointer = (e: PointerEvent): void => {
-    if (e.isTrusted && e.pointerType === "touch") e.stopImmediatePropagation();
+    if (e.isTrusted && e.pointerType === "touch" && !nativeTouch(e.target)) e.stopImmediatePropagation();
   };
   for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "pointerover", "pointerout", "pointerenter", "pointerleave", "gotpointercapture", "lostpointercapture"] as const) {
     window.addEventListener(type, stopTouchPointer, { capture: true });
@@ -326,7 +334,7 @@ function install(): void {
     // Only the browser's made-up ones: `sourceCapabilities.firesTouchEvents` says a touch made
     // it. The drawn cursor's own events are untrusted and pass.
     const caps = (e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities;
-    if (e.isTrusted && caps?.firesTouchEvents) {
+    if (e.isTrusted && caps?.firesTouchEvents && !nativeTouch(e.target)) {
       e.stopImmediatePropagation();
       e.preventDefault();
     }

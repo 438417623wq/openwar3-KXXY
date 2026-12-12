@@ -163,7 +163,8 @@ export function buildEditBox(el: HTMLElement, f: FdfFrame, scale: number): EditB
   };
   input.addEventListener("input", () => control.onChange?.(input.value));
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") control.onSubmit?.(input.value);
+    // Enter commits an IME candidate before it can submit the form.
+    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) control.onSubmit?.(input.value);
   });
   return control;
 }

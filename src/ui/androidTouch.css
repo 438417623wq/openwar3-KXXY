@@ -1,0 +1,58 @@
+.android-app body { touch-action:none; overscroll-behavior:none; }
+.rts-select-anchor{position:fixed;z-index:95;pointer-events:none;transform:translate(-50%,-50%);width:22px;height:22px;border:2px solid #8ef2b4;border-radius:50%;box-shadow:0 0 0 5px #173c3288;color:#b7ffce;font:11px system-ui;white-space:nowrap;text-indent:28px;line-height:18px;text-shadow:0 1px 3px #000}
+.rts-select-anchor[hidden]{display:none}
+.android-touch { display:none; position:fixed; inset:0; z-index:100; pointer-events:none; font-family:system-ui,sans-serif; --touch-scale:1; --touch-alpha:.94; }
+body.in-game .android-touch { display:block; }
+.android-touch.blocked .android-keys { visibility:hidden; }
+.android-touch button,.android-stick,.android-control-panel { pointer-events:auto; touch-action:none; }
+.android-key,.android-ball { position:absolute; transform:translate(-50%,-50%); border:1px solid #9f9569; border-radius:50%; background:#122438e8; color:#efe6c8; box-shadow:0 3px 9px #0009,inset 0 0 8px #7fa6bb33; font:600 clamp(10px,2.3vh,15px) system-ui,sans-serif; padding:4px; }
+.android-key { width:calc(clamp(36px,10vh,64px) * var(--touch-scale)); height:calc(clamp(36px,10vh,64px) * var(--touch-scale)); opacity:var(--touch-alpha); background-size:cover; background-position:center; text-shadow:0 1px 3px #000,1px 0 3px #000; overflow:hidden; }
+.android-key.skill { width:calc(12vh * var(--touch-scale)); height:calc(12vh * var(--touch-scale)); border-width:2px; font-size:clamp(9px,2.1vh,13px); }
+.android-key.attack { width:calc(15vh * var(--touch-scale)); height:calc(15vh * var(--touch-scale)); border:2px solid #d7b16d; font-size:3vh; }
+.android-key:disabled { opacity:.45; }
+.android-key:active,.android-key[aria-pressed=true] { border-color:#6aeadc; box-shadow:0 0 13px #42c5c577; }
+.android-key[data-control^=item] { width:calc(7.6vh * var(--touch-scale)); height:calc(7.6vh * var(--touch-scale)); border-radius:6px; }
+.android-ball { z-index:3; width:11vh; height:11vh; min-width:40px; min-height:40px; max-width:62px; max-height:62px; border:2px solid #5bbaaf; background:radial-gradient(circle at 35% 20%,#35464b,#142226 70%); font-size:2.5vh; }
+.android-control-panel { position:absolute; left:max(12px,7vw); top:8%; width:min(430px,70vw); max-height:82%; overflow:auto; padding:16px; border:1px solid #8d947c; border-radius:13px; background:#111e29f5; color:#e4dfcc; box-shadow:0 10px 40px #000b; z-index:4; }
+.android-control-panel strong { display:block; margin-bottom:10px; }
+.android-control-panel button { border:1px solid #506577; border-radius:5px; background:#24384a; color:#e1decb; padding:10px; margin:3px; font:12px system-ui,sans-serif; }
+.android-control-panel button[aria-pressed=true] { border-color:#66cbbd; color:#9cffe1; }
+.android-control-panel label { display:flex; justify-content:space-between; align-items:center; margin:10px 0; font-size:12px; }
+.android-control-panel p { font-size:12px; line-height:1.7; }
+.android-stick { position:absolute; transform:translate(-50%,-50%); width:25vh; height:25vh; border:2px solid #6e9d9d99; border-radius:50%; background:radial-gradient(circle,#29455d44,#11213199); opacity:var(--touch-alpha); }
+.android-stick i { display:block; position:absolute; left:32%; top:32%; width:36%; height:36%; border-radius:50%; border:1px solid #b1d0c5; background:#467077ba; box-shadow:0 3px 10px #0008; }
+.android-touch-hint { position:absolute; top:13%; left:30%; color:#dbd8c6; font-size:2vh; text-shadow:0 1px 3px #000; pointer-events:none; }
+.android-aim { position:absolute; width:30px; height:30px; border:2px solid #71ebc1; border-radius:50%; transform:translate(-50%,-50%); box-shadow:0 0 0 3px #0007; }
+.android-aim:after { content:'+'; color:#7fffd3; position:absolute; inset:0; text-align:center; line-height:26px; font-size:24px; }
+.android-aim.cancel { border-color:#f66; }
+.android-touch [hidden] { display:none!important; }
+.android-touch.editing .android-keys { background:repeating-linear-gradient(0deg,transparent,transparent 39px,#8baca322 40px),repeating-linear-gradient(90deg,transparent,transparent 39px,#8baca322 40px); }
+.android-touch.editing .android-key { outline:2px dashed #6bd8c4; cursor:move; }
+.android-touch.editing:after { content:'拖动按钮调整位置 · 点悬浮球完成'; position:absolute; top:1%; left:30%; padding:8px 16px; border-radius:8px; background:#102934; color:#b5e2d5; font-size:13px; }
+.android-load { position:fixed; inset:0; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:18px; color:#e8dab3; background:radial-gradient(ellipse at 40% 20%,#233d59,#050c18 75%); font-family:sans-serif; }
+.android-load h1 {font-weight:400; letter-spacing:6px; font-size:26px;}
+.android-load p {max-width:80%; text-align:center; font-size:14px;}
+.android-load progress {width:45%; accent-color:#b9a770;}
+.android-load a {color:#a5c3dd; padding:15px; font-size:13px;}
+
+/* Preserve the real CONSOLE_ZONES (hud.ts) and FDF colours/icons. The desktop
+   34px floor overflows a phone's three rows. Chrome 104 also lacks cqw, so
+   this mobile presentation sizes the contents by viewport height. */
+.android-app .hud-console-skinned .hud-slot { min-height:0; min-width:0; }
+.android-app .hud-info-text { padding:0 1vh; }
+.android-app .hud-sel-name { font-size:2.5vh; line-height:1.15; }
+.android-app .hud-sel-sub,.android-app .hud-sel-carry { font-size:1.7vh; margin:0; }
+.android-app .hud-sel-stats { --hud-stat-font:clamp(7px,1.75vh,14px); }
+.android-app .hud-stat-cols { grid-template-columns:46% auto; gap:1vh; transform:none; }
+.android-app .hud-stat-col,.android-app .hud-attr-lines { gap:.5vh; }
+.android-app .hud-stat-icon,.android-app .hud-attr-primary-icon { width:4.7vh; height:4.7vh; }
+.android-app .hud-stat-block,.android-app .hud-attr-col { gap:.5vh; }
+.android-app .hud-stat-level { font-size:1.35vh; }
+.android-app .hud-xpbar { height:1.6vh; margin:.3vh 1vh; }
+.android-app .hud-xpbar-text { font-size:1.5vh; line-height:1.6vh; }
+.android-app .hud-sel-desc { font-size:1.85vh; width:94%; margin:.5vh auto 0; }
+.android-app .hud-ally-res { --ally-icon:2.1vh; --ally-gap:.7vh; }
+.android-app .hud-ally-upkeep { margin-top:.3vh; }
+.android-app .hud-sel-status { left:1vh; right:1vh; bottom:1vh; gap:.5vh; }
+.android-app .hud-buff-label { font-size:1.7vh; }
+.android-app .hud-buff-icon { width:3vh; height:3vh; }

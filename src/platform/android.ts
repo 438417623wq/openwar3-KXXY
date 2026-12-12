@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
+import { ANDROID_INSTALL_BASE } from "../assets/androidInstall";
 import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
 import { App } from "@capacitor/app";
 
@@ -17,7 +18,7 @@ import { App } from "@capacitor/app";
 //  - The INSTALL and the UPDATE are native (android/app/src/main/java/…/OpenWar3Plugin.java):
 //    the Warcraft III folder is one the player picked through Android's own folder picker
 //    (the Storage Access Framework — no storage permission, and the grant survives a restart),
-//    and its bytes are served at `https://localhost/_ow3install/…`, the same two routes and the
+//    and its bytes are served at the page's own `/_ow3install/`, the same two routes and the
 //    same ranged reads `ow3-install://` answers on the desktop (electron/install.mjs).
 //  - OUR FILES — replays, saves, the maps' preload data, match logs — live in the app's own
 //    private storage (`Directory.Data`, Android's `Context.getFilesDir()`): no permission, no
@@ -51,10 +52,6 @@ interface OpenWar3Plugin {
 }
 
 const native = registerPlugin<OpenWar3Plugin>("OpenWar3");
-
-/** Where the plugin serves the install (OpenWar3Plugin.java INSTALL_PREFIX). Same origin as the
- *  page, so no CORS, and a path the app's own asset server never uses. */
-const INSTALL_BASE = "/_ow3install";
 
 // --- bytes over the bridge ---------------------------------------------------------------
 // Capacitor's bridge speaks JSON, so a byte array crosses it as base64.
@@ -355,7 +352,7 @@ function install(): void {
   if (w.ow3native) return;
   w.ow3native = {
     platform: "android",
-    installBase: INSTALL_BASE,
+    installBase: ANDROID_INSTALL_BASE,
     installPath: () => native.getInstall(),
     pickInstall: async () => {
       const r = await native.pickInstall();
