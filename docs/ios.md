@@ -32,6 +32,8 @@
 
 无游戏文件的回归在 `tools/tests.mjs` 登记：`ios-launcher-test.cjs`、`ios-audio-test.cjs`、`kxxy-ios-defaults-test.mjs`、`ios-touch-controls-test.cjs`，加上安装桥与 IPA 包体校验。包体必须包含 KXXY 启动器、六方案数据与样式、许可证和音频会话代码，防止再次误装上游页面。
 
+整合提交 `a3c2895` 的 [云端验证](https://github.com/438417623wq/openwar3-KXXY/actions/runs/49080547442) 中，iOS 26 真机应用编译和 IPA 校验成功，iOS 26／27 各 16 项原生单元测试通过；目录选择器界面测试尚未全部通过。iOS 26 的无效目录检查实际触发了 30 秒超时，系统目录选择测试遇到辅助功能查询中断；iOS 27 的系统目录选择测试未观察到选择器打开。这些结果仍待排查，不能据此宣称两代模拟器或真机验收通过。
+
 ## 构建
 
 macOS + Xcode 26／27：
@@ -42,6 +44,6 @@ pnpm typecheck
 pnpm dist:ios --test
 ```
 
-Windows 可以校验包体：`node tools/release-ios.mjs --verify <IPA路径>`，需系统 `tar.exe`。工作流只在批准的 `build/ios-kxxy` 构建，无 PR、Release 或签名材料。两代系统独立运行模拟器测试，只有 26 作业生成最低 26.0 的真机包。产物保留 14 天。
+Windows 可以校验包体：`node tools/release-ios.mjs --verify <IPA路径>`，需系统 `tar.exe`。工作流可在 `build/ios-kxxy` 和整合分支 `build/mobile-0432` 构建，也可手动触发；整合源码同步到 `main`。不发布 Release，不上传签名材料。两代系统独立运行模拟器测试，只有 26 作业生成最低 26.0 的真机包。产物保留 14 天。
 
 WKWebView、`dist/` 和 `/_ow3install` 在同一受保护回环服务中。MPQ 只按 offset／length，CASC 按精确闭区间读取。保留取消、权限和路径边界，不将资源服务开放到局域网。构建不包含 Blizzard 游戏资产，游戏只读取玩家本机授权目录。
