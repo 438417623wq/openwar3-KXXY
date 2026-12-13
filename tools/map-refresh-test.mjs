@@ -88,6 +88,7 @@ document.hidden = false;
 let imported = null, refreshes = 0;
 const infoFor = bytes => ({ name: `Map ${bytes[0]}`, slots: [{}], maxPlayers: 1, isMelee: false });
 const menu = load('src/ui/mapBrowser.ts', {
+  '../platform/kxxy': load('src/platform/kxxy.ts', {}, { window }),
   '../data/edition': { isRoc: () => false, onEditionChange() {} },
   '../assets/nativeInstall': { nativeMapSource: () => 'test', nativeMapImport: () => imported, refreshNativeMaps: async () => { refreshes++; return []; } },
   '../assets/remoteInstall': remote,
@@ -135,4 +136,46 @@ assert.equal(refreshes, beforeResume + 1, 'foreground refresh is coalesced');
 restored.dispose();
 window.dispatchEvent(new Event('ow3:resume')); assert.equal(refreshes, beforeResume + 1, 'disposed menu never scans during match');
 
-console.log('Map refresh: loose/archive precedence, replacement/deletion, RoC view, lazy retry/timeout, File identity, navigation/import and stale async selection passed');
+// Exercise the actual list click handlers, including a folder already selected by keyboard.
+class ListElement extends EventTarget {
+  classList = { add() {}, toggle() {} }; style = {}; children = []; scrollTop = 0;
+  set textContent(value) { this.children = []; }
+  appendChild(child) { this.children.push(child); }
+}
+document.createElement = () => new ListElement();
+const { buildList } = load('src/ui/fdf/widgets.ts', {
+  './library': { firstProp: () => undefined }, '../wc3Text': { wc3ToHtml: text => text }, '../gameTip': { setGameTip() {} },
+}, { document });
+const host = new ListElement(), list = buildList(host, {}, 1);
+const screen = { list: () => list, frame: () => null };
+const tree = new menu.MapBrowser(vfs, new Map([[mapA, makeFile(2)], ['Maps\\Download\\RPG\\Deep.w3x', makeFile(4)]]));
+let opened, launches = 0;
+const open = tree.openFolder.bind(tree);
+tree.openFolder = path => opened = open(path);
+tree.onActivate = () => launches++;
+const row = label => {
+  const hit = host.children[0].children.find(el => el.children[0].innerHTML === label);
+  assert.ok(hit, `expected row ${label}`); return hit;
+};
+await tree.openFolder(''); tree.fillList(screen);
+row('Download').dispatchEvent(new Event('click'));
+assert.equal(tree.cwd, '', 'desktop click highlights only');
+row('Download').dispatchEvent(new Event('dblclick')); await opened;
+assert.equal(tree.cwd, 'Download');
+window.ow3native = { platform: 'ios' };
+tree.fillList(screen); list.select('folder:Download\\RPG');
+row('RPG').dispatchEvent(new Event('click')); await opened;
+assert.equal(tree.cwd, 'Download\\RPG', 'tap enters a highlighted nested folder');
+for (const parent of ['Download', '']) {
+  tree.fillList(screen); row('(up one level)').dispatchEvent(new Event('click')); await opened;
+  assert.equal(tree.cwd, parent, 'one tap returns exactly one level');
+}
+tree.fillList(screen); row('Download').dispatchEvent(new Event('click')); await opened;
+assert.equal(tree.cwd, 'Download'); tree.fillList(screen);
+let chosen;
+tree.choose = async path => { chosen = path; };
+row('Map 2').dispatchEvent(new Event('click'));
+assert.equal(chosen, mapA); assert.equal(launches, 0, 'a map tap only previews');
+tree.dispose();
+
+console.log('Map refresh: loose/archive precedence, replacement/deletion, RoC view, lazy retry/timeout, File identity, iOS folder taps, navigation/import and stale async selection passed');

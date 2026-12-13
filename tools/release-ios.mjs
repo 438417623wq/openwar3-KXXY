@@ -72,9 +72,9 @@ export function checkContents(entries, html) {
 // \uXXXX escapes, so those are read back first) — and for the APK's launcher files and licences.
 export const KXXY_MARKERS = {
   files: ['dist/launcher/index.html', 'dist/launcher/launcher.css', 'dist/licenses/KXXY-AGPL-3.0.txt', 'dist/licenses/OpenWar3-MIT.txt'],
-  script: ['ios-kxxy-launcher', 'openwar3.browser.overlay.v2', 'rpgCustomCommands', 'TOGGLE_LR', 'KEY:ESC', 'pickLocalInstall', 'exportLayout', 'openLink',
-    'ow3-install-selection', '/_ow3install/manifest.json', 'licenses/', '"Mouse"', '"Touch"', '"RTS"', '"Moba"', '"Rpg"', '"AutoLR"', '"playback"', '"statechange"'],
-  words: ['重返战场', '打开本机资源目录', '开始游戏 ', '正在加载 ', '返回资源管理', '操作控制台', '尚未选择游戏资源目录', '该目录无法使用：'],
+  script: ['ios-kxxy-launcher', 'openwar3.browser.overlay.v2', 'rpgCustomCommands', 'TOGGLE_LR', 'KEY:ESC', 'pickLocalInstall', 'pickMpqInstall', 'exportLayout', 'openLink',
+    'ow3-install-selection', '/_ow3install', '/manifest.json', 'ios:selected', 'licenses/', '"Mouse"', '"Touch"', '"RTS"', '"Moba"', '"Rpg"', '"AutoLR"', '"playback"', '"statechange"'],
+  words: ['重返战场', '打开本机资源目录', '目录打不开？直接多选 MPQ 文件', '开始游戏 ', '正在加载 ', '返回资源管理', '操作控制台', '尚未选择游戏资源目录', '该目录无法使用：'],
   style: ['.kxxy-overlay', '.kxxy-native', '.kxxy-ball', '.kxxy-mouse-badge', '.kxxy-custom-key'],
 };
 const unescapeJs = text => text.replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));

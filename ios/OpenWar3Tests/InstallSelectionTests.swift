@@ -14,7 +14,7 @@ private final class SelectionFixture {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         self.suite = suite
         self.defaults = defaults
-        self.store = InstallStore(defaults: defaults)
+        self.store = InstallStore(defaults: defaults, importRoot: root.appendingPathComponent("imports", isDirectory: true))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
@@ -24,6 +24,14 @@ private final class SelectionFixture {
         try Data([byte]).write(to: url.appendingPathComponent("War3.mpq"))
         try Data([2]).write(to: url.appendingPathComponent("War3x.mpq"))
         return url
+    }
+
+    var imports: URL { root.appendingPathComponent("imports", isDirectory: true) }
+    var restored: InstallStore { InstallStore(defaults: defaults, importRoot: imports) }
+
+    func archives(_ name: String, byte: UInt8 = 1) throws -> [URL] {
+        let dir = try install(name, byte: byte)
+        return ["War3.mpq", "War3x.mpq"].map { dir.appendingPathComponent($0) }
     }
 
     func remove() throws {
@@ -176,6 +184,142 @@ final class InstallSelectionTests: XCTestCase {
         var wrote = false
         assertCancelled { try request.commit { wrote = true } }
         XCTAssertFalse(wrote)
+    }
+
+    func testImportedArchivesSurvivePickerCleanupAndRestart() throws {
+        let f = try fixture()
+        let dir = f.root.appendingPathComponent("picker", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let names = ["Deprecated.mpq", "WAR3.MPQ", "War3Local.mpq", "war3x.mpq", "War3xLocal.mpq", "War3Patch.mpq"]
+        let urls = (names + ["Other.mpq", "CustomKeys.txt"]).map { dir.appendingPathComponent($0) }
+        for url in urls { try Data([11, 22]).write(to: url) }
+        let commit = try f.store.prepareArchives(urls, request: InstallSelection())
+        XCTAssertNil(f.defaults.dictionary(forKey: "OpenWar3.installFolder"))
+        XCTAssertTrue(urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+        try FileManager.default.removeItem(at: dir)
+        let result = try commit()
+        let path = try XCTUnwrap(result["path"] as? String)
+        XCTAssertEqual(result["imported"] as? Bool, true)
+        XCTAssertTrue(path.hasPrefix(f.imports.path + "/"))
+        let copy = URL(fileURLWithPath: path, isDirectory: true)
+        XCTAssertEqual(try copy.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        let restored = f.restored
+        let state = restored.remembered()
+        XCTAssertEqual(state["path"] as? String, path)
+        XCTAssertEqual(state["imported"] as? Bool, true)
+        XCTAssertEqual(state["valid"] as? Bool, true)
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: restored.manifest()) as? [String: Any])
+        XCTAssertEqual(Set(manifest["archives"] as? [String] ?? []), Set(names))
+        XCTAssertEqual((manifest["sizes"] as? [String: Int])?["WAR3.MPQ"], 2)
+        XCTAssertThrowsError(try restored.open("Other.mpq"))
+        XCTAssertThrowsError(try restored.open("CustomKeys.txt"))
+        let file = try restored.open("war3.mpq")
+        defer { try? file.handle.close() }
+        XCTAssertTrue(file.requiresRange)
+        XCTAssertEqual(try file.handle.read(upToCount: 2), Data([11, 22]))
+    }
+
+    func testInvalidImportsLeaveSelectionAndOriginalsAlone() throws {
+        let f = try fixture()
+        let urls = try f.archives("picker")
+        let old = try f.store.prepareArchives(urls, request: InstallSelection())()
+        let path = try XCTUnwrap(old["path"] as? String)
+        let empty = f.root.appendingPathComponent("War3Patch.mpq")
+        try Data().write(to: empty)
+        let link = f.root.appendingPathComponent("War3Local.mpq")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: urls[0])
+        let duplicate = f.root.appendingPathComponent("WAR3.MPQ")
+        for (input, message) in [([URL](), "缺少"), ([urls[0]], "缺少"), (urls + [duplicate], "重复"),
+                                 (urls + [empty], "为空"), (urls + [link], "符号链接")] {
+            XCTAssertThrowsError(try f.store.prepareArchives(input, request: InstallSelection())) { error in
+                XCTAssertTrue(error.localizedDescription.contains(message), error.localizedDescription)
+            }
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.imports.path), [URL(fileURLWithPath: path).lastPathComponent])
+        XCTAssertEqual(f.restored.remembered()["path"] as? String, path)
+        XCTAssertEqual(try Data(contentsOf: urls[0]), Data([1]))
+    }
+
+    func testCancelledExpiredAndAbandonedCopiesAreReleased() throws {
+        let f = try fixture()
+        let original = try f.install("original")
+        _ = try f.store.select(original)
+        let urls = try f.archives("picker")
+        let request = InstallSelection()
+        let commit = try f.store.prepareArchives(urls, request: request)
+        request.cancel()
+        assertCancelled { try commit() }
+        assertCancelled { try f.store.prepareArchives([], request: request) }
+        _ = try f.store.prepareArchives(urls, request: InstallSelection())
+        let expired = InstallSelection(timeout: 2)
+        let late = try f.store.prepareArchives(urls, request: expired)
+        Thread.sleep(forTimeInterval: 2.1)
+        XCTAssertThrowsError(try late()) { XCTAssertEqual(($0 as? URLError)?.code, .timedOut) }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.imports.path), [])
+        XCTAssertEqual(f.restored.remembered()["path"] as? String, original.path)
+    }
+
+    func testTruncatedPreparedArchiveCannotReplaceLiveSelection() throws {
+        let f = try fixture()
+        let old = try f.install("original", byte: 33)
+        _ = try f.store.select(old)
+        _ = try f.store.manifest()
+        let commit = try f.store.prepareArchives(f.archives("picker"), request: InstallSelection())
+        let batch = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: f.imports, includingPropertiesForKeys: nil).first)
+        try Data().write(to: batch.appendingPathComponent("War3.mpq"))
+        XCTAssertThrowsError(try commit())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: batch.path))
+        XCTAssertEqual(f.restored.remembered()["path"] as? String, old.path)
+        let file = try f.store.open("War3.mpq")
+        defer { try? file.handle.close() }
+        XCTAssertEqual(try file.handle.read(upToCount: 1), Data([33]))
+    }
+
+    func testReplacementOnlyRemovesPreviousGeneration() throws {
+        let f = try fixture()
+        let first = try f.archives("first", byte: 11)
+        let second = try f.archives("second", byte: 22)
+        let original = try f.store.prepareArchives(first, request: InstallSelection())()
+        let oldPath = try XCTUnwrap(original["path"] as? String)
+        let open = try f.store.open("War3.mpq")
+        defer { try? open.handle.close() }
+        let other = try f.install("imports/" + UUID().uuidString)
+        let next = try f.store.prepareArchives(second, request: InstallSelection())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldPath))
+        let path = try XCTUnwrap(try next()["path"] as? String)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldPath))
+        XCTAssertEqual(try open.handle.read(upToCount: 1), Data([11]))
+        XCTAssertEqual(f.restored.remembered()["path"] as? String, path)
+        _ = try f.store.select(first[0].deletingLastPathComponent())
+        XCTAssertNil(f.restored.remembered()["imported"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.appendingPathComponent("War3.mpq").path))
+        XCTAssertEqual(try Data(contentsOf: second[0]), Data([22]))
+    }
+
+    func testDocumentsRestoresRelativePathAndRejectsTraversalAndParentLink() throws {
+        let f = try fixture()
+        let base = URL.documentsDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let dir = base.appendingPathComponent("Classic", isDirectory: true)
+        try FileManager.default.moveItem(at: f.install("classic"), to: dir)
+        _ = try f.store.select(dir)
+        let key = "OpenWar3.installFolder"
+        var record = try XCTUnwrap(f.defaults.dictionary(forKey: key))
+        XCTAssertNil(record["bookmark"])
+        record["path"] = "/old-container/Documents/Classic"
+        f.defaults.set(record, forKey: key)
+        XCTAssertEqual(f.restored.remembered()["path"] as? String, dir.path)
+        let alias = base.appendingPathComponent("alias", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: base)
+        XCTAssertThrowsError(try f.store.select(alias.appendingPathComponent("Classic", isDirectory: true)))
+        for value in ["Documents/../Documents/\(base.lastPathComponent)/Classic", dir.path,
+                      "Documents/\(base.lastPathComponent)/alias/Classic"] {
+            record["local"] = value
+            f.defaults.set(record, forKey: key)
+            XCTAssertEqual(f.restored.remembered()["valid"] as? Bool, false)
+        }
     }
 
     func testNonLocalAndSymlinkCandidatesCannotBeCommitted() throws {

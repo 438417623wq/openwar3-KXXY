@@ -53,6 +53,7 @@ jobs:
           node tools/ios-install-bridge-test.cjs
           node tools/ios-gate-test.cjs
           node tools/ios-touch-controls-test.cjs
+          node tools/map-refresh-test.mjs
           node tools/ios-ipa-test.mjs
           # The KXXY launcher on the APK's page, the defaults generated from the APK's control sources, the sound path.
           node tools/ios-launcher-test.cjs

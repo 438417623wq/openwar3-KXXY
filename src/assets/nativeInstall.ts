@@ -31,6 +31,7 @@ interface NativeBridge {
   installPath(): Promise<InstalledFolder>;
   pickInstall(): Promise<PickedFolder | null>;
   pickLocalInstall?(): Promise<PickedFolder | null>;
+  pickMpqInstall?(): Promise<PickedFolder | null>;
   servers(): Promise<Array<{ id: string; url: string }>>;
   onServers(fn: (peers: Array<{ id: string; url: string }>) => void): () => void;
   vsync?: {
@@ -198,6 +199,8 @@ export function onShellClosing(fn: () => Promise<void> | void): void {
  *  and one that has been PATCHED to another Warcraft III are both `valid: false` and are not the
  *  same news to the player. */
 export interface InstalledFolder {
+  /** iOS copied the chosen MPQs into its own persistent storage. */
+  imported?: boolean;
   path: string | null;
   valid: boolean;
   /** The folder is still on disk. False means it moved or went away. */
@@ -212,6 +215,7 @@ export async function rememberedInstall(): Promise<InstalledFolder> {
 
 /** What the OS folder picker came back with: the folder, or why it was refused. */
 export interface PickedFolder {
+  imported?: boolean;
   path?: string;
   refused?: RefusedFolder;
 }
@@ -224,6 +228,8 @@ export async function pickNativeInstall(): Promise<PickedFolder | null> {
 }
 
 /** The iPhone also offers its own Documents browser when Files cannot grant a folder. */
+export const hasMpqInstallPicker = (): boolean => typeof bridge()?.pickMpqInstall === "function";
+export const pickNativeMpqInstall = async (): Promise<PickedFolder | null> => (await bridge()?.pickMpqInstall?.()) ?? null;
 export const hasLocalInstallPicker = (): boolean => typeof bridge()?.pickLocalInstall === "function";
 export const pickLocalNativeInstall = async (): Promise<PickedFolder | null> => (await bridge()?.pickLocalInstall?.()) ?? null;
 
@@ -247,16 +253,34 @@ interface NativeMaps {
 }
 let nativeMaps: NativeMaps | null = null;
 
-/** A source identity for navigation state, not a file name: two installs may contain the
- * same Maps\\Download path but are different libraries. Older shells simply do not refresh. */
+/** A manually picked install must never refresh from the previously mounted folder. */
+export function clearNativeMaps(): void {
+  nativeMaps = null;
+  setNativeMapCatalog(null);
+}
+
+/** MapBrowser uses this in a localStorage key. Build 19 has no sourceId, so hash the
+ * folder the launcher already knows. InstallStore.remembered() would reset the live grant. */
+function iosMapSource(folder?: string): string {
+  if (!folder) return "ios:selected";
+  // FNV-1a over UTF-16 code units, solely to distinguish navigation histories.
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < folder.length; i++) hash = Math.imul(hash ^ folder.charCodeAt(i), 0x01000193);
+  return `ios:${(hash >>> 0).toString(16)}`;
+}
+
+/** Two installs may contain the same Maps\\Download path but are different libraries. */
 export function nativeMapSource(): string { return nativeMaps?.source ?? "picked"; }
 export function nativeMapImport(): MapListing["lastImport"] { return nativeMaps?.listing.lastImport; }
 
-async function readNativeManifest(base: string, mapsOnly = false): Promise<InstallManifest> {
+export async function readNativeManifest(base: string, mapsOnly = false): Promise<InstallManifest> {
   const abort = new AbortController();
   const timeout = setTimeout(() => abort.abort(), 30000);
   try {
-    const res = await fetch(`${base}/manifest.json${mapsOnly ? "?mapsOnly=1" : ""}`, { cache: "no-store", signal: abort.signal });
+    // GameServer.swift (iOS build 19) rejects any manifest query. Its full listing
+    // already includes loose maps and campaigns (InstallStore.swift, rebuild).
+    const query = mapsOnly && bridge()?.platform !== "ios" ? "?mapsOnly=1" : "";
+    const res = await fetch(`${base}/manifest.json${query}`, { cache: "no-store", signal: abort.signal });
     if (!res.ok) throw new Error((await res.text().catch(() => "")) || `The install could not be read (${res.status}).`);
     return await res.json() as InstallManifest;
   } finally { clearTimeout(timeout); }
@@ -275,7 +299,9 @@ export async function refreshNativeMaps(
     source.pending = (async () => {
       const listing = await readNativeManifest(source.base, true);
       if (source !== nativeMaps) return;
-      if (listing.sourceId !== source.source) throw new Error('游戏目录已更改，请返回启动器重新打开游戏。');
+      // Compare the shell's IDs directly. Build 19 omits both, while a missing or
+      // changed Android ID must still reject the scan before mutating the catalog.
+      if (listing.sourceId !== source.listing.sourceId) throw new Error('游戏目录已更改，请返回启动器重新打开游戏。');
       source.catalog.replace(listing, (path, meta) => lazyMapFile(source.url, path, meta));
       source.listing = listing;
     })().finally(() => { source.pending = undefined; });
@@ -294,7 +320,7 @@ export async function refreshNativeMaps(
  * reading them all so the Custom Game screen can print their names would spend a few hundred
  * megabytes on a list — where the browser's picker, whose `File`s are handles, spends none.
  */
-export async function loadNativeInstall(base = installBase()): Promise<PickedInstall> {
+export async function loadNativeInstall(base = installBase(), iosFolder?: string): Promise<PickedInstall> {
   const fileUrl: FileUrl = (path) => `${base}/file?path=${encodeURIComponent(path)}`;
   const manifest = await readNativeManifest(base);
 
@@ -331,12 +357,14 @@ export async function loadNativeInstall(base = installBase()): Promise<PickedIns
   const saveMap = native?.saveMap ? (name: string, bytes: Uint8Array) => native.saveMap!(name, bytes) : undefined;
 
   const casc = manifest.casc && !mpqEra ? await fetchCasc(fileUrl, manifest.casc, native?.platform === "ios") : null;
-  nativeMaps = null;
-  setNativeMapCatalog(null);
-  if (manifest.sourceId) {
+  clearNativeMaps();
+  // Build 19 iOS manifests omit sourceId and mapMeta. The selected folder label is supplied
+  // by the launcher only for navigation isolation; hash it before it reaches localStorage.
+  const sourceId = manifest.sourceId ?? (native?.platform === "ios" ? iosMapSource(iosFolder) : undefined);
+  if (sourceId) {
     const catalog = new MapCatalog(manifest, files);
     setNativeMapCatalog(catalog);
-    nativeMaps = { base, url: fileUrl, source: manifest.sourceId, catalog, listing: manifest };
+    nativeMaps = { base, url: fileUrl, source: sourceId, catalog, listing: manifest };
   }
   return { files, casc, customKeys, saveCustomKeys, saveMap };
 }

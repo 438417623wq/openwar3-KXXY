@@ -186,13 +186,13 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         }
     }
 
-    func showFolderCheck(cancel: @escaping () -> Void) {
+    func showFolderCheck(importing: Bool = false, cancel: @escaping () -> Void) {
         hideFolderCheck()
         cancelFolderCheck = cancel
         let spinner = UIActivityIndicatorView(style: .medium)
         spinner.startAnimating()
         let label = UILabel()
-        label.text = "Checking game folder…"
+        label.text = importing ? "正在保存 MPQ 到本机…" : "Checking game folder…"
         label.numberOfLines = 0
         label.textColor = .white
         let cancelButton = UIButton(type: .system)

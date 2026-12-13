@@ -29,6 +29,8 @@ export interface ListItem {
    *  ellipsis — for a list whose rows are named by the player (the replay list). A coloured run
    *  inside it (a version note) stays in one piece. */
   wrap?: boolean;
+  /** Navigate immediately, even if the keyboard already highlighted this row. */
+  activateOnClick?: boolean;
   /** Optional leading icon (a decoded BLP canvas), e.g. the folder / player-count badge. */
   icon?: HTMLCanvasElement | null;
   /**
@@ -637,12 +639,14 @@ export function buildList(el: HTMLElement, f: FdfFrame, scale: number, bar?: Scr
         row.appendChild(action);
       }
       row.addEventListener("click", () => {
-        if (!enabled || it.disabled || value === it.value) return;
+        if (!enabled || it.disabled) return;
+        if (it.activateOnClick) { control.onActivate?.(it.value); return; }
+        if (value === it.value) return;
         value = it.value;
         paint();
         control.onChange?.(it.value);
       });
-      row.addEventListener("dblclick", () => { if (enabled && !it.disabled) control.onActivate?.(it.value); });
+      row.addEventListener("dblclick", () => { if (enabled && !it.disabled && !it.activateOnClick) control.onActivate?.(it.value); });
       rows.appendChild(row);
     }
     scrollbar?.sync();

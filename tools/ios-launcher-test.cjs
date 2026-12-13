@@ -73,6 +73,7 @@ function dom() {
     set innerHTML(html) { this.replaceChildren(); for (const node of parse(html)) this.append(node); }
     prepend(...nodes) { for (const node of [...nodes].reverse()) { node.remove(); node.parent = this; this.childNodes.unshift(node); } }
     appendChild(node) { this.append(node); return node; }
+    click() { assert.equal(this.tag, 'input'); assert.equal(this.type, 'file'); assert.equal(this.multiple, true); this.clicked = true; }
     setAttribute(name, value) { this.attrs.set(name, String(value)); }
     toggleAttribute(name, force) { const on = force === undefined ? !this.attrs.has(name) : !!force; if (on) this.attrs.set(name, ''); else this.attrs.delete(name); return on; }
     removeAttribute(name) { this.attrs.delete(name); }
@@ -233,6 +234,7 @@ function page(options = {}) {
     platform: 'ios', installBase: '/_ow3install',
     installPath: () => pending.remembered ? pending.remembered.promise : Promise.resolve(state.remembered),
     pickInstall: () => { inTap('the system picker'); log.picks.push('system'); return pending.picker.promise; },
+    pickMpqInstall: options.mpq ? () => { inTap('the MPQ picker'); log.picks.push('mpq'); return pending.picker.promise; } : undefined,
     pickLocalInstall: () => { inTap('the local picker'); log.picks.push('local'); return pending.picker.promise; },
     openLink: url => { log.links.push(url); return Promise.resolve({ opened: true }); },
   };
@@ -255,7 +257,11 @@ function page(options = {}) {
   const loaded = {};
   const context = {
     require: name => { assert.ok(name in modules, `the launcher's modules: unexpected import ${name}`); return modules[name]; },
-    document: { createElement: tag => new Element(tag) },
+    document: {
+      createElement: tag => new Element(tag),
+      addEventListener(type, fn) { assert.equal(type, 'visibilitychange'); state.resume = fn; },
+      removeEventListener(type, fn) { assert.equal(type, 'visibilitychange'); assert.equal(state.resume, fn); delete state.resume; },
+    },
     window: {
       ow3native: bridge,
       addEventListener(type, fn) { assert.equal(type, 'ow3-install-selection'); assert.ok(!listeners.has(fn)); listeners.add(fn); },
@@ -265,7 +271,13 @@ function page(options = {}) {
       parseFromString(html) { const doc = new Element('#document'); for (const node of parse(html)) doc.append(node); doc.body = doc.querySelector('body'); assert.ok(doc.body, 'the launcher page has a body'); return doc; }
     },
     // The launcher reads two things: the install's manifest, and its own licence files.
-    AbortController, setTimeout, clearTimeout,
+    ...options.storage,
+    AbortController, setTimeout, clearTimeout, URL,
+    XMLHttpRequest: class {
+      open(method, url, async) { assert.equal(method, 'GET'); assert.equal(async, false); assert.match(url, /^blob:/); }
+      overrideMimeType(type) { assert.match(type, /x-user-defined/); }
+      send() { this.status = 200; this.responseText = 'bc'; }
+    },
     fetch: (url, options) => {
       if (url === '/_ow3install/manifest.json') {
         // The launcher previews the manifest first. The native mount then requests a fresh copy.
@@ -296,7 +308,11 @@ function page(options = {}) {
   // instance of it, under each of the names its importers spell.
   modules['../vfs/version'] = load('src/vfs/version.ts');
   modules['./installTextZh'] = load('src/ui/installTextZh.ts');
-  modules['./mapCatalog'] = load('src/assets/mapCatalog.ts');
+  modules['../assets/mapCatalog'] = modules['./mapCatalog'] = load('src/assets/mapCatalog.ts');
+  modules['../vfs/mpqEra'].isMpqEraInstall = names => { const have = new Set([...names].map(name => name.toLowerCase())); return have.has('war3.mpq') && have.has('war3x.mpq'); };
+  modules['../vfs/gameText'] = {};
+  modules['./remoteInstall'].checkInstallRange = load('src/assets/remoteInstall.ts').checkInstallRange;
+  modules['../assets/iosFilePick'] = load('src/assets/iosFilePick.ts');
   modules['../assets/nativeInstall'] = load('src/assets/nativeInstall.ts');
   load('src/ui/iosLauncher.ts');
   const gate = loaded['src/ui/iosLauncher.ts'].mountIOSLauncher(rootElement, result => log.loaded.push(result));
@@ -304,7 +320,7 @@ function page(options = {}) {
   const gateElement = rootElement.children[0];
   const $ = id => { const element = gateElement.querySelector('#' + id); assert.ok(element, `the launcher page has #${id}`); return element; };
   return {
-    gate, gateElement, rootElement, $, log, pending, listeners,
+    gate, gateElement, rootElement, $, log, pending, listeners, resume: () => state.resume(),
     // The page's own modules: an error must be of the class the launcher itself knows.
     UnsupportedBuildError: loaded['src/vfs/version.ts'].UnsupportedBuildError,
     status: () => ({ text: $('status').textContent, error: $('status').classList.has('error') }),
@@ -354,14 +370,114 @@ const idle = p => {
   assert.equal(p.gateElement.querySelector('.tiny').textContent, 'iOS · KXXY EDITION');
   assert.equal(p.$('version').textContent, VERSION);
   assert.equal(p.$('browser').textContent, '打开本机资源目录');
-  assert.equal(p.$('stop-browser').hidden, true, 'no browser service to stop on the iPhone');
-  assert.equal(p.$('import-extra').textContent, '如何添加地图 / 战役');
+  assert.equal(p.$('stop-browser').hidden, false);
+  assert.match(p.$('stop-browser').textContent, /多选 MPQ/);
+  assert.equal(p.$('import-extra').textContent, '添加地图 / 战役');
   assert.equal(p.primary(), '导入资源 ');
   assert.equal(p.$('primary').children[0].tag, 'span');
   assert.deepEqual(p.gateElement.querySelectorAll('[data-panel]').map(button => button.dataset.panel), ['mods']);
   assert.equal(p.$('dialog').open, false);
 
-  // A first launch says what to do, and the primary button opens the system picker in the tap.
+  // The default stays in Documents. A late startup probe cannot clear a fresh pick.
+  const racing = page({ holdRemembered: true });
+  racing.manifest(MANIFEST); racing.click('primary');
+  racing.pending.picker.resolve({ path: 'Documents/Classic' }); await flush();
+  assert.equal(racing.badge().ready, true, 'no second bookmark resolution after a selection');
+  racing.pending.remembered.resolve(NO_FOLDER); await flush();
+  assert.equal(racing.badge().ready, true);
+  racing.click('stop-browser'); racing.resume(); await flush();
+  const returningInput = racing.gateElement.querySelector('input');
+  returningInput.files = ['War3.mpq', 'War3x.mpq'].map(name => new File(['abc'], name)); returningInput.onchange();
+  assert.match(racing.$('browser-hint').textContent, /重启后需要重新选择/);
+  racing.gate.dispose();
+
+  // A native multi-selection takes the same persistent installation path as a folder.
+  const saved = { path: 'Application Support/MPQ/test', imported: true };
+  const persistent = page({ mpq: true }); await flush();
+  persistent.manifest(MANIFEST); persistent.click('stop-browser'); persistent.resume();
+  persistent.click('replace'); assert.deepEqual(persistent.log.picks, ['mpq']);
+  persistent.pending.picker.resolve(saved); await flush(); idle(persistent);
+  assert.match(persistent.$('browser-hint').textContent, /重启后自动读取/);
+  assert.equal(persistent.log.fetches, 1);
+  persistent.gateElement.querySelector('[data-panel]').onclick();
+  persistent.content().find(entry => entry.textContent === '临时多选 MPQ（仅本次）').onclick();
+  const tempInput = persistent.gateElement.querySelector('input');
+  assert.ok(tempInput.clicked); tempInput.oncancel();
+  assert.match(persistent.$('browser-hint').textContent, /重启后自动读取/);
+  persistent.gate.dispose();
+  const cold = page({ mpq: true, remembered: { ...saved, valid: true, present: true } });
+  cold.manifest(MANIFEST); await flush();
+  assert.equal(cold.primary(), '开始游戏 '); assert.deepEqual(cold.log.picks, []);
+  assert.match(cold.$('browser-hint').textContent, /重启后自动读取/);
+  cold.click('stop-browser'); cold.pending.picker.resolve(null); await flush(); idle(cold);
+  assert.ok(cold.badge().ready, 'cancelling replacement keeps the saved import');
+  cold.pending.picker = deferred(); cold.click('stop-browser');
+  cold.pending.picker.reject(new Error('缺少 War3x.mpq')); await flush(); idle(cold);
+  assert.match(cold.status().text, /缺少 War3x.mpq/); assert.ok(cold.badge().ready);
+  cold.click('primary'); await flush();
+  assert.deepEqual(cold.log.archives.map(a => a.name), MANIFEST.archives);
+  assert.equal(cold.log.profiles.length, 1);
+  cold.gate.dispose();
+
+  // Build 19 shell: no native MPQ operation. Rebuild the launcher and every File object
+  // against a shared OPFS stand-in, including failure half way through a replacement.
+  const batches = new Map(), prefs = new Map();
+  let serial = 0, failCopy = false;
+  const storage = {
+    crypto: { randomUUID: () => String(++serial).padStart(36, '0') },
+    localStorage: { getItem: k => prefs.get(k), setItem: (k, v) => prefs.set(k, v), removeItem: k => prefs.delete(k) },
+    navigator: { storage: { getDirectory: async () => ({
+      removeEntry: async dir => { batches.delete(dir); },
+      async getDirectoryHandle(dir, opts) {
+        if (opts?.create) batches.set(dir, new Map());
+        const files = batches.get(dir);
+        return { getFileHandle: async name => ({
+          async createWritable() {
+            const parts = [];
+            return { async write(bytes) { if (failCopy) throw Error('quota'); parts.push(bytes); },
+              async close() { files.set(name, parts); }, async abort() {} };
+          },
+          async getFile() { return new File(files.get(name), name); },
+        }) };
+      },
+    }) } },
+  };
+  const cachePage = page({ storage }); await flush();
+  const savePick = async value => {
+    cachePage.click('stop-browser');
+    const field = cachePage.gateElement.querySelector('input');
+    field.files = ['War3.mpq', 'War3x.mpq'].map(name => new File([value], name));
+    await field.onchange(); idle(cachePage);
+  };
+  await savePick('abc'); assert.match(cachePage.$('browser-hint').textContent, /重启后自动读取/);
+  failCopy = true; await savePick('xyz'); assert.match(cachePage.status().text, /未能保存/);
+  assert.equal(batches.size, 1); cachePage.gate.dispose();
+  const cacheRestart = page({ storage }); await flush();
+  assert.equal(cacheRestart.primary(), '开始游戏 '); assert.equal(cacheRestart.log.fetches, 0);
+  cacheRestart.click('primary'); await flush();
+  assert.deepEqual([...await cacheRestart.log.profiles[0].picked.files.get('war3.mpq').mpqReader.read(0, 3)], [97, 98, 99]);
+  cacheRestart.gate.dispose();
+
+  const files = page(); await flush();
+  const input = files.gateElement.querySelector('input');
+  files.click('stop-browser'); assert.ok(input.clicked); input.oncancel(); idle(files);
+  const pick = (...names) => { input.files = names.map(name => new File(['abc'], name)); input.onchange(); };
+  files.click('stop-browser'); pick('war3.mpq'); assert.match(files.status().text, /War3x.mpq/);
+  files.click('stop-browser'); pick('war3.mpq', 'War3X.MPQ'); assert.ok(files.badge().ready);
+  files.gateElement.querySelector('[data-panel]').onclick();
+  files.content().find(entry => entry.textContent === '地图管理').onclick(); files.click('import-extra');
+  files.content().find(entry => entry.tag === 'button').onclick(); pick('Test.w3x', 'Campaign.w3n');
+  files.click('primary'); await flush();
+  assert.equal(files.log.fetches, 0); assert.equal(files.log.picks.length, 0);
+  const pickedFiles = files.log.profiles[0].picked.files;
+  assert.deepEqual([...pickedFiles.keys()], ['war3.mpq', 'war3x.mpq', 'Maps\\Download\\Test.w3x', 'Campaigns\\Campaign.w3n']);
+  const reader = pickedFiles.get('war3.mpq').mpqReader;
+  assert.deepEqual([...await reader.read(1, 3)], [98, 99]);
+  assert.deepEqual([...reader.readSync(1, 3)], [98, 99]);
+  assert.throws(() => reader.readSync(0, 4), /invalid archive byte range/);
+  files.gate.dispose();
+
+  // A first launch says what to do and opens the local picker in the tap.
   await flush();
   assert.equal(p.log.fetches, 0, 'nothing remembered: nothing is fetched');
   assert.deepEqual(p.status(), { text: '尚未选择游戏资源目录。', error: false });
@@ -369,12 +485,12 @@ const idle = p => {
   assert.equal(p.$('browser-hint').textContent, '把游戏目录放进「文件 → 我的 iPhone → OpenWar3」，即可选择');
   idle(p);
   p.click('primary');
-  assert.deepEqual(p.log.picks, ['system']);
+  assert.deepEqual(p.log.picks, ['local']);
   assert.equal(p.status().text, '请选择游戏资源目录…');
   assert.deepEqual(p.buttons(), [true, true, true, true]);
   assert.equal(p.$('progress').hidden, false);
   p.click('replace'); p.click('browser');
-  assert.deepEqual(p.log.picks, ['system'], 'a second tap while the picker is up does nothing');
+  assert.deepEqual(p.log.picks, ['local'], 'a second tap while the picker is up does nothing');
   p.stage(); assert.equal(p.status().text, '正在检查游戏目录…');
   p.pending.picker.resolve(null); await flush();
   assert.deepEqual(p.status(), { text: '未选择游戏目录，可以重新选择。', error: false });
@@ -508,6 +624,10 @@ const idle = p => {
   listed.gateElement.querySelector('[data-panel]').onclick();
   listed.content().find(entry => entry.textContent === '战役管理').onclick();
   assert.equal(listed.content()[1].textContent, apkText(/line\(state\.ready \? '([^']+)' :/), 'an install with no custom campaigns says the APK\'s line');
+  listed.$('dialog-content').scrollTop = 22;
+  listed.manifest(MANIFEST); listed.resume(); await flush();
+  assert.equal(listed.content()[1].firstChild.textContent, 'My Campaign.w3n');
+  assert.equal(listed.$('dialog-content').scrollTop, 22);
   listed.gate.dispose();
 
   // 开始游戏: the tap primes the sound, the mount reports in Chinese, and the menu is handed the result.

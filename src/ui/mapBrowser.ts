@@ -1,3 +1,4 @@
+import { isIOSApp } from "../platform/kxxy";
 import type { DataSource } from "../vfs/types";
 import { isRoc, onEditionChange } from "../data/edition";
 import { nativeMapImport, nativeMapSource, refreshNativeMaps } from "../assets/nativeInstall";
@@ -440,8 +441,7 @@ export class MapBrowser {
       this.listScroll = list.scrollTop;
       this.revealPath = null;
     }
-    // A single click only ever SELECTS a row. Opening one takes a second click: a folder
-    // is walked into on a double-click, a map is played on one.
+    // A normal click selects a row. The iPhone's folder rows go straight to onActivate.
     list.onChange = (value) => {
       if (value.startsWith("folder:")) { this.cursor = value; return; }
       // The whole screen may be rebuilt from onChange (the Custom Game screen's rows are
@@ -1027,6 +1027,9 @@ function toListItem(r: MapEntry | FolderRow, icons: Icons, upOneLevel: string): 
   if (isFolder(r)) {
     return {
       value: folderValue(r),
+      // The KXXY iOS menu uses WebKit clicks without touchControls' synthetic dblclick.
+      // Only directories (including UP_ONE_LEVEL) navigate on a tap. Maps still preview.
+      activateOnClick: isIOSApp(),
       label: r.up ? upOneLevel : (r.folder.split("\\").pop() ?? r.folder),
       icon: r.up ? icons.up : icons.folder,
     };

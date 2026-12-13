@@ -61,7 +61,13 @@ struct InstallResource {
 
 private enum InstallFolderError: LocalizedError {
     case notLocal
-    var errorDescription: String? { "Choose a local Warcraft III folder under On My iPhone." }
+    case archive(String)
+    var errorDescription: String? {
+        switch self {
+        case .notLocal: return "请在“我的 iPhone”中选择本机的魔兽争霸 III 目录。"
+        case .archive(let message): return message
+        }
+    }
 }
 
 private func jsonString(_ value: String?) -> Any {
@@ -88,37 +94,51 @@ private func coordinated<T>(_ url: URL, _ read: () throws -> T) throws -> T {
     return try result.get()
 }
 
+// Files can spell the system prefix /var or /private/var. Normalize only that alias:
+// resolving the picked path itself would silently follow a link inside Documents.
+private func sandboxPath(_ url: URL) throws -> String? {
+    func path(_ value: String) -> String { value.hasPrefix("/private/var/") ? String(value.dropFirst(8)) : value }
+    let home = path(NSHomeDirectory()) + "/"
+    let full = path(url.path)
+    guard url.isFileURL, (url.host ?? "").isEmpty, !full.utf8.contains(0),
+          !full.split(separator: "/").contains("..") else { throw InstallFolderError.notLocal }
+    guard full.hasPrefix(home) else { return nil }
+    return String(full.dropFirst(home.count))
+}
+
+private func validLocalFolder(_ relative: String) -> Bool {
+    let parts = relative.components(separatedBy: "/")
+    return (parts.first == "Documents" || (parts.first == "tmp" && parts.count > 1))
+        && !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." })
+        && !relative.contains("\\") && !relative.utf8.contains(0)
+}
+
+private func sandboxOpen(_ relative: String, flags: Int32) throws -> Int32 {
+    guard !relative.isEmpty, !relative.hasPrefix("/"), !relative.utf8.contains(0),
+          !relative.split(separator: "/").contains("..") else { throw InstallFolderError.notLocal }
+    let home = open(NSHomeDirectory(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard home >= 0 else { throw posixError(errno) }
+    defer { close(home) }
+    let fd = openat(home, relative, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | flags)
+    guard fd >= 0 else { throw posixError(errno) }
+    return fd
+}
+
 private final class FolderGrant {
     let url: URL
-    private let started: Bool
+    let local: String?
     let needsCoordination: Bool
 
     init(_ url: URL, request: InstallSelection? = nil) throws {
-        guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
         self.url = url
         try request?.check()
-        let started = url.startAccessingSecurityScopedResource()
-        self.started = started
-        do {
-            try request?.check()
-            let home = try selectionRead(request) {
-                URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path
-            }
-            let path = try selectionRead(request) { url.resolvingSymlinksInPath().path }
-            let inContainer = path == home || path.hasPrefix(home + "/")
-            // Files → On My iPhone → OpenWar3 is our own app container: ordinary sandbox
-            // permission is sufficient, and coordinating its root can stall behind Files
-            // while the picker is open. External folders still require the picker grant.
-            guard started || inContainer else { throw CocoaError(.fileReadNoPermission) }
-            needsCoordination = !inContainer
-        } catch {
-            // A throwing initializer has no deinit to balance the independently owned grant.
-            if started { url.stopAccessingSecurityScopedResource() }
-            throw error
-        }
+        let relative = try sandboxPath(url)
+        if relative == nil && !url.startAccessingSecurityScopedResource() { throw CocoaError(.fileReadNoPermission) }
+        local = relative
+        needsCoordination = relative == nil
     }
 
-    deinit { if started { url.stopAccessingSecurityScopedResource() } }
+    deinit { if needsCoordination { url.stopAccessingSecurityScopedResource() } }
 
     func retainUntilReleased(_ handle: FileHandle) {
         // A response can outlive a change of folder, even if its caller keeps ONLY the handle.
@@ -152,6 +172,10 @@ private final class InstallDirectory {
         // Pin the root directly. NSFileCoordinator is needed for provider contents, not
         // opening a directory descriptor; asking it for the root can wait on the picker.
         root = try selectionRead(request) {
+            if let relative = grant.local {
+                let fd = try sandboxOpen(relative, flags: O_DIRECTORY)
+                return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            }
             let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
                 guard let path = path else { return -1 }
                 return openat(AT_FDCWD, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -267,6 +291,88 @@ private final class InstallDirectory {
     }
 }
 
+// src/vfs/mpqEra.ts MPQ_ERA_ORDER and isMpqEraInstall. The picker accepts all data,
+// including unrelated MPQs (e.g. Movies), so filter names before opening anything.
+private let archiveNames: Set<String> = ["deprecated.mpq", "war3.mpq", "war3local.mpq",
+                                         "war3x.mpq", "war3xlocal.mpq", "war3patch.mpq"]
+
+// Own only this new generation until the record points at it. Dropping the prepared
+// closure (e.g. the picker was dismissed) also drops an uncommitted generation.
+private final class ArchiveImport {
+    let id = UUID().uuidString
+    let url: URL
+    private var pending = false
+    private(set) var sizes: [String: Int64] = [:]
+
+    init(in root: URL) throws {
+        url = root.appendingPathComponent("mpq-" + id, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        guard let path = try sandboxPath(root) else { throw InstallFolderError.notLocal }
+        let parent = try sandboxOpen(path, flags: O_DIRECTORY)
+        defer { close(parent) }
+        guard mkdirat(parent, url.lastPathComponent, 0o700) == 0 else { throw posixError(errno) }
+        pending = true
+    }
+
+    func copy(_ source: URL, request: InstallSelection) throws {
+        let name = source.lastPathComponent
+        guard let path = try sandboxPath(source), let fd = try? sandboxOpen(path, flags: O_NONBLOCK) else {
+            throw InstallFolderError.archive("无法读取 \(name)，请选择本机普通文件，不能使用符号链接。")
+        }
+        let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? input.close() }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), st.st_size > 0 else {
+            throw InstallFolderError.archive("\(name) 为空或不是普通文件。")
+        }
+        let target = url.appendingPathComponent(name, isDirectory: false).path
+        // Darwin sys/clonefile.h: clone directly from the checked descriptor. A volume
+        // without cloning still needs only one bounded buffer and can stop between reads.
+        if fclonefileat(fd, AT_FDCWD, target, 0) != 0 {
+            let out = open(target, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+            guard out >= 0 else { throw posixError(errno) }
+            let output = FileHandle(fileDescriptor: out, closeOnDealloc: true)
+            var left = st.st_size
+            while left > 0 {
+                try request.check()
+                let count = Int(min(left, 1024 * 1024))
+                let written = try autoreleasepool { () throws -> Int64 in
+                    guard let bytes = try input.read(upToCount: count), !bytes.isEmpty else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    try output.write(contentsOf: bytes)
+                    return Int64(bytes.count)
+                }
+                left -= written
+            }
+            try output.close()
+        }
+        sizes[name] = st.st_size
+    }
+
+    func publish() throws {
+        guard pending else { throw CocoaError(.fileNoSuchFile) }
+        pending = false
+    }
+
+    func discard() {
+        if pending { pending = false; Self.remove(url) }
+    }
+
+    deinit { discard() }
+
+    // Never recursively remove a picker URL or a saved absolute path. Only unlink known
+    // names inside our private generation. A link in any directory component fails closed.
+    static func remove(_ url: URL) {
+        guard let path = try? sandboxPath(url), let fd = try? sandboxOpen(path, flags: O_DIRECTORY) else { return }
+        defer { close(fd) }
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) {
+            for name in names where archiveNames.contains(name.lowercased()) { unlinkat(fd, name, 0) }
+        }
+        rmdir(url.path)
+    }
+}
+
 /// Shared by the picker bridge and the file server. Call these synchronous operations from
 /// background workers; this private queue never enters either caller's queue or the main queue.
 final class InstallStore {
@@ -276,23 +382,44 @@ final class InstallStore {
     private var current: InstallDirectory?
     private var files: [String: InstallEntry]?
 
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    private let importRoot: URL
+
+    init(defaults: UserDefaults = .standard, importRoot: URL = URL.applicationSupportDirectory
+        .appendingPathComponent("OpenWar3-Archives", isDirectory: true)) {
+        self.defaults = defaults
+        self.importRoot = importRoot
+    }
 
     private var record: [String: Any]? { defaults.dictionary(forKey: Self.recordKey) }
 
-    private func save(_ url: URL) throws {
-        // iOS implicitly includes the picker grant in a bookmark made while access is live.
-        let bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-        defaults.set(["bookmark": bookmark, "path": url.path] as [String: Any], forKey: Self.recordKey)
+    private func importedURL(_ saved: [String: Any]?) -> URL? {
+        guard let id = saved?["archiveID"] as? String, UUID(uuidString: id)?.uuidString == id else { return nil }
+        return importRoot.appendingPathComponent("mpq-" + id, isDirectory: true)
     }
 
     private func folder() throws -> InstallDirectory {
         if let current = current { return current }
-        guard let saved = record, let bookmark = saved["bookmark"] as? Data else { throw CocoaError(.fileReadNoSuchFile) }
-        var stale = false
-        let url = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
-        let dir = try InstallDirectory(url)
-        if stale || (saved["path"] as? String) != url.path { try save(url) }
+        guard let saved = record else { throw CocoaError(.fileReadNoSuchFile) }
+        let dir: InstallDirectory
+        if let url = importedURL(saved) {
+            dir = try InstallDirectory(url)
+        } else if let relative = saved["local"] as? String {
+            // Rebuild against this launch's container, never the saved absolute display path.
+            // tmp also covers the hosted XCTest fixtures. No dot, empty or absolute components.
+            guard validLocalFolder(relative) else { throw InstallFolderError.notLocal }
+            let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            let rebuilt = home.appendingPathComponent(relative, isDirectory: true)
+            // Keep the picker's /private/var spelling only if it names this exact location.
+            let label = URL(fileURLWithPath: saved["path"] as? String ?? rebuilt.path, isDirectory: true)
+            dir = try InstallDirectory((try? sandboxPath(label)) == relative ? label : rebuilt)
+        } else if let bookmark = saved["bookmark"] as? Data {
+            var stale = false
+            let url = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+            dir = try InstallDirectory(url)
+            if stale || dir.grant.local != nil || (saved["path"] as? String) != url.path {
+                defaults.set(try folderRecord(dir.grant), forKey: Self.recordKey)
+            }
+        } else { throw CocoaError(.fileReadNoSuchFile) }
         current = dir
         return dir
     }
@@ -338,7 +465,9 @@ final class InstallStore {
             }
             let valid = layout?.valid == true
             if !valid { current = nil }
-            return ["path": jsonString(path), "valid": valid, "present": present, "version": jsonString(layout?.version)]
+            var result: [String: Any] = ["path": jsonString(path), "valid": valid, "present": present, "version": jsonString(layout?.version)]
+            if importedURL(record) != nil { result["imported"] = true }
+            return result
         }
     }
 
@@ -349,11 +478,13 @@ final class InstallStore {
         try request.check()
         guard url.isFileURL, (url.host ?? "").isEmpty else { throw InstallFolderError.notLocal }
         let candidate = try InstallDirectory(url, request: request)
-        let values = try selectionRead(request) {
-            try url.resourceValues(forKeys: [.isDirectoryKey, .isUbiquitousItemKey, .volumeIsLocalKey])
-        }
-        guard values.isDirectory == true, values.isUbiquitousItem != true, values.volumeIsLocal != false else {
-            throw InstallFolderError.notLocal
+        if candidate.grant.needsCoordination {
+            let values = try selectionRead(request) {
+                try url.resourceValues(forKeys: [.isDirectoryKey, .isUbiquitousItemKey, .volumeIsLocalKey])
+            }
+            guard values.isDirectory == true, values.isUbiquitousItem != true, values.volumeIsLocal != false else {
+                throw InstallFolderError.notLocal
+            }
         }
         let layout = try Layout(candidate, request: request)
         try request.check()
@@ -362,25 +493,83 @@ final class InstallStore {
                                                        "reignOfChaos": layout.roc] as [String: Any]]
             return { try request.commit { refused } }
         }
-        // iOS embeds the picker grant while access is live. Bookmark creation can call a
-        // provider too, so it must happen before, and entirely outside, the store queue.
-        let bookmark = try selectionRead(request) {
-            try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        let saved = try selectionRead(request) { try self.folderRecord(candidate.grant) }
+        return prepared(candidate, saved: saved, request: request)
+    }
+
+    private func folderRecord(_ grant: FolderGrant) throws -> [String: Any] {
+        if let relative = grant.local {
+            guard validLocalFolder(relative) else { throw InstallFolderError.notLocal }
+            return ["local": relative, "path": grant.url.path]
         }
-        let saved: [String: Any] = ["bookmark": bookmark, "path": url.path]
-        return {
+        // Only external folders need the provider grant embedded in an iOS bookmark.
+        let bookmark = try grant.url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        return ["bookmark": bookmark, "path": grant.url.path]
+    }
+
+    func prepareArchives(_ urls: [URL], request: InstallSelection) throws -> () throws -> [String: Any] {
+        try request.check()
+        var sources: [String: URL] = [:]
+        for url in urls {
             try request.check()
-            // Queue first, request lock second: cancel (including on the main thread) must
-            // never wait for an unrelated provider read occupying io. Recheck the monotonic
-            // deadline after the queue wait, before writing ANY state.
-            return try self.io.sync {
-                try request.commit {
-                    self.defaults.set(saved, forKey: Self.recordKey)
-                    self.current = candidate
-                    self.files = nil
-                    return ["path": url.path]
+            let key = url.lastPathComponent.lowercased()
+            guard archiveNames.contains(key) else { continue }
+            guard sources.updateValue(url, forKey: key) == nil else {
+                throw InstallFolderError.archive("重复选择了 \(url.lastPathComponent)，每个归档只能选择一次。")
+            }
+        }
+        guard sources["war3.mpq"] != nil, sources["war3x.mpq"] != nil else {
+            throw InstallFolderError.archive("请选择同一版本的 War3.mpq 和 War3x.mpq，缺少必需的游戏归档。")
+        }
+        do {
+            let batch = try ArchiveImport(in: importRoot)
+            var url = batch.url
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try url.setResourceValues(values)
+            for source in sources.values { try selectionRead(request) { try batch.copy(source, request: request) } }
+            let candidate = try InstallDirectory(url, request: request)
+            let saved: [String: Any] = ["archiveID": batch.id, "path": url.path]
+            return prepared(candidate, saved: saved, request: request, batch: batch)
+        } catch {
+            try request.check()
+            if let error = error as? InstallFolderError { throw error }
+            throw InstallFolderError.archive("无法保存游戏归档，请检查文件是否可读及本机剩余空间。")
+        }
+    }
+
+    private func prepared(_ candidate: InstallDirectory, saved: [String: Any], request: InstallSelection,
+                          batch: ArchiveImport? = nil) -> () throws -> [String: Any] {
+        return {
+            var obsolete: URL?
+            // Queue first, request lock second. No clone, provider work or deletion under
+            // the cancellation lock. An existing open response owns its own descriptor.
+            try self.io.sync {
+                do {
+                    try request.check()
+                    if let batch = batch {
+                        let copied = try candidate.children(request: request)
+                        guard copied.count == batch.sizes.count,
+                              copied.allSatisfy({ !$0.directory && batch.sizes[$0.name] == $0.size }) else {
+                            throw InstallFolderError.archive("导入的归档已失效，请重新选择。")
+                        }
+                    }
+                    try request.commit {
+                        try batch?.publish()
+                        obsolete = self.importedURL(self.record)
+                        self.defaults.set(saved, forKey: Self.recordKey)
+                        self.current = candidate
+                        self.files = nil
+                    }
+                } catch {
+                    batch?.discard()
+                    throw error
                 }
             }
+            if let obsolete = obsolete { ArchiveImport.remove(obsolete) }
+            var result: [String: Any] = ["path": candidate.grant.url.path]
+            if batch != nil { result["imported"] = true }
+            return result
         }
     }
 

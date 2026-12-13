@@ -268,12 +268,34 @@ final class OpenWar3Tests: XCTestCase {
         }
         XCTAssertNil(picked["error"], String(describing: picked["error"]))
         XCTAssertEqual(picked["path"] as? String, f.install.path)
-        XCTAssertNil(host.presentedViewController)
+        let _: Bool = try await until("folder picker dismissed") {
+            host.presentedViewController == nil ? true : nil
+        }
         XCTAssertFalse(host.view.subviews.contains { $0.accessibilityIdentifier == "ow3-folder-check" })
         let manifest = try await web.callAsyncJavaScript("return await (await fetch('/_ow3install/manifest.json')).json();",
                                                        arguments: [:], in: nil, contentWorld: .page)
         let listed = try XCTUnwrap(manifest as? [String: Any])
         XCTAssertEqual(Set(listed["archives"] as? [String] ?? []), ["War3.mpq", "War3x.mpq"])
+    }
+
+    @MainActor func testBundledMpqPickerAllowsMultipleFilesAndCancels() async throws {
+        let (host, web) = try await bundledDist()
+        _ = try await web.evaluateJavaScript("document.querySelector('.ios-kxxy-launcher #stop-browser').click(); true")
+        let picker: UIDocumentPickerViewController = try await until("MPQ file picker") {
+            guard let p = host.presentedViewController as? UIDocumentPickerViewController,
+                  p.viewIfLoaded?.window != nil, !p.isBeingPresented else { return nil }
+            return p
+        }
+        XCTAssertTrue(picker.allowsMultipleSelection)
+        picker.delegate?.documentPickerWasCancelled?(picker)
+        let _: Bool = try await until("MPQ cancellation releases the launcher") {
+            guard host.presentedViewController == nil else { return nil }
+            let ready = try await web.evaluateJavaScript("""
+                !!document.querySelector('.ios-kxxy-launcher #stop-browser:not(:disabled)') &&
+                document.querySelector('.ios-kxxy-launcher #status')?.textContent.includes('未选择文件')
+                """)
+            return ready as? Bool == true ? true : nil
+        }
     }
 
     /// The bundled page is the KXXY launcher, the APK's own 资源管理 screen, over the same native

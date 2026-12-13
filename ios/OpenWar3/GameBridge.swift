@@ -29,15 +29,6 @@ struct GameOrigin {
     }
 }
 
-// Keep the picker extension alive across dismissal and the background preparation.
-// InstallStore acquires its own extension when it adopts the directory.
-private final class PickedDirectoryAccess {
-    let url: URL
-    private let scoped: Bool
-    init(_ url: URL) { self.url = url; scoped = url.startAccessingSecurityScopedResource() }
-    deinit { if scoped { url.stopAccessingSecurityScopedResource() } }
-}
-
 /// A key press the player can feel. The Android controls drive a vibration motor at three
 /// strengths (RtsHaptics.java); the iPhone's Taptic Engine has three impact styles to stand in.
 private enum GameHaptics {
@@ -126,7 +117,7 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
           Object.defineProperty(window, 'ow3native', {value: Object.freeze({
             platform: 'ios', installBase: '/_ow3install',
             installPath: () => call('installPath'), pickInstall: () => call('pickInstall'),
-            pickLocalInstall: () => call('pickLocalInstall'),
+            pickLocalInstall: () => call('pickLocalInstall'), pickMpqInstall: () => call('pickMpqInstall'),
             // A key's tap under the finger: fire and forget, never awaited by the controls.
             haptic: level => { void call('haptic', {level: level}).catch(() => {}); },
             // A key layout saved where Files shows it; resolves to {path} for the player to be told.
@@ -167,16 +158,12 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
                 let folder = store.remembered()
                 DispatchQueue.main.async { replyHandler(folder, nil) }
             }
-        case "pickLocalInstall":
+        case "pickLocalInstall", "pickInstall", "pickMpqInstall":
             guard pickReply == nil else { replyHandler(nil, "A folder selection is already in progress."); return }
             guard owner.canPresentDialog else { replyHandler(nil, "Close the current panel, then choose the folder again."); return }
             pickReply = replyHandler
-            showLocalPicker()
-        case "pickInstall":
-            guard pickReply == nil else { replyHandler(nil, "A folder selection is already in progress."); return }
-            guard owner.canPresentDialog else { replyHandler(nil, "Close the current panel, then choose the folder again."); return }
-            pickReply = replyHandler
-            showSystemPicker()
+            if op == "pickLocalInstall" { showLocalPicker() }
+            else { showSystemPicker(archives: op == "pickMpqInstall") }
         case "close":
             replyHandler(NSNull(), nil)
             owner.endSession("Game closed.")
@@ -211,12 +198,14 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
         }
     }
 
-    private func showSystemPicker() {
+    private func showSystemPicker(archives: Bool = false) {
         guard let owner = owner, owner.canPresentDialog else {
             finishPick(error: "Close the current panel, then choose the folder again."); return
         }
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        picker.allowsMultipleSelection = false
+        // Files has no standard MPQ type. Import individual copies and let InstallStore
+        // filter their names. Folder access continues to use the original URL in place.
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: archives ? [.data] : [.folder], asCopy: archives)
+        picker.allowsMultipleSelection = archives
         picker.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         picker.delegate = self
         self.picker = picker
@@ -236,11 +225,13 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
             guard let self = self, let nav = self.localPicker, self.pickReply != nil else { return }
             nav.presentationController?.delegate = nil
             self.localPicker = nil
-            nav.dismiss(animated: true) { [weak self] in self?.checkFolder(url) }
+            self.checkSelection(.folder(url))
+            nav.dismiss(animated: true)
         }, onCancel: { [weak self] in
             guard let self = self, let nav = self.localPicker else { return }
-            self.localPicker = nil
-            nav.dismiss(animated: true) { [weak self] in self?.finishPick() }
+            nav.presentationController?.delegate = nil
+            self.finishPick()
+            nav.dismiss(animated: true)
         }, onBrowse: { [weak self] in
             guard let self = self, let nav = self.localPicker else { return }
             self.localPicker = nil
@@ -254,62 +245,81 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
         }
     }
 
-    private func checkFolder(_ url: URL, afterDismiss: ((@escaping () -> Void) -> Void)? = nil) {
+    private enum SelectionSource: Sendable {
+        case folder(URL)
+        case archives([URL])
+    }
+
+    private func checkSelection(_ source: SelectionSource) {
         guard pickReply != nil else { return }
-        let access = PickedDirectoryAccess(url)
-        let request = InstallSelection(timeout: checkingSeconds)
+        let importing: Bool
+        switch source {
+        case .folder: importing = false
+        case .archives: importing = true
+        }
+        // The system has already materialized individual files, but saving multiple large
+        // archives may take longer than checking the top of a directory.
+        let timeout = importing ? 300 : checkingSeconds
+        let request = InstallSelection(timeout: timeout)
         selection = request
-        owner?.showFolderCheck { [weak self] in self?.cancelSelection() }
-        owner?.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ow3-install-selection', {detail: 'checking'}))", completionHandler: nil)
-        selectionTimer = Timer.scheduledTimer(withTimeInterval: checkingSeconds, repeats: false) { [weak self] _ in
+        owner?.showFolderCheck(importing: importing) { [weak self] in self?.cancelSelection() }
+        let stage = importing ? "importing" : "checking"
+        owner?.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ow3-install-selection', {detail: '\(stage)'}))", completionHandler: nil)
+        selectionTimer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self = self, self.selection === request else { return }
                 request.cancel()
-                self.finishPick(error: "Checking this folder took too long. Keep the game files under On My iPhone > OpenWar3, then choose the local folder.")
+                if importing { self.finishPick(error: Self.importTimeout) }
+                else { self.finishPick(error: "Checking this folder took too long. Keep the game files under On My iPhone > OpenWar3, then choose the local folder.") }
             }
         }
-        let begin: () -> Void = { [weak self] in
-            guard let self = self, self.selection === request else { return }
-            self.prepare(access, request: request)
-        }
-        if let afterDismiss = afterDismiss { afterDismiss(begin) } else { begin() }
+        runSelection(request, source: source, importing: importing)
     }
+
+    private static let importTimeout = "保存 MPQ 超时，请检查本机存储空间后重试。"
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard controller === picker, pickReply != nil else { return }
         picker = nil
         controller.delegate = nil
         controller.presentationController?.delegate = nil
-        guard urls.count == 1, let url = urls.first else {
-            dismissPicker(controller) { [weak self] in
-                self?.finishPick(error: "Choose one Warcraft III folder, not an individual file.")
-            }
+        if controller.allowsMultipleSelection {
+            if urls.isEmpty { finishPick() }
+            else { checkSelection(.archives(urls)) }
+            dismissPicker(controller)
             return
         }
-        checkFolder(url) { [weak self] begin in
-            self?.dismissPicker(controller, completion: begin)
+        guard urls.count == 1, let url = urls.first else {
+            finishPick(error: "Choose one Warcraft III folder, not an individual file.")
+            dismissPicker(controller)
+            return
         }
+        // The delegate callback is the selection event. Start validation immediately on a
+        // worker; dismissal is only cleanup and must not be the sole path to the result.
+        checkSelection(.folder(url))
+        dismissPicker(controller)
     }
 
-    private func dismissPicker(_ controller: UIDocumentPickerViewController, completion: @escaping () -> Void) {
-        if controller.presentingViewController == nil { completion(); return }
-        // Selection may already be animating the sheet out. Waiting until that transition
-        // completes avoids opening the provider while Files still holds its read request.
-        if controller.isBeingDismissed, let transition = controller.transitionCoordinator {
-            transition.animate(alongsideTransition: nil) { _ in completion() }
-        } else {
-            controller.dismiss(animated: true, completion: completion)
-        }
+    private func dismissPicker(_ controller: UIDocumentPickerViewController) {
+        guard controller.presentingViewController != nil, !controller.isBeingDismissed else { return }
+        controller.dismiss(animated: true)
     }
 
-    private func prepare(_ access: PickedDirectoryAccess, request: InstallSelection) {
+    private func runSelection(_ request: InstallSelection, source: SelectionSource, importing: Bool) {
         // A stalled provider must not serialize every subsequent folder choice behind it.
-        DispatchQueue.global(qos: .userInitiated).async { [store, weak self] in
-            let prepared = Result { try store.prepareSelection(access.url, request: request) }
+        // Security-scope acquisition and all provider/bookmark work stay off the main actor.
+        let store = self.store
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, store, source] in
+            let prepared = Result { () throws -> (() throws -> [String: Any]) in
+                switch source {
+                case .folder(let url): return try store.prepareSelection(url, request: request)
+                case .archives(let urls): return try store.prepareArchives(urls, request: request)
+                }
+            }
             DispatchQueue.main.async {
                 guard let self = self, self.selection === request else { request.cancel(); return }
                 switch prepared {
-                case .failure(let error): self.selectionFailed(error)
+                case .failure(let error): self.selectionFailed(error, importing: importing)
                 case .success(let commit):
                     // Commit separately and check identity again when it returns. The request
                     // owns the atomic cancellation/deadline boundary inside InstallStore.
@@ -319,19 +329,23 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
                             guard self.selection === request else { return }
                             switch result {
                             case .success(let folder): self.finishPick(folder)
-                            case .failure(let error): self.selectionFailed(error)
+                            case .failure(let error): self.selectionFailed(error, importing: importing)
                             }
                         }
                     }
                 }
-                withExtendedLifetime(access) {}
             }
         }
     }
 
-    private func selectionFailed(_ error: Error) {
+    private func selectionFailed(_ error: Error, importing: Bool) {
         if error is CancellationError { finishPick(); return }
         let ns = error as NSError
+        if importing {
+            let timedOut = ns.domain == NSURLErrorDomain && ns.code == NSURLErrorTimedOut
+            finishPick(error: timedOut ? Self.importTimeout : error.localizedDescription)
+            return
+        }
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorTimedOut {
             finishPick(error: "Checking this folder took too long. Copy the complete game folder to On My iPhone, then try again.")
         } else {
@@ -348,7 +362,9 @@ final class GameBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentPic
         guard controller === picker else { return }
         controller.delegate = nil
         picker = nil
-        dismissPicker(controller) { [weak self] in self?.finishPick() }
+        controller.presentationController?.delegate = nil
+        finishPick()
+        dismissPicker(controller)
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
