@@ -157,12 +157,16 @@ export function checkInfoPlist(bytes) {
 }
 
 export async function verifyIpa(file) {
-  // bsdtar reads ZIP on both macOS and Windows. Inspect members, never extract to disk.
-  const members = output('tar', ['-tf', file]).toString().trimEnd().split(/\r?\n/);
-  checkContents(members, output('tar', ['-xOf', file, `${app}/dist/index.html`]).toString());
-  checkInfoPlist(output('tar', ['-xOf', file, `${app}/Info.plist`]));
-  checkKxxyContents(members, name => output('tar', ['-xOf', file, name]));
-  checkDeviceExecutable(output('tar', ['-xOf', file, `${app}/OpenWar3`]));
+  // macOS and Windows ship bsdtar; Linux CI ships GNU tar, which cannot read ZIP.
+  // Inspect members without extracting them to disk on every platform.
+  const linux = process.platform === 'linux';
+  const members = (linux ? output('unzip', ['-Z1', file]) : output('tar', ['-tf', file]))
+    .toString().trimEnd().split(/\r?\n/);
+  const read = name => linux ? output('unzip', ['-p', file, name]) : output('tar', ['-xOf', file, name]);
+  checkContents(members, read(`${app}/dist/index.html`).toString());
+  checkInfoPlist(read(`${app}/Info.plist`));
+  checkKxxyContents(members, read);
+  checkDeviceExecutable(read(`${app}/OpenWar3`));
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest('hex');

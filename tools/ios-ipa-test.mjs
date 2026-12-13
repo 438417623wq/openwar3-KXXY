@@ -128,7 +128,7 @@ assert.throws(() => checkKxxyContents([...Object.keys(good), `${app}dist/launche
 assert.throws(() => checkKxxyContents(Object.keys(good), name => { throw new Error(`no member ${name}`); }), /no member/);
 const fixtureDir = mkdtempSync(join(tmpdir(), 'openwar3-ipa-test-'));
 try {
-  // Exercise the same archive-reading path on Windows and macOS; no installed game or real IPA.
+  // Exercise the archive-reading path on Windows, macOS and Linux; no installed game or real IPA.
   const archive = join(fixtureDir, 'fixture.ipa');
   const bundled = { ...good, [`${app}OpenWar3`]: bin, [`${app}Info.plist`]: plist,
     [`${app}dist/index.html`]: '<script type="module" src="/assets/index-abc.js"></script>' };
@@ -137,7 +137,10 @@ try {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, bytes);
   }
-  const pack = () => execFileSync('tar', ['--format=zip', '-cf', archive, '-C', fixtureDir, 'Payload']);
+  // GNU tar on the Linux CI runner cannot write ZIP; macOS and Windows ship bsdtar.
+  const pack = () => process.platform === 'linux'
+    ? execFileSync('zip', ['-q', '-r', archive, 'Payload'], { cwd: fixtureDir })
+    : execFileSync('tar', ['--format=zip', '-cf', archive, '-C', fixtureDir, 'Payload']);
   pack();
   const sha = await verifyIpa(archive);
   assert.equal(sha, createHash('sha256').update(readFileSync(archive)).digest('hex'));
