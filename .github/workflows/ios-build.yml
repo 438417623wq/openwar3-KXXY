@@ -2,7 +2,7 @@ name: KXXY interface iOS 26 and 27 unsigned build
 
 on:
   push:
-    branches: [build/ios-kxxy]
+    branches: [build/ios-kxxy, build/mobile-0432]
   workflow_dispatch:
 
 permissions:
