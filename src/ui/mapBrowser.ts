@@ -1,5 +1,7 @@
 import type { DataSource } from "../vfs/types";
-import { onEditionChange } from "../data/edition";
+import { isRoc, onEditionChange } from "../data/edition";
+import { nativeMapImport, nativeMapSource, refreshNativeMaps } from "../assets/nativeInstall";
+import { invalidateLazyMapFile } from "../assets/remoteInstall";
 import { blpToCanvas, tgaToCanvas } from "../render/blputil";
 import { mapSizeLabel } from "../data/gameplayConstants";
 import { parseMapInfo, type MapInfo } from "../world/mapInfo";
@@ -49,13 +51,10 @@ const ICON_FOLDER_UP = "UI\\Widgets\\Glues\\icon-folder-up.blp";
 const ICON_MELEE = "UI\\Widgets\\Glues\\icon-file-melee.blp";
 const ICON_UMS = "UI\\Widgets\\Glues\\icon-file-ums.blp";
 
-/** Every map we have read, path → info. Module-level, so coming back to a map-picking
- *  screen doesn't re-read and re-parse the whole install's Maps folder a second time. */
-const mapCache = new Map<string, MapInfo>();
-/** …and the minimap markers of the maps that were actually picked. */
-const previewCache = new Map<string, MapPreview | null>();
-/** The folders whose maps have all been read — the only ones a list may show. */
-const readFolders = new Set<string>();
+/** Cache by the actual File, not a path: refreshed/replaced files cannot inherit old
+ * metadata or an in-flight read from an earlier generation of the same path. */
+const mapCache = new WeakMap<File, MapInfo>();
+const previewCache = new WeakMap<File, MapPreview | null>();
 /** The install's unit table, loaded on the first map picked (it says which neutral buildings
  *  earn a minimap glyph). Module-level for the same reason as the map cache. */
 let registry: UnitRegistry | null = null;
@@ -71,13 +70,15 @@ export interface ChosenMap {
 
 /** Read a map's w3i (cached across screens and across visits to a screen). */
 export async function readMapInfo(maps: Map<string, File>, path: string): Promise<MapInfo | null> {
-  const cached = mapCache.get(path);
-  if (cached) return cached;
   const file = maps.get(path);
   if (!file) return null;
-  const info = parseMapInfo(new Uint8Array(await file.arrayBuffer()), baseName(path));
-  mapCache.set(path, info);
-  return info;
+  const cached = mapCache.get(file);
+  if (cached) return cached;
+  try {
+    const info = parseMapInfo(new Uint8Array(await file.arrayBuffer()), baseName(path));
+    mapCache.set(file, info);
+    return info;
+  } catch (err) { invalidateLazyMapFile(file); throw err; }
 }
 
 /**
@@ -94,13 +95,13 @@ export async function readMapPreviewFor(
   maps: Map<string, File>,
   path: string,
 ): Promise<MapPreview | null> {
-  const cached = previewCache.get(path);
-  if (cached !== undefined) return cached;
   const file = maps.get(path);
   if (!file) return null;
+  const cached = previewCache.get(file);
+  if (cached !== undefined) return cached;
   const bytes = new Uint8Array(await file.arrayBuffer());
   const read = readMapPreviewBytes(vfs, bytes);
-  previewCache.set(path, read);
+  previewCache.set(file, read);
   return read;
 }
 
@@ -120,6 +121,19 @@ export function readMapPreviewBytes(vfs: DataSource, bytes: Uint8Array): MapPrev
  * DOM, is where "which folder, which map" lives.
  */
 export class MapBrowser {
+  private readonly readFolders = new Set<string>();
+  private generation = 0;
+  private choice = 0;
+  private navigation = 0;
+  private refreshing: Promise<void> | null = null;
+  private refreshError = "";
+  private readonly navigationKey = `openwar3.mapBrowser.${nativeMapSource()}.${isRoc() ? "roc" : "tft"}`;
+  private importToken = "";
+  private rememberedPath: string | null = null;
+  private readonly onResume = (): void => {
+    if (!document.hidden && this.screen?.element.isConnected) void this.refresh();
+  };
+  get busy(): boolean { return this.refreshing !== null; }
   /** Every map on the list — re-derived when one arrives from a map site (`addMap`). */
   private entries: MapEntry[];
   private readonly icons: Icons;
@@ -175,7 +189,16 @@ export class MapBrowser {
     this.minimapIcons = loadMinimapIcons(vfs);
     // WC3 opens on the expansion's own maps folder — that is where a Frozen Throne
     // install's melee maps live.
-    this.cwd = this.entries.some((e) => e.folder.toLowerCase() === "frozenthrone") ? "FrozenThrone" : "";
+    this.cwd = this.entries.find((e) => e.folder.toLowerCase() === "frozenthrone")?.folder ?? "";
+    try {
+      const saved = JSON.parse(localStorage.getItem(this.navigationKey) ?? "null");
+      if (saved && typeof saved.cwd === "string") this.cwd = this.existingFolder(saved.cwd);
+      if (typeof saved?.path === "string") this.rememberedPath = saved.path;
+      if (typeof saved?.importToken === "string") this.importToken = saved.importToken;
+    } catch { /* Storage may be unavailable. Navigation remains session-local. */ }
+    document.addEventListener("visibilitychange", this.onResume);
+    window.addEventListener("pageshow", this.onResume);
+    window.addEventListener("ow3:resume", this.onResume);
     // A count badge is canvas-baked in the game font; if the browser is built before the
     // archives' face lands, its digits are the fallback's and won't self-heal. Redraw them
     // (and re-fill the list that shows them) when the real face arrives (issue #82). Only when
@@ -231,14 +254,16 @@ export class MapBrowser {
   async addMap(m: ArrivedMap): Promise<void> {
     if (!this.alive) return;
     this.maps.set(m.key, m.file);
-    mapCache.delete(m.key); // a second download of the same name is a different map
-    previewCache.delete(m.key);
+    this.generation++;
+    this.choice++;
+    mapCache.delete(m.file);
+    previewCache.delete(m.file);
     // Every OTHER entry is kept as it is: its name and player count were read out of its file
     // (`readFolder`), and a fresh entry is only its file name again.
     const known = new Map(this.entries.map((x) => [x.path, x]));
     this.entries = mapEntries(this.maps).map((x) => (x.path === m.key ? x : known.get(x.path) ?? x));
     const e = this.entries.find((x) => x.path === m.key);
-    readFolders.delete(e?.folder ?? ""); // the new one is read on the way in, its neighbours are cached
+    this.readFolders.delete(e?.folder ?? ""); // the new one is read on the way in, its neighbours are cached
     // A list the search box has narrowed was narrowed before this map existed: ask it again, so
     // the map the player went and got for that search is among its answers.
     if (this.filter && this.finder.query) this.filter = this.search(this.finder.query).map((x) => x.path);
@@ -255,20 +280,97 @@ export class MapBrowser {
     await this.jumpTo(e);
   }
 
+  private existingFolder(folder: string): string {
+    while (folder) {
+      const lower = folder.toLowerCase();
+      const match = this.entries.find(e => e.folder.toLowerCase() === lower || e.folder.toLowerCase().startsWith(lower + "\\"));
+      if (match) return match.folder.slice(0, folder.length);
+      folder = parentOf(folder);
+    }
+    return "";
+  }
+
+  private remember(): void {
+    try { localStorage.setItem(this.navigationKey, JSON.stringify({ cwd: this.cwd, path: this.rememberedPath, importToken: this.importToken })); }
+    catch { /* Private browsing/storage-full must not stop choosing a map. */ }
+  }
+
+  /** Used on entering the screen and returning to the foreground. It never runs in a match:
+   * dispose removes the listeners, and an old read cannot publish into a newer generation. */
+  refresh(): Promise<void> {
+    if (!this.alive) return Promise.resolve();
+    if (this.refreshing) return this.refreshing;
+    const generation = ++this.generation;
+    const navigation = this.navigation;
+    this.choice++;
+    const previous = new Map(this.maps);
+    const selected = this.selected?.path ?? this.rememberedPath;
+    this.refreshing = Promise.resolve().then(async () => {
+      this.onChange();
+      await refreshNativeMaps(this.maps, path => /^maps\\.*\.(w3m|w3x)$/i.test(path) && (!isRoc() || !/\.w3x$/i.test(path)));
+      if (!this.alive || generation !== this.generation) return;
+      this.refreshError = "";
+      const known = new Map(this.entries.map(e => [e.path, e]));
+      this.entries = mapEntries(this.maps).map(e => previous.get(e.path) === this.maps.get(e.path) ? known.get(e.path) ?? e : e);
+      this.readFolders.clear();
+      if (this.selected && this.maps.get(this.selected.path) !== this.selected.file) { this.selected = null; this.preview = null; }
+      this.cwd = this.existingFolder(this.cwd);
+      let target = selected ? this.entries.find(e => e.path === selected && e.folder === this.cwd) : undefined;
+      const imported = nativeMapImport();
+      if (imported && imported.token !== this.importToken && navigation === this.navigation) {
+        const found = this.entries.find(e => e.path.toLowerCase() === imported.path.toLowerCase());
+        if (found) { target = found; this.cwd = found.folder; this.importToken = imported.token; }
+      }
+      await this.readFolder(this.cwd);
+      if (!this.alive || generation !== this.generation) return;
+      if (this.filter && this.finder.query) this.filter = this.search(this.finder.query).map(e => e.path);
+      if (target && navigation === this.navigation) {
+        this.revealPath = target.path;
+        await this.choose(target.path);
+      }
+      this.remember();
+    }).catch(err => {
+      if (!this.alive) return;
+      this.refreshError = `Could not refresh maps. Reopen the map menu to retry. ${err instanceof Error ? err.message : err}`;
+      console.warn("[OpenWar3] map refresh:", err);
+      // Keep the last good snapshot usable; a provider failure is not an empty folder.
+      return this.readFolder(this.cwd);
+    }).finally(() => {
+      this.refreshing = null;
+      if (this.alive) this.onChange();
+    });
+    return this.refreshing;
+  }
+
   /** Hand over the screen's FDF library, for the strings the list shows. */
   useStrings(lib: FdfLibrary): void {
     this.strings = lib;
   }
 
-  /** Pick a map: reads its w3i and kicks off its minimap preview. */
+  /** Pick only the latest requested File. A slow previous choice must not win later. */
   async choose(path: string): Promise<void> {
+    const choice = ++this.choice;
     const file = this.maps.get(path);
-    const info = await readMapInfo(this.maps, path);
-    if (!file || !info || !this.alive) return;
-    this.cursor = path;
-    this.selected = { path, file, info };
-    this.readPreview(path, file);
+    this.selected = null;
+    this.preview = null;
     this.onChange();
+    try {
+      const info = await readMapInfo(this.maps, path);
+      if (!file || !info || !this.alive || choice !== this.choice || this.maps.get(path) !== file) return;
+      this.cursor = path;
+      this.selected = { path, file, info };
+      this.rememberedPath = path;
+      this.refreshError = "";
+      const entry = this.entries.find(e => e.path === path);
+      if (entry) { entry.readError = undefined; entry.label = info.name || entry.label; }
+      this.remember();
+      this.readPreview(path, file);
+      this.onChange();
+    } catch (err) {
+      if (!this.alive || choice !== this.choice) return;
+      this.refreshError = `Could not read ${baseName(path)}. Select it again to retry. ${err instanceof Error ? err.message : err}`;
+      this.onChange();
+    }
   }
 
   /**
@@ -281,7 +383,13 @@ export class MapBrowser {
    * answering nothing) until its folder is in, and then it is right the first time.
    */
   async openFolder(folder: string): Promise<void> {
+    this.navigation++;
+    this.choice++;
     this.cwd = folder;
+    this.rememberedPath = null;
+    this.selected = null;
+    this.preview = null;
+    this.remember();
     this.cursor = null;
     this.listScroll = 0; // a new folder starts at its top
     this.onChange(); // empty + disabled: this folder has not been read yet
@@ -310,7 +418,7 @@ export class MapBrowser {
     // The search box's matches stand in for the folder, and come from every folder — so they
     // are ready whatever the open one is doing, once the search itself has answered.
     const filtered = this.filtered();
-    const ready = !this.searching && (!!filtered || readFolders.has(this.cwd));
+    const ready = !this.busy && !this.searching && (!!filtered || this.readFolders.has(this.cwd));
     const upOneLevel = this.strings?.string("UP_ONE_LEVEL") ?? "(up one level)";
     const rows = !ready ? [] : filtered ?? folderRows(this.entries, this.cwd);
     list.setItems(rows.map((r) => toListItem(r, this.icons, upOneLevel)));
@@ -354,7 +462,16 @@ export class MapBrowser {
     const host = this.screen?.frame("MapListBox");
     if (!host) return;
     host.querySelector(":scope > .ow3-working")?.remove();
+    host.querySelector(":scope > .ow3-map-error")?.remove();
     if (!this.listReady) mountWorking(host);
+    if (this.refreshError) {
+      const error = document.createElement("div");
+      error.className = "ow3-map-error";
+      error.setAttribute("role", "status");
+      error.textContent = this.refreshError;
+      Object.assign(error.style, { position: "absolute", bottom: "0", left: "0", right: "0", padding: "0.4em", color: "#ffd29b", background: "#211710", zIndex: "5", fontSize: "0.8em" });
+      host.append(error);
+    }
   }
 
   /** Paint the chosen map into the summary pane. */
@@ -368,18 +485,15 @@ export class MapBrowser {
    * ONE map the player picked — never for the whole folder the list is showing.
    */
   private readPreview(path: string, file: File): void {
-    const cached = previewCache.get(path);
+    const cached = previewCache.get(file);
     if (cached !== undefined) { this.preview = cached; this.previewRead = Promise.resolve(); return; }
     this.preview = null;
     this.previewRead = (async () => {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      registry ??= loadUnitRegistry(this.vfs);
-      const read = readMapPreview(bytes, (id) => registry?.get(id)?.minimapIcon ?? false);
-      previewCache.set(path, read);
-      if (!this.alive || this.selected?.path !== path) return;
+      const read = await readMapPreviewFor(this.vfs, this.maps, path);
+      if (!this.alive || this.selected?.file !== file || this.maps.get(path) !== file) return;
       this.preview = read;
       this.onChange();
-    })();
+    })().catch(err => { console.warn(`[OpenWar3] couldn't read preview ${path}:`, err); });
   }
 
   /**
@@ -389,28 +503,28 @@ export class MapBrowser {
    * visited twice is instant the second time.
    */
   private async readFolder(folder: string): Promise<void> {
+    const generation = this.generation;
     for (const e of this.entries.filter((x) => x.folder === folder)) {
-      if (!this.alive) return; // the player left; stop reading files for a screen that is gone
-      // An INVALID map is hidden, the way the game leaves out of its list a file it cannot open
-      // as a map: one whose w3i will not parse (five of the install's Download maps are saved in
-      // a later editor's format, and `parseMapInfo` runs out of bytes in them), one with no w3i
-      // at all, and one that declares no slot anybody could be seated in. Each was a row that
-      // did nothing when picked — `choose` never gets an info to show.
+      if (!this.alive || generation !== this.generation) return;
+      const file = this.maps.get(e.path);
       try {
         const info = await readMapInfo(this.maps, e.path);
+        if (!this.alive || generation !== this.generation || this.maps.get(e.path) !== file) return;
+        e.readError = undefined;
         if (!info || info.slots.length === 0) { e.invalid = true; continue; }
+        e.invalid = false;
         e.label = info.name || e.label;
         e.melee = info.isMelee;
         if (info.maxPlayers) e.players = info.maxPlayers;
-        // A map this engine cannot PLAY is still a map, and still the player's: it keeps its
-        // name, its badge and its row, and says why when hovered (src/compat/mapFormat.ts).
         e.unsupported = unsupportedReason(info.format) ?? undefined;
       } catch (err) {
-        e.invalid = true;
+        if (!this.alive || generation !== this.generation) return;
+        e.invalid = false; // A temporary read error is not a missing map. Keep a retryable row.
+        e.readError = `Could not read this map. Select it again to retry. ${err instanceof Error ? err.message : err}`;
         console.warn(`[OpenWar3] couldn't read ${e.path}:`, err);
       }
     }
-    if (this.alive) readFolders.add(folder);
+    if (this.alive && generation === this.generation) this.readFolders.add(folder);
   }
 
   // --- the keyboard -------------------------------------------------------------------
@@ -455,7 +569,7 @@ export class MapBrowser {
   private onNavKey(key: string): boolean {
     // A list the search box has narrowed is walked as it shows: its matches, best first.
     const filtered = this.filtered();
-    if (!filtered && !readFolders.has(this.cwd)) return false; // still reading: the list takes nothing
+    if (!filtered && !this.readFolders.has(this.cwd)) return false; // still reading: the list takes nothing
     const values = (filtered ?? folderRows(this.entries, this.cwd))
       .filter((r) => isFolder(r) || !r.unsupported)
       .map((r) => (isFolder(r) ? folderValue(r) : r.path));
@@ -562,7 +676,7 @@ export class MapBrowser {
     this.indexing = true;
     const folders = [...new Set(this.entries.map((e) => e.folder))];
     for (const folder of folders) {
-      if (readFolders.has(folder)) continue;
+      if (this.readFolders.has(folder)) continue;
       await this.readFolder(folder);
       if (!this.alive) return;
     }
@@ -570,6 +684,11 @@ export class MapBrowser {
 
   dispose(): void {
     this.alive = false;
+    this.generation++;
+    this.choice++;
+    document.removeEventListener("visibilitychange", this.onResume);
+    window.removeEventListener("pageshow", this.onResume);
+    window.removeEventListener("ow3:resume", this.onResume);
     this.offFontReady();
     this.finder.dispose();
     this.sites.dispose();
@@ -838,6 +957,7 @@ interface MapEntry {
   melee: boolean; // drives the row icon; only known once the map has been read
   /** The map could not be read as a map — see `readFolder`. Such a row is never listed. */
   invalid?: boolean;
+  readError?: string;
   /**
    * The map READS, and this engine cannot play it — a Lua script, say. The row is LISTED,
    * greyed, and hovers its own reason (src/compat/mapFormat.ts `unsupportedReason`).
@@ -913,10 +1033,10 @@ function toListItem(r: MapEntry | FolderRow, icons: Icons, upOneLevel: string): 
   }
   return {
     value: r.path,
-    label: r.label,
+    label: r.readError ? `${r.label} — retry` : r.label,
     icon: icons.map(r.melee, r.players),
     disabled: !!r.unsupported,
-    title: r.unsupported,
+    title: r.readError ?? r.unsupported ?? r.path,
   };
 }
 

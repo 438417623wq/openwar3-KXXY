@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { ANDROID_INSTALL_BASE } from "../assets/androidInstall";
 import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
 import { App } from "@capacitor/app";
@@ -7,7 +7,7 @@ import { App } from "@capacitor/app";
 // preload script (electron/preload.cjs) hands the page, said again on Android.
 //
 // The page does not know which shell it is in, and must not. Everything it asks of the desktop
-// app — where the install is, the folder picker, the update, the replays and saves and logs —
+// app — where the install is, the folder picker, the replays and saves and logs —
 // arrives through that one object, so the Android app is a second implementation of it and the
 // rest of the game runs as it does on a desktop. Where a member has no meaning here (the vsync
 // and renderer launch switches, the LAN beacon, the map sites' web view) it is LEFT OUT, which
@@ -15,7 +15,7 @@ import { App } from "@capacitor/app";
 //
 // Two halves:
 //
-//  - The INSTALL and the UPDATE are native (android/app/src/main/java/…/OpenWar3Plugin.java):
+//  - The INSTALL is native (android/app/src/main/java/…/OpenWar3Plugin.java):
 //    the Warcraft III folder is one the player picked through Android's own folder picker
 //    (the Storage Access Framework — no storage permission, and the grant survives a restart),
 //    and its bytes are served at the page's own `/_ow3install/`, the same two routes and the
@@ -33,22 +33,10 @@ interface NativeInstallState {
   version: string | null;
 }
 
-interface UpdateState {
-  phase: "idle" | "checking" | "none" | "available" | "downloading" | "ready" | "error";
-  version: string | null;
-  percent: number;
-  error: string | null;
-}
-
 interface OpenWar3Plugin {
   getInstall(): Promise<NativeInstallState>;
   pickInstall(): Promise<{ path?: string; refused?: { version: string | null; reignOfChaos: boolean }; cancelled?: boolean }>;
   writeInstallFile(options: { kind: "customKeys" | "map"; name: string; data: string; overwrite?: boolean }): Promise<{ name: string }>;
-  updateState(): Promise<UpdateState>;
-  checkUpdate(): Promise<UpdateState>;
-  downloadUpdate(): Promise<void>;
-  installUpdate(): Promise<void>;
-  addListener(event: "updateState", fn: (state: UpdateState) => void): Promise<PluginListenerHandle>;
 }
 
 const native = registerPlugin<OpenWar3Plugin>("OpenWar3");
@@ -332,18 +320,6 @@ const matchLog = {
   },
 };
 
-// --- the update ---------------------------------------------------------------------------
-
-const updateListeners = new Set<(state: UpdateState) => void>();
-let updateWired = false;
-function wireUpdates(): void {
-  if (updateWired) return;
-  updateWired = true;
-  void native.addListener("updateState", (state) => {
-    for (const fn of updateListeners) fn(state);
-  });
-}
-
 // --- the bridge ------------------------------------------------------------------------------
 
 function install(): void {
@@ -368,21 +344,19 @@ function install(): void {
     servers: async () => [],
     onServers: () => () => {},
     exit: () => void App.exitApp(),
-    update: {
-      state: () => native.updateState(),
-      download: () => native.downloadUpdate(),
-      install: () => native.installUpdate(),
-      onChange: (fn: (state: UpdateState) => void) => {
-        wireUpdates();
-        updateListeners.add(fn);
-        return () => updateListeners.delete(fn);
-      },
-    },
+    // The KXXY APK has its own application ID and signing key; an upstream release
+    // cannot update it. Leave the update bridge absent, as on the web.
     matchLog,
     replays,
     saves,
     mapData,
   };
+
+  // Native foreground callbacks can arrive without a WebView visibility transition.
+  // MapBrowser listens only while a map-picking screen is alive; matches never rescan.
+  void App.addListener("appStateChange", ({ isActive }) => {
+    if (isActive) window.dispatchEvent(new Event("ow3:resume"));
+  });
 
   // The BACK button is Escape: it closes a panel, cancels an armed order, skips a cinematic —
   // what the key in the same corner of a keyboard does. Dispatched at the focused element, as
@@ -393,9 +367,6 @@ function install(): void {
     target.dispatchEvent(new KeyboardEvent("keydown", init));
     target.dispatchEvent(new KeyboardEvent("keyup", init));
   });
-
-  // Ask GitHub once the page is up, as the desktop shell does a little after launch.
-  setTimeout(() => void native.checkUpdate().catch(() => {}), 3000);
 }
 
 install();

@@ -56,12 +56,13 @@ import { OFFICIAL_SERVERS } from "./net/officialServer";
 import { observerSlots } from "./net/lobbySetup";
 import type { AdvancedOptions } from "./net/advancedOptions";
 import { WebSocketTransport } from "./net/transport";
-import { confirmNativeRenderer, exitApp, isAndroidApp, onServersFound, onShellClosing } from "./assets/nativeInstall";
+import { confirmNativeRenderer, exitApp, isAndroidApp, onServersFound, onShellClosing, setNativeMapTargets } from "./assets/nativeInstall";
 import { watchForUpdates } from "./ui/updatePrompt";
 import { gpuToJudge, maybeAskWeakGpu } from "./ui/weakGpu";
 import { startGamepad } from "./ui/gamepad";
 import { startAndroidTouch } from './ui/androidTouch';
-import { isIOSApp, usesKxxyControls } from './platform/kxxy';
+import { keepAndroidBrowserServiceAlive } from './assets/androidBrowserSession';
+import { isAndroidBrowser, isAndroidKxxyHost, isIOSApp, usesKxxyControls } from './platform/kxxy';
 import { saveOptions, withLowestVideo } from './data/options';
 import { startMouseConfine } from "./ui/mouseConfine";
 import { mountOptions } from "./ui/fdfOptions";
@@ -78,7 +79,8 @@ import { GlueManager, WORLD_FADE_MS, type GlueScreenDef } from "./ui/glue";
 import { mountLoadingScreen, type LoadingScreen } from "./ui/loadingScreen";
 import { mountScoreScreen, scoreScreenMusic } from "./ui/scoreScreen";
 import type { ScoreTable } from "./game/scoreTable";
-import { mountLoadGate, type GateLoad } from "./ui/gate";
+import { mountAndroidGate } from './ui/androidGate';
+import { mountLoadGate as mountDefaultGate, type GateLoad } from "./ui/gate";
 import { mountNoWebgl } from "./ui/noWebgl";
 import { probeWebgl } from "./render/webglSupport";
 import { setFdfClickSound, type FdfScreen } from "./ui/fdf/render";
@@ -103,6 +105,8 @@ import { ModelViewerScene, type SequenceInfo } from "./render/modelViewer";
 import { MapViewerScene, lastRecordedReplay } from "./render/mapViewer";
 import { matchLinkFrom, type MatchLinkSetup } from "./game/matchLink";
 import { LoadGate } from "./game/loadGate";
+import { MapLoadAttempt, type MapLoadStage } from "./game/mapLoad";
+import { showMapLoadFailure } from "./ui/mapLoadFailure";
 import { MenuScene } from "./render/menuScene";
 import { applyMenuCursor } from "./ui/cursor";
 import { applyGameFont } from "./ui/gameFont";
@@ -130,6 +134,8 @@ let mapCanvas = document.getElementById("map") as HTMLCanvasElement;
 const loadingCanvas = document.getElementById("loading") as HTMLCanvasElement;
 const loadingLayer = document.getElementById("loading-layer") as HTMLElement;
 const ui = document.getElementById("ui") as HTMLElement;
+
+if (isAndroidBrowser()) keepAndroidBrowserServiceAlive();
 
 // The Video panel, before anything can be drawn or loaded (render/videoQuality.ts). It goes
 // HERE, at module scope, rather than beside the audio applier down in the gate: texture quality
@@ -1265,6 +1271,69 @@ async function startGame(
    *  or a replay's own KEYFRAME (issue #454, `rewindReplay`). */
   restore?: LoadableSave,
 ): Promise<void> {
+  if (mapLoadBusy) return;
+  mapLoadBusy = true;
+  const attempt = new MapLoadAttempt({
+    version: __OW3_VERSION__, build: __OW3_COMMIT__ || __OW3_SIM_FINGERPRINT__, map: info.name,
+    path: mapPath ?? (map instanceof Uint8Array ? info.name : map.webkitRelativePath || map.name),
+  });
+  const campaign = pendingCampaign;
+  try {
+    await loadGame(map, info, config, attempt, link, rejoin, mapPath, restore);
+  } catch (error) {
+    const report = attempt.failure(error);
+    console.error("[map-load] failed:", report, error);
+    try { sessionStorage.setItem("openwar3.last-map-load-error", JSON.stringify(report)); } catch { /* storage may be full */ }
+    const failedCanvas = mapCanvas;
+    try { endMatch(); }
+    catch (cleanupError) {
+      // A scene that failed part-way through construction may also fail its teardown. Keep
+      // that second exception out of the first failure's diagnostic and still offer a way back.
+      console.warn("[map-load] incomplete scene cleanup:", cleanupError);
+      mapScene = null;
+      meleeConfig = null;
+      lastMatch = null;
+      matchBegan = null;
+      try { matchLink?.channel.close?.(); } catch { /* the connection may already be gone */ }
+      matchLink = null;
+      lan = null;
+    }
+    // A viewer can fail before create() hands it back; its canvas still owns a GL context.
+    if (mapCanvas === failedCanvas) freshMapCanvas();
+    replayKeys = null;
+    if (replayPatchWas !== null) { setPatchLevel(replayPatchWas); replayPatchWas = null; }
+    pendingCampaign = null;
+    campaignSelectForced = false;
+    setActiveCampaign(null);
+    setMapDataSet("melee");
+    document.body.classList.remove("in-game", "loading-screen");
+    loadingCanvas.hidden = true;
+    loadingLayer.replaceChildren();
+    sounds?.setLoadingGate(false);
+    show("none");
+    showMapLoadFailure(report, async () => {
+      const vfs = resolver.installSource;
+      if (!vfs) throw new Error("The game install is no longer available.");
+      await showMenuBackground(vfs);
+      glue.setScene(menuScene);
+      const destination = campaign && campaignState ? campaignScreen(vfs)
+        : config.replay ? viewReplayScreen(vfs)
+        : restore ? loadSavedScreen(vfs)
+        : link ? mainMenuScreen(vfs) : skirmishScreen(vfs);
+      await glue.show(destination);
+    });
+  } finally {
+    mapLoadBusy = false;
+  }
+}
+
+let mapLoadBusy = false;
+
+/** Only startGame owns failure recovery; every stage, including reading the file, is inside it. */
+async function loadGame(
+  map: File | Uint8Array, info: MapInfo, config: MeleeConfig, attempt: MapLoadAttempt,
+  link?: MatchLinkSetup, rejoin?: LanLobby, mapPath?: string, restore?: LoadableSave,
+): Promise<void> {
   // The custom campaign this match is a chapter of, if any — the second file layer under its map
   // (data/customCampaigns.ts). Every other start clears it.
   setActiveCampaign(pendingCampaign ? customFor(pendingCampaign.key) : null);
@@ -1297,6 +1366,7 @@ async function startGame(
   // does the loading screen appear. Awaited, so the two never overlap — and awaited BEFORE the
   // music is cut, or the departure plays silent. The match owns the screen from here, wire
   // included; the LAN screen handed that over before calling us (LanLobby.handOff).
+  attempt.at("menu");
   await glue.leave();
   glueAudio?.stop(); // …and the music channel: the map's own script cues its music from here
 
@@ -1314,7 +1384,9 @@ async function startGame(
   // steps the bar would go up and come down inside a single frame nobody ever saw.
   // The map's bytes, read ONCE: the loading screen reads its art out of them first (a map may
   // import its own), and a `File` a browser handed us may not be readable a second time.
+  attempt.at("read");
   const mapBytes = map instanceof Uint8Array ? map : new Uint8Array(await map.arrayBuffer());
+  attempt.at("screen");
   const loading = await showLoadingScreen(info, config, mapBytes);
   if (gate && loading) {
     gate.onReady = (peer) => loading.setPeerReady(peer);
@@ -1330,14 +1402,18 @@ async function startGame(
   // …and nothing behind it may be OPENED: F11 at the loading screen started the match with
   // the Allies dialog up (MapViewerScene.togglePanel).
   mapScene?.setLoadingScreen(true);
+  let completed = false;
   try {
-    const step = async <T>(at: number, body: () => T | Promise<T>): Promise<T> => {
+    const step = async <T>(at: number, stage: MapLoadStage, body: () => T | Promise<T>): Promise<T> => {
+      attempt.at(stage);
       loading?.setProgress(at);
       await nextFrame();
       return body();
     };
 
-    const bytes = await step(0.05, () => mapBytes);
+    const bytes = await step(0.05, "read", () => mapBytes);
+    const mapHash = fnv64(bytes);
+    attempt.identify(bytes.length, mapHash);
     // …kept, so the match can be PLAYED AGAIN without going back to the menu: `RestartGame`,
     // the defeat dialog's first button (see restartMatch). The bytes rather than the `File`,
     // because a file handle a browser handed us once may not be readable a second time.
@@ -1347,8 +1423,9 @@ async function startGame(
     // screen takes them afterwards rather than at mount. Never at the cost of the match: a map
     // whose unit list we cannot read still starts, with a bare picture.
     loading?.setMinimapPreview(previewOf(bytes));
-    await step(0.15, () => enterMap(bytes, info.name));
+    await step(0.15, "world", () => enterMap(bytes, info.name));
     mapScene?.setLoadingScreen(true); // the first match's scene exists only from here
+    await step(0.35, "terrain", () => mapScene?.waitForRequiredMap());
     mapScene?.setPendingSave(restore ?? null);
     // A replay's save points outlive the scene: a rewind lays the match out again and must still
     // find the ones taken before it (game/replayKeyframes.ts). A different replay starts afresh.
@@ -1363,7 +1440,7 @@ async function startGame(
     mapScene?.setReplayMap({
       path: resolvedPath ?? config.mapName ?? info.name,
       name: info.name,
-      hash: fnv64(bytes),
+      hash: mapHash,
       size: bytes.length,
     }, installFlavour);
     // Melee maps get the standard setup (town hall + workers, melee rules);
@@ -1376,7 +1453,7 @@ async function startGame(
     // tenth to the preload, in the ratio the two were measured at on `(2)EchoIsles.w3x`
     // (~1.0 s of streaming against ~0.3 s of preload).
     const setupProgress = (p: number): void => loading?.setProgress(0.6 + 0.3 * p);
-    await step(0.6, () => (info.isMelee
+    await step(0.6, "script", () => (info.isMelee
       ? mapScene?.startMelee(config, setupProgress)
       : mapScene?.startCustom(config, setupProgress)));
     // …and there the world STOPS, built but not begun, until the screen comes down
@@ -1418,13 +1495,17 @@ async function startGame(
     // frame each is first wanted on (MapViewerScene.preloadForStart — the job WC3's own
     // `Preload` natives do for a map). It is also what the hold below is spent on.
     const tailStart = performance.now();
+    attempt.at("preload");
     await mapScene?.preloadForStart((p) => loading?.setProgress(0.9 + 0.1 * p));
+    attempt.at("render");
+    await mapScene?.waitForInitialRender();
     // Our bar is full. Tell the room (a LAN match), and hold while any other machine is still
     // loading — their seats light as their messages arrive and the bar's caption becomes the
     // game's own "WAITING FOR OTHER PLAYERS". `waitForAll` gives up after a minute rather than
     // stranding a player whose opponent closed the tab (LOAD_GATE_TIMEOUT_MS).
     loading?.finish();
     if (gate) {
+      attempt.at("players");
       gate.announce();
       await gate.waitForAll();
     }
@@ -1446,19 +1527,20 @@ async function startGame(
     // keeps the gate above and the timed beat below.
     // …except a REPLAY, which is watched rather than played, and is played again from its start
     // every time the watcher goes back in time.
+    attempt.at("ready");
     if (!link && loading && !config.replay) await loading.waitForKey();
     else await wait(Math.max(MIN_FULL_BAR_MS, START_HOLD_MS - (performance.now() - tailStart)));
-    // Taken away only once the match has actually DRAWN a frame behind it, so the first thing the
-    // player sees is the map and never the black canvas it was on a moment ago.
+    // Only a successful world load may release the simulation (docs/replays.md).
     await nextFrame();
     await nextFrame();
+    completed = true;
   } finally {
-    // The screen goes, and the match begins in the same breath — whatever happened. A load
-    // that THREW must not leave a frozen, silent world behind a dead loading screen.
     loading?.dispose();
     loadingCanvas.hidden = true;
-    mapScene?.holdAtStart(false);
-    mapScene?.setLoadingScreen(false);
+    if (completed) {
+      mapScene?.holdAtStart(false);
+      mapScene?.setLoadingScreen(false);
+    }
     sounds?.setLoadingGate(false);
   }
 }
@@ -1816,6 +1898,7 @@ function mountInstall(load: GateLoad): void {
   // they are the Custom Campaign screen's, never a map to start.
   installMaps = new Map([...load.maps].filter(([path]) => !isCampaignFile(path))); // the Custom Game screen's map list
   installCampaigns = new Map([...load.maps].filter(([path]) => isCampaignFile(path)));
+  setNativeMapTargets(installMaps, installCampaigns);
   customOpen = null;
   installFlavour = load.flavour; // …and which game files a replay says it was played on
   ((window as unknown as { openwar3: Record<string, unknown> }).openwar3 ??= {}).vfs = load.vfs;
@@ -1900,6 +1983,8 @@ void startAndroidTouch().catch(error => console.error('[android-controls]', erro
 // …but first, whether there is anything to draw WITH (render/webglSupport.ts). A machine whose
 // driver gives the page no usable WebGL gets a screen that says so, in place of every boot below
 // — dev boot included, so the screen can be checked with `--disable-3d-apis`.
+// The iOS launcher and desktop ?kxxy preview keep their own install flow.
+const mountLoadGate = isAndroidKxxyHost() && !isIOSApp() ? mountAndroidGate : mountDefaultGate;
 const webgl = probeWebgl();
 if (!webgl.ok) {
   mountNoWebgl(ui, webgl);

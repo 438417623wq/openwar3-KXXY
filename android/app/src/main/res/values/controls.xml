@@ -1,0 +1,4 @@
+<resources>
+    <string name="options_moba_note">Moba：左侧摇杆移动英雄；点击攻击或目标发起攻击。点击技能快捷施法，拖动瞄准后松手施放，拖到 X 取消。点击 + 学习技能。六格物品、商店与信使操作随地图提供。</string>
+    <string name="options_rpg_note">RPG：专用轮盘操作，2.63 摇杆、0.02 死区、3 秒跟随保持与施法保护；英雄与仓库切换、属性栏、自定义快捷指令、2×3 物品栏、拾取、技能翻页和记分板避让。</string>
+</resources>

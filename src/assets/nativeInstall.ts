@@ -3,6 +3,8 @@ import { androidMpqFile } from "./androidInstall";
 import { iosMpqFile } from "./iosInstall";
 import { isMpqEraInstall, MPQ_ERA_ORDER } from "../vfs/mpqEra";
 import type { RefusedFolder } from "../vfs/version";
+import { MapCatalog, setNativeMapCatalog, syncNativeMapTargets, isLooseMapPath, type MapListing } from "./mapCatalog";
+export { setNativeMapTargets } from "./mapCatalog";
 import {
   fetchCasc, fetchInstallGameText, fetchInstallFile, lazyMapFile,
   type FileUrl, type InstallManifest,
@@ -235,6 +237,54 @@ export async function openProjectLink(url: string): Promise<boolean> {
  *  there is only ever one install. */
 const installBase = (): string => bridge()?.installBase ?? "ow3-install://local";
 
+interface NativeMaps {
+  base: string;
+  url: FileUrl;
+  source: string;
+  catalog: MapCatalog;
+  listing: MapListing;
+  pending?: Promise<void>;
+}
+let nativeMaps: NativeMaps | null = null;
+
+/** A source identity for navigation state, not a file name: two installs may contain the
+ * same Maps\\Download path but are different libraries. Older shells simply do not refresh. */
+export function nativeMapSource(): string { return nativeMaps?.source ?? "picked"; }
+export function nativeMapImport(): MapListing["lastImport"] { return nativeMaps?.listing.lastImport; }
+
+async function readNativeManifest(base: string, mapsOnly = false): Promise<InstallManifest> {
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), 30000);
+  try {
+    const res = await fetch(`${base}/manifest.json${mapsOnly ? "?mapsOnly=1" : ""}`, { cache: "no-store", signal: abort.signal });
+    if (!res.ok) throw new Error((await res.text().catch(() => "")) || `The install could not be read (${res.status}).`);
+    return await res.json() as InstallManifest;
+  } finally { clearTimeout(timeout); }
+}
+
+/** Refresh loose maps without remounting the game or reading map bodies. The original
+ * main.ts tables and the current edition's filtered view are updated in place together. */
+export async function refreshNativeMaps(
+  maps: Map<string, File>,
+  accepts: (path: string) => boolean = isLooseMapPath,
+): Promise<string[]> {
+  const source = nativeMaps;
+  if (!source) return [];
+  source.catalog.bind(maps);
+  if (!source.pending) {
+    source.pending = (async () => {
+      const listing = await readNativeManifest(source.base, true);
+      if (source !== nativeMaps) return;
+      if (listing.sourceId !== source.source) throw new Error('游戏目录已更改，请返回启动器重新打开游戏。');
+      source.catalog.replace(listing, (path, meta) => lazyMapFile(source.url, path, meta));
+      source.listing = listing;
+    })().finally(() => { source.pending = undefined; });
+  }
+  await source.pending;
+  if (source !== nativeMaps) return [];
+  return [...new Set([...syncNativeMapTargets(source.catalog), ...source.catalog.sync(maps, accepts)])];
+}
+
 /**
  * Read the remembered folder into the same `PickedInstall` the browser's picker produces, so
  * everything downstream — `loadProfile`, the map list, the whole engine — cannot tell which door
@@ -246,13 +296,10 @@ const installBase = (): string => bridge()?.installBase ?? "ow3-install://local"
  */
 export async function loadNativeInstall(base = installBase()): Promise<PickedInstall> {
   const fileUrl: FileUrl = (path) => `${base}/file?path=${encodeURIComponent(path)}`;
-  const res = await fetch(`${base}/manifest.json`);
-  // The shell sends its reason as the body (electron/install.mjs `serveInstall`).
-  if (!res.ok) throw new Error((await res.text().catch(() => "")) || `The install could not be read (${res.status}).`);
-  const manifest = (await res.json()) as InstallManifest;
+  const manifest = await readNativeManifest(base);
 
   const files: InstallFiles = new Map();
-  for (const path of manifest.maps) files.set(path, lazyMapFile(fileUrl, path));
+  for (const path of manifest.maps) files.set(path, lazyMapFile(fileUrl, path, manifest.mapMeta?.[path]));
 
   // Only an MPQ-era folder needs its archives: a CASC mount reads the content store instead,
   // and `loadProfile` never asks `files` for one (src/vfs/loader.ts). It is told by the archives
@@ -283,5 +330,13 @@ export async function loadNativeInstall(base = installBase()): Promise<PickedIns
   // …and so does a map a LAN game hands us (assets/downloadedMaps.ts), for the same reason.
   const saveMap = native?.saveMap ? (name: string, bytes: Uint8Array) => native.saveMap!(name, bytes) : undefined;
 
-  return { files, casc: manifest.casc && !mpqEra ? await fetchCasc(fileUrl, manifest.casc, native?.platform === "ios") : null, customKeys, saveCustomKeys, saveMap };
+  const casc = manifest.casc && !mpqEra ? await fetchCasc(fileUrl, manifest.casc, native?.platform === "ios") : null;
+  nativeMaps = null;
+  setNativeMapCatalog(null);
+  if (manifest.sourceId) {
+    const catalog = new MapCatalog(manifest, files);
+    setNativeMapCatalog(catalog);
+    nativeMaps = { base, url: fileUrl, source: manifest.sourceId, catalog, listing: manifest };
+  }
+  return { files, casc, customKeys, saveCustomKeys, saveMap };
 }

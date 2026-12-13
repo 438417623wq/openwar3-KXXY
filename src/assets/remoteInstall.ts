@@ -1,5 +1,6 @@
 import type { ByteReader, CascFiles } from "../vfs/casc";
 import { decodeGameText } from "../vfs/gameText";
+import type { MapFingerprint, MapListing } from "./mapCatalog";
 
 // An install read over URLs rather than off a picked folder.
 //
@@ -14,11 +15,10 @@ import { decodeGameText } from "../vfs/gameText";
 
 /** What a served install says it holds. Built by `enumerateInstall` (electron/install.mjs);
  *  paths speak WC3's `\` separator so they can key `InstallFiles` verbatim. */
-export interface InstallManifest {
+export interface InstallManifest extends MapListing {
   archives: string[];
   /** Actual archive names → byte lengths. Required for the iPhone's ranged MPQ handles. */
   sizes?: Record<string, number>;
-  maps: string[];
   /** Present when the install is 1.30+ (issue #102); null for an MPQ-era one. */
   casc: CascManifest | null;
   /** The folder's own `CustomKeys.txt`, as an install-relative path — or null when it has
@@ -150,6 +150,10 @@ export async function fetchCasc(url: FileUrl, manifest: CascManifest, requireQue
   return casc;
 }
 
+const lazyInvalidators = new WeakMap<File, () => void>();
+/** A parse failure can be a partially written file too. Allow the next visit to retry bytes. */
+export function invalidateLazyMapFile(file: File): void { lazyInvalidators.get(file)?.(); }
+
 /**
  * A map file that has not been read yet.
  *
@@ -162,20 +166,29 @@ export async function fetchCasc(url: FileUrl, manifest: CascManifest, requireQue
  * It is a `File` to its callers and not one underneath, which is the honest way round: making a
  * real `File` requires the bytes, and having the bytes is the thing being avoided.
  */
-export function lazyMapFile(url: FileUrl, path: string): File {
+export function lazyMapFile(url: FileUrl, path: string, meta?: MapFingerprint): File {
   const name = baseName(path);
   let bytes: Promise<ArrayBuffer> | null = null;
-  const load = (): Promise<ArrayBuffer> => (bytes ??= fetch(url(path)).then(async (res) => {
-    if (!res.ok) throw new Error(`${path}: ${res.status} ${res.statusText}`);
-    return res.arrayBuffer();
-  }));
+  const load = (): Promise<ArrayBuffer> => {
+    if (bytes) return bytes;
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), 30000);
+    const revision = meta && meta.size >= 0 && meta.mtime > 0 ? `&mapSize=${meta.size}&mapMtime=${meta.mtime}` : "";
+    const request = fetch(url(path) + revision, { cache: "no-store", signal: abort.signal }).then(async (res) => {
+      if (!res.ok) throw new Error(`${path}: ${res.status} ${res.statusText}`);
+      const body = await res.arrayBuffer();
+      if (meta && meta.size >= 0 && body.byteLength !== meta.size) throw new Error(path + '：读取时文件已更改，请刷新地图列表。');
+      return body;
+    }).finally(() => clearTimeout(timeout));
+    bytes = request;
+    void request.catch(() => { if (bytes === request) bytes = null; });
+    return request;
+  };
   const stub = {
     name,
-    // Real until read, and unknown before that. Nothing on the map path reads `size` — the
-    // parsers take the whole buffer — so a number that would cost a HEAD per map is not fetched.
-    size: 0,
+    size: meta?.size ?? 0,
     type: "",
-    lastModified: 0,
+    lastModified: meta?.mtime ?? 0,
     webkitRelativePath: path,
     arrayBuffer: load,
     bytes: async () => new Uint8Array(await load()),
@@ -183,5 +196,7 @@ export function lazyMapFile(url: FileUrl, path: string): File {
     slice: (start?: number, end?: number) => new Blob([]).slice(start, end),
     stream: () => new Blob([]).stream(),
   };
-  return stub as unknown as File;
+  const file = stub as unknown as File;
+  lazyInvalidators.set(file, () => { bytes = null; });
+  return file;
 }

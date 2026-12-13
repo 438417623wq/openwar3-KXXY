@@ -101,6 +101,7 @@ app/src/main/assets/capacitor.plugins.json
 app/src/main/res/xml/config.xml
 
 # The release signing key and its passwords (docs/android.md) - never committed.
+kxxy-keystore.properties
 keystore.properties
 *.jks
 *.keystore

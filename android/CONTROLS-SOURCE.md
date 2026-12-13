@@ -1,5 +1,17 @@
 # KXXY controls
 
+The native control overlay, key editor, icons, layout book and RPG layout editor
+under `app/src/main/java/com/etheller/warsmash` are copied from the user-supplied
+`KXXY-controls-src-20261208.zip`, source revision `07a8f7c9` of W3AndroidEngine-KXXY-CN.
+Their license is AGPL-3.0; see `licenses/KXXY-AGPL-3.0.txt`. Original authorship
+and comments are retained. PenButton is from the same local source checkout.
+
+OpenWar3 adapters: KxxyControls, TouchInputRouter and the small GameOptions
+persistence bridge replace the source engine connection. RtsOverlay imports the
+host application's generated R class. Other modifications are recorded beside
+the affected code. libGDX supplies the original key constants and JSON reader;
+it does not render the OpenWar3 world.
+
 The 12 Java files under `controls-source/java/com/etheller/warsmash` are the
 source inputs read by `../tools/kxxy-ios-defaults.mjs` to generate the iPhone's
 control defaults and icons. They are retained from the user-supplied

@@ -265,9 +265,19 @@ function page(options = {}) {
       parseFromString(html) { const doc = new Element('#document'); for (const node of parse(html)) doc.append(node); doc.body = doc.querySelector('body'); assert.ok(doc.body, 'the launcher page has a body'); return doc; }
     },
     // The launcher reads two things: the install's manifest, and its own licence files.
+    AbortController, setTimeout, clearTimeout,
     fetch: (url, options) => {
+      if (url === '/_ow3install/manifest.json') {
+        // The launcher previews the manifest first. The native mount then requests a fresh copy.
+        if (options !== undefined) {
+          assert.equal(options.cache, 'no-store');
+          assert.ok(options.signal instanceof AbortSignal && !options.signal.aborted);
+        }
+        assert.ok(pending.manifest, 'a manifest was asked for that the test did not arrange');
+        log.fetches++;
+        return pending.manifest.promise;
+      }
       assert.equal(options, undefined);
-      if (url === '/_ow3install/manifest.json') { assert.ok(pending.manifest, 'a manifest was asked for that the test did not arrange'); log.fetches++; return pending.manifest.promise; }
       const licence = /^\/(licenses\/[\w.-]+\.txt)$/.exec(url);
       if (!licence) assert.fail(`the launcher fetched ${url}: it reads its manifest and its own licence files, nothing else`);
       log.licences.push(licence[1]);
@@ -286,6 +296,7 @@ function page(options = {}) {
   // instance of it, under each of the names its importers spell.
   modules['../vfs/version'] = load('src/vfs/version.ts');
   modules['./installTextZh'] = load('src/ui/installTextZh.ts');
+  modules['./mapCatalog'] = load('src/assets/mapCatalog.ts');
   modules['../assets/nativeInstall'] = load('src/assets/nativeInstall.ts');
   load('src/ui/iosLauncher.ts');
   const gate = loaded['src/ui/iosLauncher.ts'].mountIOSLauncher(rootElement, result => log.loaded.push(result));

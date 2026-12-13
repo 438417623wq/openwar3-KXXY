@@ -14,8 +14,10 @@ export const isIOSApp = (): boolean => typeof window !== 'undefined' &&
 export const wantsKxxyControls = (): boolean => typeof window !== 'undefined' &&
   new URLSearchParams(location.search).has('kxxy');
 
-/** Both KXXY hosts supply their own input layer. Decide before touchControls.ts installs
+/** Only the APK WebView and its marked loopback page serve the Android install. */
+export const isAndroidKxxyHost = (): boolean => typeof window !== 'undefined' &&
+  ((location.origin === 'https://appassets.androidplatform.net' && 'AndroidHost' in window) || isAndroidBrowser());
+
+/** The KXXY hosts supply their own input layer. Decide before touchControls.ts installs
  * its window capture listeners, or the first tap never reaches the floating ball. */
-export const usesKxxyControls = (): boolean => typeof window !== 'undefined' &&
-  ((location.origin === 'https://appassets.androidplatform.net' && 'AndroidHost' in window) || isAndroidBrowser() ||
-    isIOSApp() || wantsKxxyControls());
+export const usesKxxyControls = (): boolean => isAndroidKxxyHost() || isIOSApp() || wantsKxxyControls();

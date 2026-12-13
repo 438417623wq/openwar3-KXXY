@@ -3623,10 +3623,9 @@ index 49733805785c0ef269901d8928e47a953ada93a9..a775564649537a6fcf399023cf671c18
    gl_Position = u_VP * vec4(position, 1.0);
  }
 diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/map.js
-index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa269d4dc68 100644
 --- a/dist/cjs/viewer/handlers/w3x/map.js
 +++ b/dist/cjs/viewer/handlers/w3x/map.js
-@@ -11,17 +11,54 @@ const variations_1 = require("./variations");
+@@ -11,17 +11,54 @@
  const terrainmodel_1 = require("./terrainmodel");
  const unit_1 = require("./unit");
  const doodad_1 = require("./doodad");
@@ -3683,7 +3682,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
          this.waterHeightOffset = 0;
          this.waterTextures = [];
          this.maxDeepColor = new Float32Array(4);
-@@ -44,6 +81,13 @@ class War3MapViewerMap {
+@@ -44,6 +81,13 @@
          this.mapSize = new Int32Array(2);
          this.tilesets = [];
          this.blightTextureIndex = -1;
@@ -3697,7 +3696,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
          this.cliffTilesets = [];
          this.columns = 0;
          this.rows = 0;
-@@ -53,6 +97,10 @@ class War3MapViewerMap {
+@@ -53,6 +97,10 @@
          this.textureBuffer = null;
          this.variationBuffer = null;
          this.waterBuffer = null;
@@ -3708,7 +3707,18 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
          this.heightMap = null;
          this.waterHeightMap = null;
          this.cliffHeightMap = null;
-@@ -85,6 +133,13 @@ class War3MapViewerMap {
+@@ -78,13 +126,23 @@
+             }
+             return src;
+         };
+-        this.loadTerrainCliffsAndWater();
++        // OpenWar3: required terrain participates in the host's load gate. Preserve the
++        // original rejection for its caller, without an unhandled rejection before setup.
++        this.terrainPromise = this.loadTerrainCliffsAndWater();
++        this.terrainPromise.catch(() => {});
+         // Global tables like WC3. It's bad.
+         const modifications = this.map.readModifications();
+         this.applyModificationFile(viewer.doodadsData, viewer.doodadMetaData, modifications.w3d);
          this.applyModificationFile(viewer.doodadsData, viewer.destructableMetaData, modifications.w3b);
          this.applyModificationFile(viewer.unitsData, viewer.unitMetaData, modifications.w3u);
          this.applyModificationFile(viewer.unitsData, viewer.unitMetaData, modifications.w3t);
@@ -3722,7 +3732,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
          this.loadDoodadsAndDestructibles();
          this.loadUnitsAndItems();
      }
-@@ -109,9 +164,15 @@ class War3MapViewerMap {
+@@ -109,23 +167,27 @@
          }
          this.solverParams.tileset = parser.tileset.toLowerCase();
          this.buildVersion = parser.getBuildVersion();
@@ -3741,7 +3751,23 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
      }
      async loadTerrainCliffsAndWater() {
          const mpqFile = this.map.get('war3map.w3e');
-@@ -136,12 +197,32 @@ class War3MapViewerMap {
+         if (!mpqFile) {
+-            console.warn('Attempted to load war3map.w3e, but it is not there.');
+-            return;
++            throw new Error('The map is missing required terrain: war3map.w3e');
+         }
+         const parser = new file_2.default();
+         try {
+             parser.load(mpqFile.bytes());
+         }
+         catch (e) {
+-            console.warn(`Failed to load war3map.w3e: ${e}`);
+-            return;
++            throw new Error(`Failed to load required terrain war3map.w3e: ${e}`);
+         }
+         const viewer = this.viewer;
+         const centerOffset = parser.centerOffset;
+@@ -136,12 +198,32 @@
          // Override the grid based on the map.
          this.worldScene.grid = new grid_1.default(centerOffset[0], centerOffset[1], mapSize[0] * 128 - 128, mapSize[1] * 128 - 128, 16 * 128, 16 * 128);
          const texturesExt = this.solverParams.reforged ? '.dds' : '.blp';
@@ -3776,7 +3802,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
              this.tilesets.push(row);
              tilesetTextures.push(this.load(`${row.string('dir')}\\${row.string('file')}${texturesExt}`));
          }
-@@ -165,16 +246,33 @@ class War3MapViewerMap {
+@@ -165,16 +247,33 @@
              Y: 'Village',
              Z: 'Ruins',
          };
@@ -3813,7 +3839,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
          this.waterTextures.length = 0;
          this.maxDeepColor.set([waterRow.number('Dmax_R'), waterRow.number('Dmax_G'), waterRow.number('Dmax_B'), waterRow.number('Dmax_A')]);
          this.minDeepColor.set([waterRow.number('Dmin_R'), waterRow.number('Dmin_G'), waterRow.number('Dmin_B'), waterRow.number('Dmin_A')]);
-@@ -199,6 +297,102 @@ class War3MapViewerMap {
+@@ -199,6 +298,102 @@
          const cliffs = {};
          this.columns = columns - 1;
          this.rows = rows - 1;
@@ -3916,7 +3942,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
          for (let y = 0; y < rows; y++) {
              for (let x = 0; x < columns; x++) {
                  const bottomLeft = corners[y][x];
-@@ -209,8 +403,15 @@ class War3MapViewerMap {
+@@ -209,8 +404,15 @@
                  if (y < rows - 1 && x < columns - 1) {
                      // Water can be used with cliffs and normal corners, so store water state regardless.
                      waterFlags[instance] = this.isWater(x, y);
@@ -3934,7 +3960,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
                          const bottomLeftLayer = bottomLeft.layerHeight;
                          const bottomRightLayer = corners[y][x + 1].layerHeight;
                          const topLeftLayer = corners[y + 1][x].layerHeight;
-@@ -234,38 +435,30 @@ class War3MapViewerMap {
+@@ -234,38 +436,30 @@
                          }
                      }
                      else {
@@ -3992,7 +4018,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
          const gl = this.viewer.gl;
          const webgl = this.viewer.webgl;
          this.vertexBuffer = gl.createBuffer();
-@@ -278,10 +471,25 @@ class War3MapViewerMap {
+@@ -278,10 +472,25 @@
          gl.bindTexture(gl.TEXTURE_2D, this.cliffHeightMap);
          webgl.setTextureMode(gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE, gl.NEAREST, gl.NEAREST);
          gl.texImage2D(gl.TEXTURE_2D, 0, gl.ALPHA, columns, rows, 0, gl.ALPHA, gl.FLOAT, cliffHeights);
@@ -4019,7 +4045,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
          this.waterHeightMap = gl.createTexture();
          gl.bindTexture(gl.TEXTURE_2D, this.waterHeightMap);
          webgl.setTextureMode(gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE, gl.NEAREST, gl.NEAREST);
-@@ -291,10 +499,17 @@ class War3MapViewerMap {
+@@ -291,10 +500,17 @@
          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(instanceCount).map((currentValue, index) => index), gl.STATIC_DRAW);
          this.textureBuffer = gl.createBuffer();
          gl.bindBuffer(gl.ARRAY_BUFFER, this.textureBuffer);
@@ -4039,7 +4065,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
          this.waterBuffer = gl.createBuffer();
          gl.bindBuffer(gl.ARRAY_BUFFER, this.waterBuffer);
          gl.bufferData(gl.ARRAY_BUFFER, waterFlags, gl.STATIC_DRAW);
-@@ -315,6 +530,165 @@ class War3MapViewerMap {
+@@ -315,6 +531,165 @@
          this.cliffModels = await Promise.all(cliffPromisesForReal);
          this.cliffsReady = true;
      }
@@ -4205,7 +4231,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
      loadDoodadsAndDestructibles() {
          const mpqFile = this.map.get('war3map.doo');
          if (!mpqFile) {
-@@ -354,11 +728,34 @@ class War3MapViewerMap {
+@@ -354,11 +729,34 @@
                              promise = this.load(mpqFile.name);
                          }
                          else {
@@ -4242,7 +4268,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
                              }
                          });
                      }
-@@ -371,32 +768,8 @@ class War3MapViewerMap {
+@@ -371,32 +769,8 @@
                  console.warn(`Failed to load doodad/destructible ID ${doodad.id}: ${e}`);
              }
          }
@@ -4277,7 +4303,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
          this.doodadsReady = true;
          this.anyReady = true;
      }
-@@ -459,10 +832,6 @@ class War3MapViewerMap {
+@@ -459,10 +833,6 @@
       */
      update() {
          if (this.anyReady) {
@@ -4288,11 +4314,10 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
              for (const doodad of this.doodads) {
                  doodad.update();
              }
-@@ -471,6 +840,14 @@ class War3MapViewerMap {
-             }
+@@ -472,6 +842,14 @@
          }
      }
-+    /**
+     /**
 +     * OpenWar3: roll the water texture on by real elapsed time, in seconds.
 +     */
 +    advanceWater(dt) {
@@ -4300,10 +4325,11 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
 +            this.waterIndex = (this.waterIndex + dt * this.waterRate) % this.waterTextures.length;
 +        }
 +    }
-     /**
++    /**
       * Render the map.
       */
-@@ -485,6 +862,31 @@ class War3MapViewerMap {
+     render() {
+@@ -485,6 +863,31 @@
              worldScene.renderTranslucent();
          }
      }
@@ -4335,7 +4361,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
      renderGround() {
          if (this.terrainReady) {
              const gl = this.viewer.gl;
-@@ -503,6 +905,8 @@ class War3MapViewerMap {
+@@ -503,6 +906,8 @@
              gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
              webgl.useShader(shader);
              gl.uniformMatrix4fv(uniforms['u_VP'], false, this.worldScene.camera.viewProjectionMatrix);
@@ -4344,7 +4370,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
              gl.uniform2fv(uniforms['u_offset'], this.centerOffset);
              gl.uniform2f(uniforms['u_size'], this.columns, this.rows);
              gl.uniform1i(uniforms['u_heightMap'], 15);
-@@ -527,15 +931,32 @@ class War3MapViewerMap {
+@@ -527,15 +932,32 @@
                  gl.uniform1i(uniforms[`u_tilesets[${i}]`], i);
                  webgl.bindTexture(tilesetTextures[i], i);
              }
@@ -4384,7 +4410,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
              }
              instancedArrays.vertexAttribDivisorANGLE(texturesAttrib, 0);
              instancedArrays.vertexAttribDivisorANGLE(variationsAttrib, 0);
-@@ -558,11 +979,19 @@ class War3MapViewerMap {
+@@ -558,11 +980,19 @@
              gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
              webgl.useShader(shader);
              gl.uniformMatrix4fv(uniforms['u_VP'], false, this.worldScene.camera.viewProjectionMatrix);
@@ -4404,7 +4430,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
              gl.uniform1f(uniforms['u_offsetHeight'], this.waterHeightOffset);
              gl.uniform4fv(uniforms['u_maxDeepColor'], this.maxDeepColor);
              gl.uniform4fv(uniforms['u_minDeepColor'], this.minDeepColor);
-@@ -582,7 +1011,14 @@ class War3MapViewerMap {
+@@ -582,7 +1012,14 @@
              gl.vertexAttribPointer(isWaterAttrib, 1, gl.UNSIGNED_BYTE, false, 1, 0);
              instancedArrays.vertexAttribDivisorANGLE(isWaterAttrib, 1);
              gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.faceBuffer);
@@ -4420,7 +4446,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
              instancedArrays.vertexAttribDivisorANGLE(isWaterAttrib, 0);
              instancedArrays.vertexAttribDivisorANGLE(instanceAttrib, 0);
          }
-@@ -599,6 +1035,8 @@ class War3MapViewerMap {
+@@ -599,6 +1036,8 @@
              gl.disable(gl.BLEND);
              shader.use();
              gl.uniformMatrix4fv(uniforms['u_VP'], false, this.worldScene.camera.viewProjectionMatrix);
@@ -4429,7 +4455,7 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
              gl.uniform1i(uniforms['u_heightMap'], 0);
              gl.uniform2f(uniforms['u_pixel'], 1 / (this.columns + 1), 1 / (this.rows + 1));
              gl.uniform2fv(uniforms['u_centerOffset'], this.centerOffset);
-@@ -612,6 +1050,23 @@ class War3MapViewerMap {
+@@ -612,6 +1051,23 @@
                  gl.activeTexture(gl.TEXTURE2);
                  gl.bindTexture(gl.TEXTURE_2D, this.cliffTextures[1].webglResource);
              }
@@ -4453,11 +4479,10 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
              // Set instanced attributes.
              if (!vertexArrayObject) {
                  instancedArrays.vertexAttribDivisorANGLE(attribs['a_instancePosition'], 1);
-@@ -671,6 +1126,86 @@ class War3MapViewerMap {
-         const topRight = corners[row + 1][column + 1].layerHeight;
+@@ -672,6 +1128,86 @@
          return bottomLeft !== bottomRight || bottomLeft !== topLeft || bottomLeft !== topRight;
      }
-+    /**
+     /**
 +     * OpenWar3: feed the ground/cliff/water shaders the scene's day/night light,
 +     * sampled from the tileset's Environment\DNC\*Terrain.mdx (src/render/dayNight.ts).
 +     * All three passes take the TERRAIN light; models take the unit one (mdx/batchgroup).
@@ -4537,14 +4562,14 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
 +        return !!(bl.ramp && br.ramp && tl.ramp && tr.ramp)
 +            && !(bl.layerHeight === tr.layerHeight && tl.layerHeight === br.layerHeight);
 +    }
-     /**
++    /**
       * Is the tile at the given column and row water?
       */
-@@ -692,6 +1227,108 @@ class War3MapViewerMap {
-         }
+     isWater(column, row) {
+@@ -693,6 +1229,108 @@
          return 0;
      }
-+    /**
+     /**
 +     * OpenWar3 (blight): write the four texture/variation slots of one ground tile.
 +     *
 +     * Lifted verbatim out of the terrain-load loop so that runtime blight can re-run it.
@@ -4646,10 +4671,11 @@ index e4c8ea760e92653ef6423bd34f9111d0b062a901..528f2481675625f5392f80970e815aa2
 +        }
 +        this.blightDirty.clear();
 +    }
-     /**
++    /**
       * Get the ground texture of a corner, whether it's normal ground, a cliff, or a blighted corner.
       */
-@@ -730,17 +1367,37 @@ class War3MapViewerMap {
+     cornerTexture(column, row) {
+@@ -730,17 +1368,37 @@
      applyModificationTable(dataMap, metadataMap, modificationTable) {
          for (const modificationObject of modificationTable.objects) {
              let row;
@@ -5300,3 +5326,18 @@ index 2ae99b7f8f6167035bd01cf13339de280c3f402c..64281c010591f82e43696323f024f66e
          let computedLocation;
          let computedRotation;
          let computedScaling;
+diff --git a/dist/cjs/viewer/handlers/w3x/viewer.js b/dist/cjs/viewer/handlers/w3x/viewer.js
+--- a/dist/cjs/viewer/handlers/w3x/viewer.js
++++ b/dist/cjs/viewer/handlers/w3x/viewer.js
+@@ -45,7 +45,10 @@
+         this.groundShader = this.webgl.createShader(ground_vert_1.default, ground_frag_1.default);
+         this.waterShader = this.webgl.createShader(water_vert_1.default, water_frag_1.default);
+         this.cliffShader = this.webgl.createShader(cliffs_vert_1.default, cliffs_frag_1.default);
+-        this.loadBaseFiles();
++        // OpenWar3: retain the rejecting operation, not only its success event. The host
++        // attaches its loading gate after construction; handle early rejection meanwhile.
++        this.baseFilesPromise = this.loadBaseFiles();
++        this.baseFilesPromise.catch(() => {});
+     }
+     async loadBaseFiles() {
+         const promises = [

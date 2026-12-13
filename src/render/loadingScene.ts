@@ -5,6 +5,7 @@ import tgaHandler from "mdx-m3-viewer/dist/cjs/viewer/handlers/tga/handler";
 import { LOAD_BAR_MODEL } from "../data/loadingScreens";
 import { UI_HEIGHT, UI_WIDTH } from "../ui/fdf/layout";
 import type { DataSource } from "../vfs/types";
+import { waitForLoad } from "./loadReady";
 
 // The loading screen's ART (issue #78) — the background and the load bar, both of them real
 // MDX read out of the player's install.
@@ -170,6 +171,7 @@ export class LoadingScene {
    *  That is the whole of the update overlay's art: the game already owns a progress bar, and a
    *  second one drawn in CSS would be a second answer to what a filling bar looks like here. */
   async load(background: LoadingBackground | null): Promise<void> {
+    try {
     const bg = background ? await this.model(background.path) : null;
     // A campaign background's clip is chosen by NUMBER, not by name — one model serves a whole
     // campaign and `[LoadingScreens]` says which of its clips is this chapter's.
@@ -188,7 +190,11 @@ export class LoadingScene {
     }
 
     this.frameCamera();
-    await this.viewer.whenAllLoaded();
+    await waitForLoad(this.viewer.whenAllLoaded(), "Loading screen textures", 30_000);
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
   }
 
   /**
@@ -258,7 +264,10 @@ export class LoadingScene {
   private async model(path: string): Promise<MdxModel | null> {
     if (!this.vfs.exists(path)) return null;
     try {
-      return (await this.viewer.load(await this.vfs.read(path), this.solver)) as MdxModel ?? null;
+      return (await waitForLoad(
+        this.vfs.read(path).then((bytes) => this.viewer.load(bytes, this.solver)),
+        `Loading screen model ${path}`, 30_000,
+      )) as MdxModel ?? null;
     } catch (err) {
       console.warn(`[OpenWar3] loading screen art unavailable: ${path}`, err);
       return null;

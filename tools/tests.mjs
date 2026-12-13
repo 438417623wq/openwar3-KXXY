@@ -24,10 +24,17 @@
 
 /** @type {Record<string, Suite>} */
 export const SUITES = {
+  android: { tests: ['android-http-check.mjs', 'android-browser-session-test.mjs', 'android-auto-lr-test.mjs'] },
   // Simulation, AI, rendering helpers, data overlays, net, saves and replays.
   sim: {
     build: ["tsc -p tools/tsconfig.casc.json", "tsc -p tools/tsconfig.sim.json", "tsc -p tools/tsconfig.w3g.json"],
     tests: [
+    "map-load-recovery-test.mjs",
+    "map-load-ready-test.mjs",
+    "map-refresh-test.mjs",
+    "android-install-bridge-test.cjs",
+    "android-touch-ownership-test.mjs",
+    { file: "android-mpq-check.cjs", data: true, heap: true },
     "ios-install-bridge-test.cjs",
     "ios-gate-test.cjs",
     "ios-touch-controls-test.cjs",

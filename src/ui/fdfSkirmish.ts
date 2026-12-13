@@ -175,9 +175,11 @@ export async function mountSkirmish(
   };
 
   /** A map was picked (or its folder finished reading): reseat the player rows on it. */
+  let lastInfo: MapInfo | undefined;
   browser.onChange = () => {
     const info = browser.selected?.info;
-    if (info) {
+    if (info && info !== lastInfo) {
+      lastInfo = info;
       // A map's slots come from the map. Seat the local player in the first one a human may
       // take; a MELEE map then fills the rest with computers (pick Echo Isles, press Start, and
       // you have an opponent), while a custom map leaves its free slots OPEN — WarChasers' three
@@ -274,7 +276,7 @@ export async function mountSkirmish(
 
   function start(): void {
     const picked = browser.selected;
-    if (!picked) return;
+    if (!picked || browser.busy) return;
     const fog = visibilityFog(advanced.visibility, startsExplored(picked.info.classification.flags));
     h.onStart(picked.file, picked.info, toConfig(slots, picked.info, {
       fog,
@@ -288,7 +290,7 @@ export async function mountSkirmish(
   const dispose = screen.dispose.bind(screen);
   screen.dispose = (): void => { browser.dispose(); dispose(); };
 
-  void browser.openFolder(browser.cwd);
+  void browser.refresh();
 
   return screen;
 
@@ -298,12 +300,12 @@ export async function mountSkirmish(
     const picked = browser.selected;
     // Nothing picked yet: no map to start — nor is there anything to WATCH if the observer
     // emptied the last seat, which is a match of nobody rather than a game of computers.
-    s.setEnabled("PlayGameButton", !!picked && (!advanced.observerMode || slots.some(isSeated)));
+    s.setEnabled("PlayGameButton", !browser.busy && !!picked && (!advanced.observerMode || slots.some(isSeated)));
     // …and nothing to configure either: the options are the MATCH's, so the button that
     // opens them is dead until there is a map to play.
     s.setEnabled("MapInfoButton", !!picked);
     fillAdvanced(s);
-    if (!picked) return;
+    if (!picked || browser.busy) return;
 
     // The map names its own forces ("Forest Task Force", "Monolithic Creeps"); the frames are
     // there, this puts the names in them.

@@ -10,6 +10,8 @@ import { MapTableSource } from "../vfs/mapTables";
 import { LayeredDataSource } from "../vfs/layered";
 import { tilesetOverlay } from "../vfs/tileset";
 import { createAssetSolver, type MapFileLayer, type Solver } from "./assetSolver";
+import { LoadTimeoutError, loadFailure, waitForFrames, waitForLoad } from "./loadReady";
+import { watchMapInitialization } from "./mapInitialization";
 import { SkyDome, skyModelPath, type SkyViewer } from "./sky";
 import { CAMERA_MARGIN, CELL, cameraBoundsOf, parseW3E, playableRect, scriptMinimapFrame, type TerrainData, type WorldRect } from "../world/terrain";
 import { brushPoints, parseCellRarity, pickCell } from "./terrainBrush";
@@ -968,9 +970,13 @@ interface W3xMap {
   doodads: HideableWidget[];
   doodadsReady: boolean;
   unitsReady: boolean;
+  /** The viewer patch's required terrain load, including asynchronous failures. */
+  terrainPromise: Promise<void>;
+  terrainReady: boolean;
 }
 interface W3xViewer {
   loadedBaseFiles: boolean;
+  baseFilesPromise: Promise<void>;
   gl: WebGLRenderingContext; // the viewer's GL context, shared by the fog overlay pass
   map: W3xMap | null;
   /** UnitData + UnitUI + ItemData, merged — and the map's war3map.w3u/.w3t declarations
@@ -2242,6 +2248,7 @@ export class MapViewerScene {
   ) {
     // The menu already built a SoundBoard (and with it the page's one AudioContext) to play
     // its theme and its wind — take that same one into the match rather than opening a second.
+    try {
     this.sounds = shared ?? new SoundBoard(vfs);
     this.strings = loadCommandStrings(tables); // the console's refusal lines, out of the archive
     this.setupKeyboardLock();
@@ -2258,6 +2265,10 @@ export class MapViewerScene {
     // Decode command-card icons ahead of time (idle) so the first selection of a
     // unit/building type doesn't stall a frame decoding its whole card at once.
     this.warmIconCache();
+    } catch (error) {
+      this.dispose(); // constructor failed before create() could hand ownership to main
+      throw error;
+    }
   }
 
   /**
@@ -2296,8 +2307,9 @@ export class MapViewerScene {
 
     const baseUrls = new Map<string, string>();
     const created: string[] = [];
+    try {
     for (const path of BASE_FILES) {
-      const bytes = await vfs.read(path);
+      const bytes = await waitForLoad(vfs.read(path), `Reading required base table ${path}`);
       const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
       baseUrls.set(path, url);
       created.push(url);
@@ -2371,10 +2383,10 @@ export class MapViewerScene {
       if (typeof ev?.fetchUrl === "string" && ev.fetchUrl.startsWith("blob:")) neverRevoke.add(ev.fetchUrl);
     });
 
-    await new Promise<void>((resolve) => {
-      if (viewer.loadedBaseFiles) resolve();
-      else viewer.once("loadedbasefiles", resolve);
-    });
+    // The constructor starts these asynchronously. Waiting on its SUCCESS event alone
+    // stranded a failed table forever; the patch exposes the actual rejecting operation.
+    await waitForLoad(viewer.baseFilesPromise, "Loading required base tables");
+    if (!viewer.loadedBaseFiles) throw new Error("The viewer did not initialize its required base tables.");
 
     // The 11 base SLK tables are the one fetch class the sweep above is not trusted to own:
     // their loads begin inside the constructor, so they are not all observed by our loadstart
@@ -2392,6 +2404,12 @@ export class MapViewerScene {
     // (src/vfs/mapTables.ts); with no map on it yet it is the install.
     const tables = new MapTableSource(vfs);
     return new MapViewerScene(canvas, viewer, created, vfs, tables, loadUnitRegistry(tables), loadAbilityRegistry(tables), loadItemRegistry(tables), loadTechRegistry(tables), loadUpgradeRegistry(tables), solver, mapFiles, sounds);
+    } catch (error) {
+      for (const url of created) URL.revokeObjectURL(url);
+      // No scene has been handed to the caller yet. It owns replacing the canvas/context
+      // on failure, including when the viewer constructor itself threw.
+      throw loadFailure("Creating the map viewer", error);
+    }
   }
 
   /**
@@ -2467,8 +2485,16 @@ export class MapViewerScene {
 
   /** Load a .w3x/.w3m (raw archive bytes) and frame the camera on the whole map. */
   loadMap(bytes: Uint8Array): void {
+    this.loadAbort.abort(new Error("Map load replaced."));
+    this.loadAbort = new AbortController();
+    this.renderFailure = null;
+    this.renderedMap = null;
+    this.startHeld = true; // a required-resource wait must not advance a replay's first step
     syncCanvasSize(this.canvas);
     const archive = new MpqDataSource("map", bytes);
+    for (const path of ["war3map.w3e", "war3map.wpm"]) {
+      if (!archive.rawBytes(path)?.length) throw new Error(`The map is missing required data: ${path}.`);
+    }
     // A custom campaign's chapter: the `.w3n` around it is the second place its files are found
     // (data/customCampaigns.ts). Set before anything reads the archive.
     archive.fallback = activeCampaign()?.archive ?? null;
@@ -2510,7 +2536,7 @@ export class MapViewerScene {
     this.viewer.loadMap(bytes);
     this.repairCustomRowIds(); // …before anything asks a placed unit which type it is
     const map = this.viewer.map;
-    if (!map) return;
+    if (!map) throw new Error("The viewer did not create a map world.");
     // A PROTECTED map ships no war3mapUnits.doo (its pre-placed units come out of the script's
     // CreateAllUnits instead — jass/index.ts `placedUnitCount`), and the viewer's
     // `loadUnitsAndItems` returns on the missing file WITHOUT ever setting `unitsReady`. So
@@ -4794,7 +4820,7 @@ export class MapViewerScene {
   }
 
   async startMelee(config: MeleeConfig, onProgress?: (p: number) => void): Promise<void> {
-    if (!this.rts || !this.viewer.map) return;
+    if (!this.rts || !this.viewer.map) throw new Error("Cannot initialize melee: the required map world is missing.");
     // Resources come from the script (MeleeStartingResources), so open empty.
     const races = this.beginMatch(config, 0, 0, true);
     this.rts.enableSeeding(); // owners/teams configured → trySeed may adopt the map's units
@@ -4920,8 +4946,9 @@ export class MapViewerScene {
    *  clear, then ate the workers). So: unitsReady (every load dispatched) → promiseMap
    *  empty (every load resolved) → two more frames, for trySeed to adopt the stragglers.
    *  Capped, so a model that never resolves can't hang the match. */
-  private waitForMapUnits(onProgress?: (p: number) => void, timeoutMs = 30000): Promise<void> {
-    return this.waitForLoader(
+  private async waitForMapUnits(onProgress?: (p: number) => void, timeoutMs = 30000): Promise<void> {
+    await this.waitForRequiredMap();
+    await this.waitForLoader(
       () => !!this.viewer.map?.unitsReady && this.viewer.promiseMap.size === 0,
       timeoutMs,
       "map units",
@@ -4936,26 +4963,23 @@ export class MapViewerScene {
    *
    *  `onProgress` is fed `LoaderProgress` on every poll, which is what keeps the loading
    *  screen's bar moving through the wait rather than parked on the last milestone. */
-  private waitForLoader(
+  private async waitForLoader(
     ready: () => boolean, timeoutMs: number, what: string, onProgress?: (p: number) => void,
   ): Promise<void> {
-    return new Promise((resolve) => {
-      const t0 = performance.now();
-      const drain = onProgress ? new LoaderProgress() : null;
-      let settledFrames = 0;
-      const poll = (): void => {
+    const drain = onProgress ? new LoaderProgress() : null;
+    let settledFrames = 0;
+    try {
+      await waitForFrames(() => {
+        if (this.renderFailure) throw this.renderFailure;
         if (drain && onProgress) onProgress(drain.sample(this.viewer.promiseMap));
         settledFrames = ready() ? settledFrames + 1 : 0;
-        if (settledFrames >= 2 || performance.now() - t0 > timeoutMs) {
-          if (settledFrames < 2) console.warn(`[openwar3] ${what} still streaming after ${Math.round(timeoutMs / 1000)}s — starting anyway.`);
-          onProgress?.(1);
-          resolve();
-          return;
-        }
-        requestAnimationFrame(poll);
-      };
-      requestAnimationFrame(poll);
-    });
+        return settledFrames >= 2;
+      }, `Waiting for ${what}`, timeoutMs, this.loadAbort.signal);
+    } catch (error) {
+      if (!(error instanceof LoadTimeoutError)) throw error;
+      console.warn(`[openwar3] ${what} still streaming after ${Math.round(timeoutMs / 1000)}s — starting anyway.`);
+    }
+    onProgress?.(1);
   }
 
   /**
@@ -5030,7 +5054,11 @@ export class MapViewerScene {
     }
     let done = 0;
     await Promise.all([...models].map(async (path) => {
-      await this.viewer.load(path, this.solver).catch(() => undefined);
+      await waitForLoad(this.viewer.load(path, this.solver), `Preloading model ${path}`, 20_000, this.loadAbort.signal)
+        .catch((error) => {
+          if (this.loadAbort.signal.aborted) throw error;
+          console.warn("[openwar3] optional model preload skipped:", error);
+        });
       onProgress(DRAIN_SHARE + (ROSTER_SHARE * ++done) / models.size);
     }));
     await this.waitForLoader(
@@ -5200,7 +5228,7 @@ export class MapViewerScene {
    *      first live use of the trigger engine on the real script. Best-effort: a
    *      script problem must never abort the match. */
   async startCustom(config: MeleeConfig, onProgress?: (p: number) => void): Promise<void> {
-    if (!this.rts || !this.viewer.map) return;
+    if (!this.rts || !this.viewer.map) throw new Error("Cannot initialize the custom map: the required map world is missing.");
     // Custom maps get their starting resources from triggers (not the melee default),
     // so seed empty stashes; the map's own script grants gold/lumber where it wants.
     const races = this.beginMatch(config, 0, 0);
@@ -6450,11 +6478,7 @@ export class MapViewerScene {
   private async preloadScriptHost(): Promise<void> {
     if (!this.mapArchive) return;
     if (!this.mapArchive.exists("war3map.lua") && !this.mapArchive.exists("scripts\\war3map.lua")) return;
-    try {
-      await preloadLuaHost();
-    } catch (err) {
-      console.warn("[lua] the Lua front end could not be loaded — this map will run with no triggers:", err);
-    }
+    await waitForLoad(preloadLuaHost(), "Loading the Lua script host", 60_000, this.loadAbort.signal);
   }
 
   /**
@@ -6483,7 +6507,8 @@ export class MapViewerScene {
   }
 
   private runMapScript(opts: { melee: boolean; races?: Map<number, PlayableRace>; slots: SlotConfig[]; restore?: boolean }): MapScriptEngine | null {
-    if (!this.mapArchive) return null;
+    if (!this.mapArchive) throw new Error("Cannot initialize the map script without its archive.");
+    let finishInitialization: (() => void) | undefined;
     try {
       const lobby = {
         slots: opts.slots.map((s) => ({
@@ -6542,6 +6567,7 @@ export class MapViewerScene {
         // the interpreter itself (ChooseRandomItem draws from its seeded RNG — 7.18).
         onBoot: (e) => {
           this.mapScript = e;
+          finishInitialization = watchMapInitialization(e, opts.restore);
           // A computer the map seats on an AI script of its OWN (`StartMeleeAI(p, "war3mapImported\\…ai")`
           // — src/ai/scriptAi.ts) runs it in a VM of its own on the install's common.j + common.ai,
           // calling the same engine table as this one. The file is the map's import, else the
@@ -6610,7 +6636,12 @@ export class MapViewerScene {
           }
         },
       });
-      if (!engine) return null;
+      if (!engine) {
+        if (opts.melee) return null; // scriptless melee retains its existing roster fallback
+        throw new Error("The custom map has no readable war3map.j or war3map.lua script.");
+      }
+      finishInitialization?.();
+      finishInitialization = undefined;
       this.mapScript = engine; // pumped each tick (timers + region + death/damage/attack events — 7.4b/c)
       // What the script hears from a PLAYER is a replay input (game/replay.ts).
       engine.interp.inputTap = (e) => {
@@ -6628,8 +6659,15 @@ export class MapViewerScene {
       );
       return engine;
     } catch (err) {
-      console.warn("[jass] map script failed (non-fatal):", err);
-      return null;
+      // Restore the temporary observer without replacing the first failure with a later
+      // diagnostic from a thread that was already being unwound.
+      try { finishInitialization?.(); } catch { /* retain err */ }
+      finishInitialization = undefined;
+      // A custom map is its initialization script. A syntax error or killed init must
+      // reach the same visible failure path as unreadable terrain, not an empty match.
+      throw loadFailure("Initializing the map script", err);
+    } finally {
+      finishInitialization?.();
     }
   }
 
@@ -19200,6 +19238,7 @@ export class MapViewerScene {
       canvas: `${this.canvas.width}x${this.canvas.height}`,
     });
     const frame = (t: number) => {
+      try {
       const dt = this.last ? t - this.last : 1000 / 60;
       this.last = t;
       this.lastFrameAt = t;
@@ -19864,6 +19903,13 @@ export class MapViewerScene {
       // …and the frame is closed out: every span above is now this frame's split, which is
       // what a spike record carries (src/dev/perfLog.ts).
       perfLog.frame(dt);
+      if (this.viewer.map?.terrainReady) this.renderedMap = this.viewer.map;
+      } catch (error) {
+        this.renderFailure = loadFailure("Drawing the map", error);
+        this.raf = 0;
+        console.error("[mapviewer] frame failed:", this.renderFailure);
+        return;
+      }
       this.raf = requestAnimationFrame(frame);
     };
     this.raf = requestAnimationFrame(frame);
@@ -19904,6 +19950,7 @@ export class MapViewerScene {
    *  `cine-on` still on the body so the menu had no cursor. */
   dispose(): void {
     this.disposed = true;
+    this.loadAbort.abort(new Error("The map scene was disposed."));
     setGamepadHost(null); // the pad's match actions die with the match
     setAndroidMatch(null);
     setMouseConfine(false); // …and the pointer is the OS's again
@@ -21734,6 +21781,33 @@ export class MapViewerScene {
   /** Set by `dispose`. Background work that outlives the frame loop (the idle icon warm)
    *  checks it: the scene is gone and anything it produces now would never be freed. */
   private disposed = false;
+  /** Loader bookkeeping only — not simulation state, never written into a save. */
+  private loadAbort = new AbortController();
+  private renderFailure: Error | null = null;
+  private renderedMap: W3xMap | null = null;
+
+  /** Required world data, unlike the optional models the 30-second streaming gate may skip. */
+  async waitForRequiredMap(): Promise<void> {
+    const map = this.viewer.map;
+    if (!map || !this.rts) throw new Error("The map has no initialized simulation world (terrain/pathing data required).");
+    await waitForLoad(map.terrainPromise, "Loading required map terrain", 60_000, this.loadAbort.signal);
+    if (!map.terrainReady) throw new Error("The map terrain did not become ready.");
+    if (this.renderFailure) throw this.renderFailure;
+    if (this.viewer.gl.isContextLost()) throw new Error("The graphics context was lost while loading the map.");
+  }
+
+  /** Called with the loading screen still up. A browser animation tick is not proof that
+   * the world drew: a thrown render callback stops its own frame loop. */
+  async waitForInitialRender(): Promise<void> {
+    await this.waitForRequiredMap();
+    const map = this.viewer.map;
+    this.renderedMap = null; // require a frame AFTER setup, not the terrain-only preview
+    await waitForFrames(() => {
+      if (this.renderFailure) throw this.renderFailure;
+      if (this.viewer.gl.isContextLost()) throw new Error("The graphics context was lost before the map's first frame.");
+      return this.renderedMap === map;
+    }, "Drawing the map's first frame", 30_000, this.loadAbort.signal);
+  }
 
   /**
    * A skip in flight: seconds since ESC, and whether the event has gone out yet. Null when

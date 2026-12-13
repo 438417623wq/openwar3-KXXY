@@ -46,3 +46,14 @@ electron/main-legacy.cjs
 # Claude Code's local files (the agent guide is AGENTS.md)
 .claude/
 CLAUDE.md
+
+# Android build outputs and local reference checkout (never shipped).
+.reference-win-war3/
+.android-qa/
+.pnpm-store/
+android/.gradle/
+android/local.properties
+android/**/build/
+android/app/src/main/assets/web/
+*.jks
+*.keystore

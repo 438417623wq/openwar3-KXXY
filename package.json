@@ -9,6 +9,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "android:build": "node tools/android-build.mjs",
     "prepare": "husky",
     "dev": "vite",
     "dev:log": "node tools/dev-log.mjs",

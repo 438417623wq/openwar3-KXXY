@@ -6,6 +6,7 @@ import { installMaps, type PickedInstall } from "../assets/opfs";
 import { checkVersion, UnsupportedBuildError, unsupportedMpqMessage } from "./version";
 import { setCustomKeys } from "../data/customKeys";
 import { setMapWriter } from "../assets/downloadedMaps";
+import { setNativeMapFallbacks } from "../assets/mapCatalog";
 import { EditionDataSource } from "./edition";
 import { PatchDataSource } from "./patch";
 import { DerivedArtDataSource } from "./derivedArt";
@@ -63,6 +64,7 @@ export async function loadProfile(
   setMapWriter(install.saveMap ?? null, install.askMapWrite ?? null);
 
   const maps = installMaps(install.files);
+  setNativeMapFallbacks(new Map());
 
   // Both storages are handed out through the EDITION overlay (src/vfs/edition.ts): while the
   // client is on Reign of Chaos, an object table with a `Melee_V0\` twin reads the twin. Wrapped
@@ -107,7 +109,9 @@ export async function loadProfile(
     // A 1.31 store carries its maps INSIDE (vfs/casc.ts `storeMaps`) and its folder has no
     // `Maps\` of its own when only the store was kept. A loose file of the same name
     // wins, as the player's own folder always does.
-    for (const [key, file] of casc.storeMaps()) {
+    const storeMaps = casc.storeMaps();
+    setNativeMapFallbacks(storeMaps);
+    for (const [key, file] of storeMaps) {
       if (![...maps.keys()].some((k) => k.toLowerCase() === key.toLowerCase())) maps.set(key, file);
     }
     const flavour = `casc-${version ?? "unknown"}${!edits ? "" : build === "1.31.1" ? "-downgraded" : "-normalized"}`;

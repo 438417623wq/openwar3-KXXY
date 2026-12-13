@@ -1,5 +1,26 @@
 # The Android app
 
+## KXXY APK (this fork)
+
+The KXXY launcher is still `dev.openwar3.android.MainActivity`: **开始游戏** opens the upstream
+Capacitor game in `GameActivity`, while **使用浏览器打开** starts the existing loopback service.
+Both use the **same** `assets/public` bundle. Keep `dev.openwar3.android` (`.dev` for a debug
+build) and the WebView origin `https://appassets.androidplatform.net` stable across upgrades.
+Existing imported MPQs stay in place and are read in slices; supported CASC installs are served
+from the granted tree. Neither the APK nor the loopback service supplies the game files.
+
+The native floating ball and its browser counterpart own touch input in these two hosts; other
+mobile browsers use the upstream controls described below. The six schemes and their sources
+are documented in [android/CONTROLS-SOURCE.md](../android/CONTROLS-SOURCE.md).
+
+`pnpm android:build` builds `release/OpenWar3-KXXY-<version>-android-debug.apk`. A release uses
+`pnpm dist:android` and the **fork's** `android/kxxy-keystore.properties` or `KXXY_KEYSTORE_FILE`,
+`KXXY_KEYSTORE_PASSWORD`, `KXXY_KEY_ALIAS` and `KXXY_KEY_PASSWORD`. The fork does **not** check for
+or install the official APK. The upstream package ID, updater and signing instructions below are
+reference information about upstream, not release credentials or instructions for KXXY.
+
+## Upstream Android app
+
 OpenWar3 on Android is the same `dist/` the desktop app serves, in Android's own WebView, wrapped
 by [Capacitor](https://capacitorjs.com). It is a sideloaded APK — not a store app — that finds the
 player's Warcraft III folder once, keeps our files in the app's private storage, and updates itself
