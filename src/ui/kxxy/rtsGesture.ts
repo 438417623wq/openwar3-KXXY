@@ -1,4 +1,4 @@
-/** KXXY 07a8f7c9 RtsGestureListener: fast drag pans, stationary hold arms selection.
+/** KXXY 0.5.921 RtsGestureListener (ported from 07a8f7c9, unchanged): fast drag pans, stationary hold arms selection.
  * The original contact is immutable: neither a jitter nor the arm timer moves it.
  */
 export class RtsGesture {
@@ -17,7 +17,7 @@ export class RtsGesture {
   }
 }
 
-/** KXXY 7625b804, GestureRecognizer.twoFingerMoved/up and TouchSettings.defaults.
+/** KXXY 0.5.921, GestureRecognizer.twoFingerMoved/up and TouchSettings.defaults.
  * All distances here are CSS px (the donor's dp, not framebuffer pixels). */
 export const AUTO_SLOP = 10;
 export class AutoPair {

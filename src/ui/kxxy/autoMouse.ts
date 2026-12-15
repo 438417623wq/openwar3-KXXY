@@ -1,4 +1,4 @@
-// KXXY 7625b804, AGPL-3.0: AutoMouseResolver and MeleeUIInput's read of the
+// KXXY 0.5.921 (62305762), AGPL-3.0: AutoMouseResolver and MeleeUIInput's read of the
 // selection. This chooses a MOUSE BUTTON; it does not select anything or issue an order.
 import type { RtsController } from '../../game/rts';
 import { isOffField, type SimUnit, type SimWorld } from '../../sim/world';

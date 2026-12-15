@@ -1,4 +1,4 @@
-/* KXXY 7625b804's schemeCardGrid: two rows of three, caption above its description. */
+/* KXXY 0.5.921's schemeCardGrid: two rows of three, caption above its description. */
 .kxxy-mode-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .kxxy-mode-grid button{text-align:start;min-width:0}
 .kxxy-mode-grid button small{display:block;font-size:10px;margin-top:3px;color:#a6bbb9}
@@ -16,6 +16,9 @@
 .kxxy-button.teal{border-color:var(--teal);color:#d9f4ff}.kxxy-button.slate{border-color:var(--slate);background:#142131e6;color:#d9f2ff}
 .kxxy-button.attack{background:#4d1919f0;border:2px solid var(--gold);font-size:2.1vh;color:#ffeba8}
 .kxxy-button.skill{border:2px solid var(--gold)}.kxxy-button.item{border:1px solid #8a9eada8;border-radius:.6vh;background-size:cover}
+.kxxy-button.lol{border-radius:50%;font-weight:700;font-size:2.2vh;background:#10202af0}
+.kxxy-button.itemorb{border-radius:50%;background-size:cover;border:2px solid var(--teal)}
+.kxxy-button.learnbadge{border-radius:50%;background:#b9221ff0;border:1px solid #ffb0a0;color:#fff;font-weight:700;font-size:1.5vh;padding:0}
 .kxxy-button.unavailable{opacity:.45}.kxxy-button.pressed,.kxxy-button:active{transform:scale(.94);box-shadow:0 0 1vh #edbf5777}
 .kxxy-button.learn{background:var(--gold);color:#141414;font-size:2.6vh}.kxxy-button.autocast{font-size:1.8vh}
 .kxxy-button.joystick{border-color:#edbf5794;background:#0d141c6b;overflow:visible}.kxxy-button.joystick i{position:absolute;left:32.5%;top:32.5%;width:35%;height:35%;background:#edbf57bd;border:1px solid #fff2c7e6;border-radius:50%}

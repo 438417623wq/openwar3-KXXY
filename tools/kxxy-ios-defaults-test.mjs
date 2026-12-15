@@ -52,9 +52,9 @@ const generated = {};
 new Function('exports', js)(generated);
 const { IOS_BALL_MARKS: marks, IOS_BROWSER_SNAPSHOT: snapshot, IOS_CONTROL_ICONS: icons } = generated;
 
-// The six schemes are the state's own union (src/ui/kxxy/state.ts), each with the native ball's glyph.
-const schemes = [...read('src/ui/kxxy/state.ts').matchAll(/scheme: ((?:'[^']+'(?: \| )?)+);/g)][0][1].match(/'([^']+)'/g).map(name => name.slice(1, -1));
-assert.equal(schemes.length, 6);
+// The six schemes are the state's own list (src/ui/kxxy/state.ts), each with the native ball's glyph.
+const schemes = read('src/ui/kxxy/state.ts').match(/export const SCHEMES: readonly Scheme\[\] = \[([^\]]+)\]/)[1].match(/'([^']+)'/g).map(name => name.slice(1, -1));
+assert.deepEqual(schemes, ['Mouse', 'Touch', 'RTS', 'Rpg', 'AutoLR', 'Custom']);
 assert.deepEqual(Object.keys(marks).sort(), [...schemes].sort(), 'one ball mark per scheme');
 assert.deepEqual(Object.keys(SCHEME_MARKS).sort(), [...schemes].sort());
 const svg = (url, what) => {
@@ -68,7 +68,8 @@ const svg = (url, what) => {
   return drawing;
 };
 for (const [scheme, url] of Object.entries(marks)) svg(url, `the ${scheme} ball mark`);
-assert.equal(new Set(Object.values(marks)).size, 6, 'the six marks are six different drawings');
+assert.equal(new Set(Object.values(marks)).size, new Set(Object.values(SCHEME_MARKS)).size, 'different glyphs are different drawings (RPG and LOL share the rpg shield, RtsIcons.markName)');
+assert.equal(marks.Rpg, marks.Custom, 'CUSTOM draws RtsIcons\' "rpg" mark');
 
 // A fresh install's controls: inside the ranges the state allows (state.ts), in a sane shape.
 const state = read('src/ui/kxxy/state.ts');
@@ -83,11 +84,35 @@ assert.equal(typeof snapshot.right, 'boolean');
 for (const [key, value] of Object.entries(snapshot)) {
   if (typeof value === 'number') assert.ok(Number.isFinite(value), `state.${key} is a number`);
 }
-assert.deepEqual(Object.keys(snapshot.rpgLayout.modules).length, 17, 'RpgHudLayout\'s 17 modules');
-assert.deepEqual(snapshot.rpgLayout.commands.map(command => command.id), ['cmd_hg', 'cmd_qb', 'cmd_esc', 'cmd_cx']);
-const customs = snapshot.rpgCustomCommands.split(',');
-for (const command of snapshot.rpgLayout.commands) assert.ok(command.c === '__ESC__' || customs.includes(command.c), `RPG command ${command.id} types "${command.c}", one of the player's own commands`);
-for (const module of Object.values(snapshot.rpgLayout.modules)) assert.deepEqual(Object.keys(module), ['dx', 'dy', 's', 'a', 'v']);
+assert.equal(Object.keys(snapshot.rpgLayout.modules).length, 30, 'RpgHudLayout.allModuleIds() 0.5.921: 30 modules');
+assert.equal(snapshot.rpgLayout.v, 2, 'RpgHudLayout.write emits v:2');
+assert.deepEqual(snapshot.rpgLayout.commands, [], 'defaultLayout() carries no built-in commands since 0.5.921');
+assert.deepEqual(snapshot.rpgLayout.learning, { pageSize: 4, direction: 0, spacing: 0.12, autoOpen: true }, 'LearningConfig defaults');
+const MODULE_KEYS = ['dx', 'dy', 's', 'w', 'h', 'a', 'v'];
+for (const module of Object.values(snapshot.rpgLayout.modules)) assert.deepEqual(Object.keys(module), MODULE_KEYS);
+assert.deepEqual(Object.keys(snapshot.customRpgLayout.modules).length, 30, 'LOL has its own 30-module layout');
+for (const module of Object.values(snapshot.customRpgLayout.modules)) assert.deepEqual(Object.keys(module), MODULE_KEYS);
+const hidden = Object.entries(snapshot.customRpgLayout.modules).filter(([, module]) => !module.v).map(([id]) => id).sort();
+assert.deepEqual(hidden, ['hold', 'itemSkills', 'passiveBar', 'stop'], 'RpgHudLayout.lolDefaultLayout hides stop/hold/itemSkills/passiveBar');
+for (const id of ['combat', 'inventory', 'skill1', 'skill2', 'skill3', 'skill4', 'skillG', 'skillC', 'skillF', 'skillD']) {
+  assert.equal(snapshot.customRpgLayout.modules[id].v, true, `LOL keeps ${id} visible`);
+}
+assert.deepEqual(Object.keys(snapshot.profiles).sort(), ['AutoLR', 'Custom', 'RTS', 'Rpg'], 'one ModeProfile per enhanced scheme');
+for (const [name, profile] of Object.entries(snapshot.profiles)) {
+  assert.equal(profile.groupBarVisible, true, `${name} group bar default`);
+  assert.equal(profile.shiftVisible, true, `${name} shift default`);
+  assert.equal(profile.keyLayerVisible, name !== 'Rpg' && name !== 'Custom', `${name} key layer default (RPG/CUSTOM off)`);
+  assert.equal(profile.healthBars, true);
+  assert.equal(profile.damageFloatText, true);
+  assert.ok(Array.isArray(profile.healthBarColors) && profile.healthBarColors.length === 4);
+  for (const row of profile.healthBarColors) {
+    assert.equal(row.length, 3, `${name} has three health-bar stops`);
+    for (const color of row) assert.ok(Number.isInteger(color) && color >= -2147483648 && color <= 4294967295, `${name} health bar colour is an ARGB int`);
+  }
+}
+assert.deepEqual(snapshot.customSkillKeys, [45, 51, 33, 46, 35, 31, 34, 32], 'LolCommandGrid.keys(): Q W E R G C F D');
+assert.deepEqual(snapshot.rpgZoomPresets, [0.65, 1, 1.65, 2.2, 3]);
+assert.equal(snapshot.minimapCreeps, true);
 
 // The catalog: one entry per action, every key a libGDX key, every icon one of the pictures.
 const KEYS = JSON.parse(read('tools/kxxy-input-keys.json')).keys;

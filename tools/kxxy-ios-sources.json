@@ -20,51 +20,59 @@
   "java": [
     {
       "file": "android/controls-source/java/com/etheller/warsmash/input/touch/RtsKeyCatalog.java",
-      "sha256": "e7a4cf69d6a915be7d33c6d665bfc0476cbd65622ff1f51a83f5c555b771d987"
+      "sha256": "56624cd715da085c810f1c4ca80045ce757e0d62d453daed94ac472bd0b70bba"
     },
     {
       "file": "android/controls-source/java/com/etheller/warsmash/input/touch/RtsKeyBinding.java",
-      "sha256": "2e92b90141076ccf3e004e0865ce44c8ba51102479a00e1c0e5642e43030d3c7"
+      "sha256": "5e071fc0d0387f7978f19e40b30de6adc7c7d95e5fbdde741e6c8726337adf7d"
     },
     {
       "file": "android/controls-source/java/com/etheller/warsmash/input/touch/RtsKeySkin.java",
-      "sha256": "74b851c4e373e247832bc12f285f614adea72525140c7230b36881fe51bd4f58"
+      "sha256": "c84275358de25a03b296a9e116d9d27ec360f066c98df306e4b9391f8ca1a307"
     },
     {
       "file": "android/controls-source/java/com/etheller/warsmash/input/touch/RtsKeyLayout.java",
-      "sha256": "1da93ea5f833031c8d6513d8433175a0bdaf7f48dfdee117421c2abc2e04e8de"
+      "sha256": "60905c1f87b166a8ed2c5cb493734d839ebfb78337f892971bca712e3a208641"
     },
     {
       "file": "android/controls-source/java/com/etheller/warsmash/input/touch/RtsLayoutBook.java",
-      "sha256": "69ff27c311d0558b9c36571bcd25cac34a7ce59ba1dc71fafbc6ea777b4a20ce"
+      "sha256": "6d1151fa8a57f5b380882d2b7eb40af8c8dc54d5322786d7407139ffdef7bb35"
     },
     {
       "file": "android/controls-source/java/com/etheller/warsmash/input/touch/RtsOverlayState.java",
-      "sha256": "15b8d29727c7a657b36e193a8afb1996e827c6482c56489e006f955fe33441a5"
+      "sha256": "f69ceca713a78fc73fd3da2068dd6b2f2b6c8c0dfbda134dede4e2d73ba92d19"
     },
     {
       "file": "android/controls-source/java/com/etheller/warsmash/input/touch/ControlScheme.java",
-      "sha256": "7f4d12b350df641c296ebfe17228b7fdcb6f22d59d724ff786f28e14eae4303f"
+      "sha256": "16e60ab251c79ae1d064e53a0654e6a12102ffb2d66b05622cb00d6cc1fa3e09"
     },
     {
       "file": "android/controls-source/java/com/etheller/warsmash/input/touch/RpgHudLayout.java",
-      "sha256": "a8eb98aedfec069c1b7124b799907b75a3bd4ee9af782790348c81bef297acf9"
+      "sha256": "ebaca6793aa3837ce25655a9cc8c03cbb27ba6e9e0458c5c5292fafd03eb145c"
+    },
+    {
+      "file": "android/controls-source/java/com/etheller/warsmash/input/touch/RpgHealthBarPalette.java",
+      "sha256": "9b9645985322abd850b3821175cd344999ed455e8610665dba7816590448c412"
+    },
+    {
+      "file": "android/controls-source/java/com/etheller/warsmash/input/touch/LolCommandGrid.java",
+      "sha256": "fca2491c9cf41810fab4fca497df36e85b70ba40dda5cf031e300d73eebe73b6"
     },
     {
       "file": "android/controls-source/java/com/etheller/warsmash/android/RtsIcons.java",
-      "sha256": "873732781de11562c481adcbbb3d892c7fcd1be4d41a5b1842a481f854f7e61f"
+      "sha256": "275c371a30b1f7302ae1ef968638213c5a532b1eb24efcda534882a15ca27552"
     },
     {
       "file": "android/controls-source/java/com/etheller/warsmash/android/RtsOverlaySettings.java",
-      "sha256": "88fcc5e749965a252cbaef2bf5571a1d0f164c0e783873b57d8e0b2fcf9d5471"
+      "sha256": "38d5e466a65b84d8398ebde75031735fc3dff3318f3b0aaecc1ed4dbe9cf948b"
     },
     {
       "file": "android/controls-source/java/com/etheller/warsmash/viewer5/handlers/w3x/ui/GameOptions.java",
-      "sha256": "76d40dd430deb427ae6d75e0f21ba544e515aba0829baab1d46caf2c6a465c66"
+      "sha256": "62bcf88020e427c79562ad80aefe820551af7f46decc296f5cb8224afb8214f0"
     },
     {
       "file": "android/controls-source/java/com/etheller/warsmash/android/KxxyControls.java",
-      "sha256": "5313e66ec7c086ec583e7f582ea77dcaab076c067e3f33ab7b97ccaf310e2e66"
+      "sha256": "55605556e6076ca129f1deed4e0a0c2a9ff20813c82ee6a1d3092599e46a525f"
     }
   ],
   "libgdx": {

@@ -349,6 +349,8 @@ final class RtsCombo extends LinearLayout {
 	private final TextView value;
 	private final LinearLayout box;
 	private String[] options = new String[0];
+	/** Choices that are shown but cannot be taken: the list says why a key has no other way to behave. */
+	private int[] disabled = new int[0];
 	private int selected;
 	private Listener listener;
 	private PopupWindow popup;
@@ -413,8 +415,22 @@ final class RtsCombo extends LinearLayout {
 		this.value.setText(this.options.length == 0 ? "—" : this.options[this.selected]);
 	}
 
+	/** Marks choices as read-only, for the ones the current key has no use for; they are drawn dimmed. */
+	void setDisabledOptions(final int... indexes) {
+		this.disabled = (indexes == null) ? new int[0] : indexes;
+	}
+
+	boolean isDisabled(final int index) {
+		for (final int blocked : this.disabled) {
+			if (blocked == index) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	void setSelected(final int index) {
-		if (index == this.selected) {
+		if ((index == this.selected) || isDisabled(index)) {
 			return;
 		}
 		setSelectedQuietly(index);
@@ -442,19 +458,23 @@ final class RtsCombo extends LinearLayout {
 		list.setOrientation(VERTICAL);
 		for (int i = 0; i < this.options.length; i++) {
 			final int index = i;
+			final boolean blocked = isDisabled(index);
 			final TextView row = new TextView(getContext());
 			row.setText(this.options[i]);
 			row.setTextSize(13);
 			row.setSingleLine(true);
-			row.setTextColor(index == this.selected ? RtsEditorTheme.ACCENT : RtsEditorTheme.INK);
-			row.setTypeface(index == this.selected ? android.graphics.Typeface.DEFAULT_BOLD
+			row.setTextColor(blocked ? 0xFFAEB8BC : (index == this.selected ? RtsEditorTheme.ACCENT : RtsEditorTheme.INK));
+			row.setTypeface(!blocked && (index == this.selected) ? android.graphics.Typeface.DEFAULT_BOLD
 					: android.graphics.Typeface.DEFAULT);
 			row.setPadding(px(10), 0, px(10), 0);
 			row.setGravity(Gravity.CENTER_VERTICAL);
-			row.setOnClickListener(v -> {
-				dismiss();
-				setSelected(index);
-			});
+			row.setEnabled(!blocked);
+			if (!blocked) {
+				row.setOnClickListener(v -> {
+					dismiss();
+					setSelected(index);
+				});
+			}
 			list.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(38)));
 		}
 		scroll.addView(list);

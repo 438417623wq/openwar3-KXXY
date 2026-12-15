@@ -105,6 +105,7 @@ final class RtsKeyEditor extends ScrollView {
 	private RtsCombo displayCombo;
 	private TextView iconNote;
 	private RtsCombo triggerCombo;
+	private TextView triggerNote;
 	private LinearLayout holdGroup;
 	private RtsSlider holdSlider;
 	private RtsIconButton closeButton;
@@ -636,12 +637,26 @@ final class RtsKeyEditor extends ScrollView {
 			if ((this.binding == null) || this.loading) {
 				return;
 			}
-			this.binding.setTrigger(RtsKeyBinding.Trigger.values()[index]);
+			final RtsKeyBinding.Trigger trigger = RtsKeyBinding.Trigger.values()[index];
+			if (!RtsKeyBinding.triggerAllowed(this.binding.action, trigger)) {
+				// The list greys these out, so this only guards a stray call: the key keeps the trigger it had.
+				combo.setSelectedQuietly(this.binding.effectiveTrigger().ordinal());
+				return;
+			}
+			this.binding.setTrigger(trigger);
 			refresh();
 			this.host.onKeyChanged();
 			this.host.onResized();
 		});
 		addRow(this.triggerCombo);
+
+		// What the trigger choice means for this kind of key, said on the card: an unlit choice would otherwise leave
+		// the player guessing why a digit cannot be locked or a modifier does nothing on a tap.
+		this.triggerNote = new TextView(getContext());
+		this.triggerNote.setTextColor(RtsEditorTheme.INK_DIM);
+		this.triggerNote.setTextSize(10);
+		this.triggerNote.setPadding(0, px(5), 0, 0);
+		this.body.addView(this.triggerNote);
 
 		this.holdGroup = new LinearLayout(getContext());
 		this.holdGroup.setOrientation(LinearLayout.VERTICAL);
@@ -901,6 +916,12 @@ final class RtsKeyEditor extends ScrollView {
 		final boolean wasLoading = this.loading;
 		this.loading = true;
 		try {
+			// A layout made by an older build may lock a group key or tap a modifier, which does nothing. The card
+			// shows the trigger the key will really use, and writes it back so the layout says the same.
+			if (!RtsKeyBinding.triggerAllowed(this.binding.action, this.binding.trigger)) {
+				this.binding.setTrigger(RtsKeyBinding.defaultTrigger(this.binding.action));
+				this.host.onKeyChanged();
+			}
 			this.preview.setBinding(this.binding);
 			refreshPreview();
 			final String family = familyOf(this.binding.action);
@@ -940,13 +961,22 @@ final class RtsKeyEditor extends ScrollView {
 			if (showsIcons()) {
 				this.iconPage.bind(this.binding);
 			}
-			this.triggerCombo.setSelectedQuietly(this.binding.trigger.ordinal());
-			final boolean waits = this.binding.trigger == RtsKeyBinding.Trigger.LONG_PRESS;
+			this.triggerCombo.setSelectedQuietly(this.binding.effectiveTrigger().ordinal());
+			this.triggerCombo.setDisabledOptions(blockedTriggers(this.binding.action));
+			this.triggerNote.setVisibility(triggerNoteText(this.binding.action).isEmpty() ? GONE : VISIBLE);
+			this.triggerNote.setText(triggerNoteText(this.binding.action));
+			final boolean waits = this.binding.effectiveTrigger() == RtsKeyBinding.Trigger.LONG_PRESS;
 			this.holdGroup.setVisibility(waits ? VISIBLE : GONE);
 			this.holdSlider.setValueQuietly(this.binding.holdMs);
 			String detail = RtsKeyCatalog.describe(this.binding.action);
 			if (isInstant(this.binding.action)) {
-				detail = detail + " · 按下就发，无法锁定";
+				detail = detail + " · 按下就发";
+			}
+			else if (RtsKeyBinding.isGroupAction(this.binding.action)) {
+				detail = detail + " · 空按选中，Ctrl 覆盖，Shift 加入";
+			}
+			else if (RtsKeyBinding.isModifier(this.binding.action)) {
+				detail = detail + " · 点一下按住，再点一下松开";
 			}
 			this.caption.setText(detail);
 		}
@@ -958,6 +988,39 @@ final class RtsKeyEditor extends ScrollView {
 
 	private static boolean isInstant(final String action) {
 		return RtsKeyBinding.isInstant(action);
+	}
+
+	/** The trigger choices this key has no use for, so the list can grey them instead of hiding what exists. */
+	private static int[] blockedTriggers(final String action) {
+		final RtsKeyBinding.Trigger[] triggers = RtsKeyBinding.Trigger.values();
+		int count = 0;
+		for (final RtsKeyBinding.Trigger trigger : triggers) {
+			if (!RtsKeyBinding.triggerAllowed(action, trigger)) {
+				count++;
+			}
+		}
+		final int[] blocked = new int[count];
+		int at = 0;
+		for (final RtsKeyBinding.Trigger trigger : triggers) {
+			if (!RtsKeyBinding.triggerAllowed(action, trigger)) {
+				blocked[at++] = trigger.ordinal();
+			}
+		}
+		return blocked;
+	}
+
+	/** Why the greyed trigger is greyed, in the words the key's own job uses. */
+	private static String triggerNoteText(final String action) {
+		if (RtsKeyBinding.isGroupAction(action)) {
+			return "编队键按一下发一次：空按选中该队，加 Ctrl 覆盖，加 Shift 加入，不能锁定。";
+		}
+		if (RtsKeyBinding.isModifier(action)) {
+			return "修饰键只有锁定才有用：点一下按住，再点一下松开；点按和延时都发不出按住的状态。";
+		}
+		if (isInstant(action)) {
+			return "鼠标键按下就发，没有可锁定的东西。";
+		}
+		return "";
 	}
 
 	private void refreshPreview() {

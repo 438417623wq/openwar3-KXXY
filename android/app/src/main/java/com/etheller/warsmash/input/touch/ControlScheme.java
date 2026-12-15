@@ -6,8 +6,7 @@ package com.etheller.warsmash.input.touch;
  * fingers and the pen mean on every platform; a real mouse and keyboard keep working the same under every scheme.
  */
 public enum ControlScheme {
-	// AutoLR is a standalone finger scheme in KXXY 7625b804, not a native Touch sublayout.
-	MOUSE_KEYBOARD("Mouse"), TOUCH("Touch"), RTS("RTS"), MOBA("Moba"), RPG("Rpg"), AUTO_LR("AutoLR");
+	MOUSE_KEYBOARD("Mouse"), TOUCH("Touch"), RTS("RTS"), RPG("Rpg"), AUTO_LR("AutoLR"), CUSTOM("Custom");
 
 	public final String iniValue;
 
@@ -20,9 +19,14 @@ public enum ControlScheme {
 		return this != MOUSE_KEYBOARD;
 	}
 
-	/** Whether raw finger events are routed to an on-screen mobile control HUD (MOBA or RPG). */
+	/** Whether raw finger events are routed to an on-screen RPG HUD. */
 	public boolean usesMobileControls() {
-		return (this == MOBA) || (this == RPG);
+		return isRpgLike();
+	}
+
+	/** RPG and CUSTOM share engine controls while retaining independent layouts and key profiles. */
+	public boolean isRpgLike() {
+		return (this == RPG) || (this == CUSTOM);
 	}
 
 	/** Upstream touch layouts are sublayouts of native touch, never of the custom controllers. */
@@ -30,8 +34,17 @@ public enum ControlScheme {
 		return this == TOUCH;
 	}
 
+	/** Old releases stored this mode in both warsmash.ini and Android overlay preferences. */
+	public static boolean isLegacyMoba(final String value) {
+		return (value != null) && "Moba".equalsIgnoreCase(value.trim());
+	}
+
 	/** @return the scheme the text names, or the fallback for a missing or unknown value */
 	public static ControlScheme parse(final String value, final ControlScheme fallback) {
+		if (value != null && "LOL".equalsIgnoreCase(value.trim())) return CUSTOM;
+		if (isLegacyMoba(value)) {
+			return RPG;
+		}
 		if (value != null) {
 			for (final ControlScheme scheme : values()) {
 				if (scheme.iniValue.equalsIgnoreCase(value.trim())) {

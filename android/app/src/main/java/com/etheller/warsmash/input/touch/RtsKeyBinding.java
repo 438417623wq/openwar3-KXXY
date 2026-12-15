@@ -174,13 +174,50 @@ public final class RtsKeyBinding {
 
 	/** Whether a button of this trigger can stay down after the finger lifts. */
 	public boolean canLock(final String action) {
-		return (this.trigger == Trigger.LATCH) && !isInstant(action);
+		return (this.trigger == Trigger.LATCH) && isLockable(action);
 	}
 
 	/** A mouse button or the left/right switch happens at once, so there is nothing for a lock to hold. */
 	public static boolean isInstant(final String action) {
 		return MOUSE_LEFT.equals(action) || MOUSE_RIGHT.equals(action) || MOUSE_MIDDLE.equals(action)
 				|| TOGGLE_LR.equals(action);
+	}
+
+	/** A control group button presses its digit once; holding the digit down does nothing a second time. */
+	public static boolean isGroupAction(final String action) {
+		return (action != null) && action.startsWith(GROUP_PREFIX);
+	}
+
+	/** Whether a key of this action can be held down at all: a click is over at once, and a digit has nothing to hold. */
+	public static boolean isLockable(final String action) {
+		return !isInstant(action) && !isGroupAction(action);
+	}
+
+	/**
+	 * Whether a trigger means anything for an action. A key that is nothing but a modifier has to stay down to be of
+	 * any use — pressed and lifted in the same moment it is invisible to the game — so only the latch is offered for
+	 * it, and a digit that fires once cannot be latched.
+	 */
+	public static boolean triggerAllowed(final String action, final Trigger trigger) {
+		if (trigger == null) {
+			return false;
+		}
+		switch (trigger) {
+		case LATCH:
+			return isLockable(action);
+		default:
+			return !isModifier(action);
+		}
+	}
+
+	/** The trigger an action falls back to: a modifier is held, everything else fires on the tap. */
+	public static Trigger defaultTrigger(final String action) {
+		return isModifier(action) ? Trigger.LATCH : Trigger.TAP;
+	}
+
+	/** The trigger that will actually be used, so a layout written by an older build still acts as it should. */
+	public Trigger effectiveTrigger() {
+		return triggerAllowed(this.action, this.trigger) ? this.trigger : defaultTrigger(this.action);
 	}
 
 	/** The four direction keys and the camera's other pan keys, which need to stay down long enough to be seen. */

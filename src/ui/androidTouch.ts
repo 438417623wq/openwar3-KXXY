@@ -12,7 +12,7 @@ type Point = { x: number; y: number };
 export type NativeEvent = ControlsState | { type: 'key'; key: string; code: number; down: boolean } | { type: 'mouse'; button: number } | { type: 'release' };
 interface NativeHost { controlsState(): string; controlsVisible(show: boolean): void; controlsFeedback(): void; controlsReleased?(): void; controlsUpdated?(state: ControlsState): void }
 
-/** KXXY 07a8f7c9 input transport. The ball, panel, keys and editors are the original
+/** KXXY 0.5.921 (62305762) input transport. The ball, panel, keys and editors are the original
  * Android views; this file connects their events to OpenWar3's existing input path.
  * Gesture ordering follows RtsGestureListener, including one-tap placement, double
  * tap secondary click, held box selection and pan-speed/zoom settings. */

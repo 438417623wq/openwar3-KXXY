@@ -476,14 +476,6 @@ final class RtsIcons {
 			path.lineTo(14, 14);
 			canvas.drawPath(path, paint);
 			break;
-		case "moba":
-			canvas.drawCircle(12, 12, 6.5f, paint);
-			canvas.drawCircle(12, 12, 2.5f, paint);
-			canvas.drawLine(12, 2, 12, 6, paint);
-			canvas.drawLine(12, 18, 12, 22, paint);
-			canvas.drawLine(2, 12, 6, 12, paint);
-			canvas.drawLine(18, 12, 22, 12, paint);
-			break;
 		case "rpg":
 			// Heraldic shield with a central sword blade for the RPG scheme.
 			path.moveTo(12, 2.5f);
@@ -498,7 +490,7 @@ final class RtsIcons {
 			canvas.drawLine(9, 13, 15, 13, paint);
 			break;
 		case "auto":
-			// KXXY 7625b804 RtsIcons: four-point smart spark for Auto L/R (not a key-library icon).
+			// Four-point smart spark with a center dot for the Auto-LR scheme.
 			path.moveTo(12, 2.5f);
 			path.quadTo(12.6f, 11.4f, 21.5f, 12);
 			path.quadTo(12.6f, 12.6f, 12, 21.5f);

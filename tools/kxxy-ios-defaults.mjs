@@ -46,6 +46,8 @@ export const SOURCES = {
   state: 'input/touch/RtsOverlayState.java',
   scheme: 'input/touch/ControlScheme.java',
   rpg: 'input/touch/RpgHudLayout.java',
+  palette: 'input/touch/RpgHealthBarPalette.java',
+  lol: 'input/touch/LolCommandGrid.java',
   icons: 'android/RtsIcons.java',
   settings: 'android/RtsOverlaySettings.java',
   options: 'viewer5/handlers/w3x/ui/GameOptions.java',
@@ -183,44 +185,87 @@ const renamed = Object.fromEntries(Object.entries(stateFields).map(([k, v]) => [
 delete renamed.book;
 const schemeName = must(/settings\.scheme\(ControlScheme\.(\w+)\)/, text.host, 'the starting scheme')[1];
 const scheme = must(new RegExp(`\\b${schemeName}\\("(\\w+)"\\)`), text.scheme, `ControlScheme.${schemeName}`)[1];
+const schemeBody = must(/public enum ControlScheme \{([\s\S]*?)\n\t\}/, text.scheme, 'ControlScheme values')[1];
+const schemeValues = [...schemeBody.matchAll(/(\w+)\("([^"]+)"\)/g)];
+if (schemeValues.length !== 6) throw new Error('KXXY iOS defaults: ControlScheme should name six schemes');
+const schemeNames = schemeValues.map(m => m[2]);
 const options = text.options;
 const rpgDefaults = must(/public static ModuleConfig defaults\(\)\s*\{\s*return new ModuleConfig\(([^)]*)\);/, text.rpg, 'ModuleConfig.defaults')[1].split(',').map(s => java(s.trim()));
 const RPG = stringConstants(text.rpg);
 const rpgBody = must(/public static List<String> allModuleIds\(\) \{([\s\S]*?)\n\t\}/, text.rpg, 'allModuleIds')[1];
-const skillModules = all(/MOD_\w+/g, must(/SKILL_MODULES = \{([^}]*)\};/, text.rpg, 'SKILL_MODULES')[1]).map(m => m[0]);
 const moduleIds = [];
 for (const line of rpgBody.split('\n').map(s => s.trim())) {
   const add = /^ids\.add\((MOD_\w+)\);$/.exec(line);
+  const addAll = /^Collections\.addAll\(ids, (\w+)\);$/.exec(line);
   if (add) moduleIds.push(RPG[add[1]]);
-  else if (/^Collections\.addAll\(ids, SKILL_MODULES\);$/.test(line)) moduleIds.push(...skillModules.map(id => RPG[id]));
+  else if (addAll) {
+    const listNames = all(/MOD_\w+/g, must(new RegExp(`String\\[\\] ${addAll[1]} = \\{([^}]*)\\};`), text.rpg, addAll[1])[1]).map(m => m[0]);
+    moduleIds.push(...listNames.map(id => RPG[id]));
+  }
 }
+if (new Set(moduleIds).size !== moduleIds.length || moduleIds.some(id => typeof id !== 'string')) throw new Error('KXXY iOS defaults: RpgHudLayout.allModuleIds names an unknown module');
 const [dx, dy, s, a, v] = rpgDefaults;
+const moduleDefault = { dx, dy, s, w: 1, h: 1, a, v };
+const rpgVersion = Number(must(/sb\.append\("\{\\"v\\":(\d+),\\"modules\\":\{/, text.rpg, 'RpgHudLayout.toJson version')[1]);
+const learningDefaults = must(/new LearningConfig\((\d+),\s*(\d+),\s*([\d.]+)f,\s*(true|false)\)/, text.rpg, 'RpgHudLayout LearningConfig defaults');
+const learning = { pageSize: Number(learningDefaults[1]), direction: Number(learningDefaults[2]), spacing: Number(learningDefaults[3]), autoOpen: learningDefaults[4] === 'true' };
+const lolHidden = new Set(all(/MOD_\w+/g, must(/public static RpgHudLayout lolDefaultLayout\(\) \{([\s\S]*?)\n\t\}/, text.rpg, 'lolDefaultLayout')[1]).map(m => RPG[m[0]]));
+if (lolHidden.size === 0) throw new Error('KXXY iOS defaults: RpgHudLayout.lolDefaultLayout hides no module');
+const rpgCommands = all(/defaults\.add\(new CommandButton\("([^"]+)",\s*"([^"]+)",\s*("[^"]*"|\w+),\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*(true|false)\)\);/g, text.rpg)
+  .map((m) => {
+    // The command is a literal, or a constant of the class (CMD_ESCAPE): `stringConstants` already holds its text.
+    const c = m[3].startsWith('"') ? java(m[3]) : RPG[m[3]];
+    if (typeof c !== 'string') throw new Error(`KXXY iOS defaults: unknown RPG command ${m[3]}`);
+    return { id: m[1], l: m[2], c, x: Number(m[4]), y: Number(m[5]), s: Number(m[6]), a: Number(m[7]), v: m[8] === 'true' };
+  });
 const rpgLayout = {
-  // toJson() also writes `"v":1`, a format version the page's ControlsState does not carry.
-  modules: Object.fromEntries(moduleIds.map(id => [id, { dx, dy, s, a, v }])),
-  commands: all(/defaults\.add\(new CommandButton\("([^"]+)",\s*"([^"]+)",\s*("[^"]*"|\w+),\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*(true|false)\)\);/g, text.rpg)
-    .map((m) => {
-      // The command is a literal, or a constant of the class (CMD_ESCAPE): `stringConstants` already holds its text.
-      const c = m[3].startsWith('"') ? java(m[3]) : RPG[m[3]];
-      if (typeof c !== 'string') throw new Error(`KXXY iOS defaults: unknown RPG command ${m[3]}`);
-      return { id: m[1], l: m[2], c, x: Number(m[4]), y: Number(m[5]), s: Number(m[6]), a: Number(m[7]), v: m[8] === 'true' };
-    }),
+  v: rpgVersion,
+  modules: Object.fromEntries(moduleIds.map(id => [id, { ...moduleDefault }])),
+  commands: /public static RpgHudLayout defaultLayout\(\) \{\s*return new RpgHudLayout\(null, Collections\.emptyList\(\)\);/.test(text.rpg) ? [] : rpgCommands,
+  learning: { ...learning },
 };
+const customRpgLayout = {
+  ...rpgLayout,
+  modules: Object.fromEntries(moduleIds.map(id => [id, { ...moduleDefault, v: lolHidden.has(id) ? false : moduleDefault.v }])),
+  learning: { ...learning },
+};
+// RpgHealthBarPalette.DEFAULTS: [group][stop] ARGB ints; RtsOverlayState's ModeProfile copies them.
+const paletteRows = all(/\{\s*(0x[0-9A-Fa-f]+),\s*(0x[0-9A-Fa-f]+),\s*(0x[0-9A-Fa-f]+)\s*\}/g, must(/DEFAULTS = \{([\s\S]*?)\};/, text.palette, 'RpgHealthBarPalette.DEFAULTS')[1]);
+const healthBarColors = paletteRows.map(m => [int32(m[1]), int32(m[2]), int32(m[3])]);
+const paletteGroupCount = Number(must(/int GROUP_COUNT = (\d+);/, text.palette, 'GROUP_COUNT')[1]);
+const paletteStopCount = Number(must(/int STOP_COUNT = (\d+);/, text.palette, 'STOP_COUNT')[1]);
+if (healthBarColors.length !== paletteGroupCount || healthBarColors.some(row => row.length !== paletteStopCount)) throw new Error('KXXY iOS defaults: RpgHealthBarPalette.DEFAULTS changed shape');
+const lolKeyNames = must(/private static final int\[\] KEYS = \{([\s\S]*?)\};/, text.lol, 'LolCommandGrid.KEYS')[1].split(',').map(s => s.trim().replace(/^Input\.Keys\./, ''));
+const lolKeys = lolKeyNames.map(n => { if (!Number.isInteger(KEYS[n])) throw new Error(`KXXY iOS defaults: LolCommandGrid names key ${n} libGDX lacks`); return KEYS[n]; });
+const lolLetters = all(/'([A-Z])'/g, must(/char\[\] LETTERS = \{([^}]*)\};/, text.lol, 'LolCommandGrid.LETTERS')[1]).map(m => m[1]).join('');
+const expectedLetters = 'QWERGCFD';
+if (lolLetters !== expectedLetters || lolKeys.length !== 8) throw new Error('KXXY iOS defaults: LolCommandGrid keys changed');
+const zoomPresets = all(/-?[\d.]+f/g, must(/float\[\] DEFAULT_RPG_ZOOM_PRESETS = \{([^}]*)\};/, text.state, 'DEFAULT_RPG_ZOOM_PRESETS')[1]).map(m => Number(m[0].replace(/f$/, '')));
+const profile = (keyLayerVisible) => ({ groupBarVisible: true, shiftVisible: true, keyLayerVisible, healthBars: true, damageFloatText: true, healthBarColors: healthBarColors.map(row => [...row]) });
+const profiles = { RTS: profile(true), Rpg: profile(false), AutoLR: profile(true), Custom: profile(false) };
+const minimapCreeps = must(/prefs\.getBoolean\("minimapCreeps", (true|false)\)/, options, 'minimapCreeps')[1] === 'true';
 
 const snapshot = {
   type: 'state', scheme,
   panSpeed: renamed.panSpeed, boxHoldMs: renamed.boxHoldMs, viewZoom: renamed.viewZoom, aspect: renamed.aspect,
   renderScale: renamed.renderScale, right: renamed.right,
-  groupBarVisible: true, shiftVisible: true, keyLayerVisible: true, // RtsOverlaySettings.loadInto's defaults
+  groupBarVisible: true, shiftVisible: true, keyLayerVisible: true, // RtsOverlayState's RTS profile defaults
   haptic: renamed.haptic,
   rpgJoystickScale: renamed.rpgJoystickScale, rpgJoystickDeadzone: renamed.rpgJoystickDeadzone,
   rpgCompactStats: renamed.rpgCompactStats,
-  rpgFollowHoldSec: renamed.rpgFollowHoldSec, rpgQuickCast: renamed.rpgQuickCast,
+  rpgFollowHoldSec: renamed.rpgFollowHoldSec, rpgAutoAttack: renamed.rpgAutoAttack, rpgAutoChase: renamed.rpgAutoChase,
+  rpgRangeIndicators: renamed.rpgRangeIndicators, rpgQuickCast: renamed.rpgQuickCast,
   rpgInventoryCollapsed: renamed.rpgInventoryCollapsed, rpgMultiboardHidden: renamed.rpgMultiboardHidden,
-  rpgCustomCommands: renamed.rpgCustomCommands, rpgLayout,
+  rpgSkillsHidden: renamed.rpgSkillsHidden, rpgDefaultCameraLocked: renamed.rpgDefaultCameraLocked,
+  rpgMinimapEnemies: renamed.rpgMinimapEnemies, rpgPreciseAttack: renamed.rpgPreciseAttack,
+  rpgHealthBars: true, rpgDamageFloatText: true,
+  rpgHealthBarColors: healthBarColors.map(row => [...row]),
+  rpgZoomPresets: zoomPresets, customSkillKeys: lolKeys, profiles,
+  rpgCustomCommands: renamed.rpgCustomCommands, rpgLayout, customRpgLayout,
   targetPriority: Number(must(/getInt\("target", (\d+)\)/, options, 'target priority')[1]),
   creepPriority: Number(must(/getInt\("creep", (\d+)\)/, options, 'creep priority')[1]),
   invertScreenDrag: must(/getBoolean\("invert", (true|false)\)/, options, 'invert drag')[1] === 'true',
+  minimapCreeps,
   book, defaultLayout: layout,
   catalog: catalog.map(c => ({ group: groupLabel[c.group], label: c.label, action: c.action, codes: keyCode(c.action) ? [keyCode(c.action)] : [], icon: impliedBy(c.action) })),
   themes,
@@ -358,8 +403,12 @@ const dataUrl = (svg) => 'data:image/svg+xml;base64,' + Buffer.from(svg, 'utf8')
 const render = (drawings, id, width) => { const d = drawing(id, width); (drawings[id] ?? (() => { throw new Error(`KXXY iOS defaults: no drawing for ${id}`); }))(d.P, d.C, d.star, d.chevron, d.mouse, d.word); return d.svg(); };
 const iconDrawings = statements(text.icons, 'icon');
 const glyphDrawings = statements(text.icons, 'name');
-/** The floating ball's scheme marks (RtsOverlay.BallView.markName), drawn by drawGlyph with a 2-wide stroke. */
-export const SCHEME_MARKS = { Mouse: 'mouse', Touch: 'tap', RTS: 'swords', Moba: 'moba', Rpg: 'rpg', AutoLR: 'auto' };
+/** The floating ball's scheme marks (RtsOverlay.BallView.markName), drawn by drawGlyph: RPG and CUSTOM
+ * (LOL) share the shield. */
+export const SCHEME_MARKS = Object.fromEntries(['Mouse', 'Touch', 'RTS', 'Rpg', 'AutoLR', 'Custom'].map(name => {
+  if (!schemeNames.includes(name)) throw new Error(`KXXY iOS defaults: ControlScheme no longer names ${name}`);
+  return [name, { Mouse: 'mouse', Touch: 'tap', RTS: 'swords', Rpg: 'rpg', AutoLR: 'auto', Custom: 'rpg' }[name]];
+}));
 
 export function buildDefaults() {
   const sources = Object.values(SOURCES).map(name => ({ file: `android/controls-source/java/com/etheller/warsmash/${name}`, sha256: createHash('sha256').update(read(name)).digest('hex') }));

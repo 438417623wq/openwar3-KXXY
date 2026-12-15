@@ -5,18 +5,20 @@
 // for the iPhone, which has no Java behind its WebView: the control state, layout book, action catalog,
 // key themes and the icon pictures, every value read out of the same sources. KXXY is AGPL-3.0
 // (android/licenses/KXXY-AGPL-3.0.txt); this file is derived from it. Sources, by SHA-256:
-//   e7a4cf69d6a915be7d33c6d665bfc0476cbd65622ff1f51a83f5c555b771d987  android/controls-source/java/com/etheller/warsmash/input/touch/RtsKeyCatalog.java
-//   2e92b90141076ccf3e004e0865ce44c8ba51102479a00e1c0e5642e43030d3c7  android/controls-source/java/com/etheller/warsmash/input/touch/RtsKeyBinding.java
-//   74b851c4e373e247832bc12f285f614adea72525140c7230b36881fe51bd4f58  android/controls-source/java/com/etheller/warsmash/input/touch/RtsKeySkin.java
-//   1da93ea5f833031c8d6513d8433175a0bdaf7f48dfdee117421c2abc2e04e8de  android/controls-source/java/com/etheller/warsmash/input/touch/RtsKeyLayout.java
-//   69ff27c311d0558b9c36571bcd25cac34a7ce59ba1dc71fafbc6ea777b4a20ce  android/controls-source/java/com/etheller/warsmash/input/touch/RtsLayoutBook.java
-//   15b8d29727c7a657b36e193a8afb1996e827c6482c56489e006f955fe33441a5  android/controls-source/java/com/etheller/warsmash/input/touch/RtsOverlayState.java
-//   7f4d12b350df641c296ebfe17228b7fdcb6f22d59d724ff786f28e14eae4303f  android/controls-source/java/com/etheller/warsmash/input/touch/ControlScheme.java
-//   a8eb98aedfec069c1b7124b799907b75a3bd4ee9af782790348c81bef297acf9  android/controls-source/java/com/etheller/warsmash/input/touch/RpgHudLayout.java
-//   873732781de11562c481adcbbb3d892c7fcd1be4d41a5b1842a481f854f7e61f  android/controls-source/java/com/etheller/warsmash/android/RtsIcons.java
-//   88fcc5e749965a252cbaef2bf5571a1d0f164c0e783873b57d8e0b2fcf9d5471  android/controls-source/java/com/etheller/warsmash/android/RtsOverlaySettings.java
-//   76d40dd430deb427ae6d75e0f21ba544e515aba0829baab1d46caf2c6a465c66  android/controls-source/java/com/etheller/warsmash/viewer5/handlers/w3x/ui/GameOptions.java
-//   5313e66ec7c086ec583e7f582ea77dcaab076c067e3f33ab7b97ccaf310e2e66  android/controls-source/java/com/etheller/warsmash/android/KxxyControls.java
+//   56624cd715da085c810f1c4ca80045ce757e0d62d453daed94ac472bd0b70bba  android/controls-source/java/com/etheller/warsmash/input/touch/RtsKeyCatalog.java
+//   5e071fc0d0387f7978f19e40b30de6adc7c7d95e5fbdde741e6c8726337adf7d  android/controls-source/java/com/etheller/warsmash/input/touch/RtsKeyBinding.java
+//   c84275358de25a03b296a9e116d9d27ec360f066c98df306e4b9391f8ca1a307  android/controls-source/java/com/etheller/warsmash/input/touch/RtsKeySkin.java
+//   60905c1f87b166a8ed2c5cb493734d839ebfb78337f892971bca712e3a208641  android/controls-source/java/com/etheller/warsmash/input/touch/RtsKeyLayout.java
+//   6d1151fa8a57f5b380882d2b7eb40af8c8dc54d5322786d7407139ffdef7bb35  android/controls-source/java/com/etheller/warsmash/input/touch/RtsLayoutBook.java
+//   f69ceca713a78fc73fd3da2068dd6b2f2b6c8c0dfbda134dede4e2d73ba92d19  android/controls-source/java/com/etheller/warsmash/input/touch/RtsOverlayState.java
+//   16e60ab251c79ae1d064e53a0654e6a12102ffb2d66b05622cb00d6cc1fa3e09  android/controls-source/java/com/etheller/warsmash/input/touch/ControlScheme.java
+//   ebaca6793aa3837ce25655a9cc8c03cbb27ba6e9e0458c5c5292fafd03eb145c  android/controls-source/java/com/etheller/warsmash/input/touch/RpgHudLayout.java
+//   9b9645985322abd850b3821175cd344999ed455e8610665dba7816590448c412  android/controls-source/java/com/etheller/warsmash/input/touch/RpgHealthBarPalette.java
+//   fca2491c9cf41810fab4fca497df36e85b70ba40dda5cf031e300d73eebe73b6  android/controls-source/java/com/etheller/warsmash/input/touch/LolCommandGrid.java
+//   275c371a30b1f7302ae1ef968638213c5a532b1eb24efcda534882a15ca27552  android/controls-source/java/com/etheller/warsmash/android/RtsIcons.java
+//   38d5e466a65b84d8398ebde75031735fc3dff3318f3b0aaecc1ed4dbe9cf948b  android/controls-source/java/com/etheller/warsmash/android/RtsOverlaySettings.java
+//   62bcf88020e427c79562ad80aefe820551af7f46decc296f5cb8224afb8214f0  android/controls-source/java/com/etheller/warsmash/viewer5/handlers/w3x/ui/GameOptions.java
+//   55605556e6076ca129f1deed4e0a0c2a9ff20813c82ee6a1d3092599e46a525f  android/controls-source/java/com/etheller/warsmash/android/KxxyControls.java
 //   a835710bb135c2c687723b9474d5620f8158af90a96e07ce492f6169d7eee8cc  libGDX gdx-1.14.2.jar (tools/kxxy-input-keys.json)
 import type { BrowserSnapshot, ControlIcon } from './overlayModel';
 import type { ControlsState } from './state';
@@ -26,9 +28,9 @@ export const IOS_BALL_MARKS: Readonly<Record<ControlsState['scheme'], string>> =
   "Mouse": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyOC44IDI4LjgiPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIuNCAyLjQpIj48cGF0aCBkPSJNMTAgM0gxNEE1IDUgMCAwIDEgMTkgOFYxNkE1IDUgMCAwIDEgMTQgMjFIMTBBNSA1IDAgMCAxIDUgMTZWOEE1IDUgMCAwIDEgMTAgM1oiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2xpcFBhdGggaWQ9ImMxIj48cGF0aCBkPSJNMTAgM0gxNEE1IDUgMCAwIDEgMTkgOFYxNkE1IDUgMCAwIDEgMTQgMjFIMTBBNSA1IDAgMCAxIDUgMTZWOEE1IDUgMCAwIDEgMTAgM1oiLz48L2NsaXBQYXRoPjxwYXRoIGQ9Ik0xMSA2SDEzVjEySDExWiIgZmlsbD0iI2ZmZiIvPjwvZz48L3N2Zz4=",
   "Touch": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyOC44IDI4LjgiPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIuNCAyLjQpIj48cGF0aCBkPSJNMTIgOUgxMkEyLjUgMi41IDAgMCAxIDE0LjUgMTEuNVYxOC41QTIuNSAyLjUgMCAwIDEgMTIgMjFIMTJBMi41IDIuNSAwIDAgMSA5LjUgMTguNVYxMS41QTIuNSAyLjUgMCAwIDEgMTIgOVpNOS41IDguNWEyLjUgMi41IDAgMSAwIDUgMGEyLjUgMi41IDAgMSAwIC01IDBaIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTTQuOTUyIDcuNDM1QTcuNSA3LjUgMCAwIDEgOS40MzUgMi45NTJNMTQuNTY1IDIuOTUyQTcuNSA3LjUgMCAwIDEgMTkuMDQ4IDcuNDM1IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjwvc3ZnPg==",
   "RTS": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyOC44IDI4LjgiPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIuNCAyLjQpIj48cGF0aCBkPSJNNSA1TDE5IDE5TTE5IDVMNSAxOSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xNC41IDIwTDIwIDE0LjVNNCAxNC41TDkuNSAyMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvZz48L3N2Zz4=",
-  "Moba": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyOC44IDI4LjgiPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIuNCAyLjQpIj48cGF0aCBkPSJNNS41IDEyYTYuNSA2LjUgMCAxIDAgMTMgMGE2LjUgNi41IDAgMSAwIC0xMyAwWiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik05LjUgMTJhMi41IDIuNSAwIDEgMCA1IDBhMi41IDIuNSAwIDEgMCAtNSAwWiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xMiAyTDEyIDYiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48cGF0aCBkPSJNMTIgMThMMTIgMjIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48cGF0aCBkPSJNMiAxMkw2IDEyIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTTE4IDEyTDIyIDEyIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjwvc3ZnPg==",
   "Rpg": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyOC44IDI4LjgiPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIuNCAyLjQpIj48cGF0aCBkPSJNMTIgMi41TDE5LjUgNS41TDE5LjUgMTIuMlExOS41IDE3LjggMTIgMjEuNVE0LjUgMTcuOCA0LjUgMTIuMkw0LjUgNS41WiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xMiA2LjVMMTIgMTYuNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik05IDEzTDE1IDEzIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjwvc3ZnPg==",
-  "AutoLR": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyOC44IDI4LjgiPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIuNCAyLjQpIj48cGF0aCBkPSJNMTIgMi41UTEyLjYgMTEuNCAyMS41IDEyUTEyLjYgMTIuNiAxMiAyMS41UTExLjQgMTIuNiAyLjUgMTJRMTEuNCAxMS40IDEyIDIuNVoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48cGF0aCBkPSJNMTAuMiAxMmExLjggMS44IDAgMSAwIDMuNiAwYTEuOCAxLjggMCAxIDAgLTMuNiAwWiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvZz48L3N2Zz4="
+  "AutoLR": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyOC44IDI4LjgiPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIuNCAyLjQpIj48cGF0aCBkPSJNMTIgMi41UTEyLjYgMTEuNCAyMS41IDEyUTEyLjYgMTIuNiAxMiAyMS41UTExLjQgMTIuNiAyLjUgMTJRMTEuNCAxMS40IDEyIDIuNVoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48cGF0aCBkPSJNMTAuMiAxMmExLjggMS44IDAgMSAwIDMuNiAwYTEuOCAxLjggMCAxIDAgLTMuNiAwWiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvZz48L3N2Zz4=",
+  "Custom": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyOC44IDI4LjgiPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIuNCAyLjQpIj48cGF0aCBkPSJNMTIgMi41TDE5LjUgNS41TDE5LjUgMTIuMlExOS41IDE3LjggMTIgMjEuNVE0LjUgMTcuOCA0LjUgMTIuMkw0LjUgNS41WiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xMiA2LjVMMTIgMTYuNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik05IDEzTDE1IDEzIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjwvc3ZnPg=="
 };
 
 /** A fresh install's controls: RtsOverlayState's defaults on the RTS scheme, as the APK starts it. */
@@ -49,16 +51,185 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
   "rpgJoystickDeadzone": 0.02,
   "rpgCompactStats": false,
   "rpgFollowHoldSec": 3,
+  "rpgAutoAttack": true,
+  "rpgAutoChase": true,
+  "rpgRangeIndicators": true,
   "rpgQuickCast": true,
   "rpgInventoryCollapsed": false,
   "rpgMultiboardHidden": false,
+  "rpgSkillsHidden": false,
+  "rpgDefaultCameraLocked": true,
+  "rpgMinimapEnemies": true,
+  "rpgPreciseAttack": true,
+  "rpgHealthBars": true,
+  "rpgDamageFloatText": true,
+  "rpgHealthBarColors": [
+    [
+      -1880765,
+      -11443,
+      -12332678
+    ],
+    [
+      -4640966,
+      -15801,
+      -42652
+    ],
+    [
+      -4634831,
+      -17078,
+      -26578
+    ],
+    [
+      -4710876,
+      -2544840,
+      -1160620
+    ]
+  ],
+  "rpgZoomPresets": [
+    0.65,
+    1,
+    1.65,
+    2.2,
+    3
+  ],
+  "customSkillKeys": [
+    45,
+    51,
+    33,
+    46,
+    35,
+    31,
+    34,
+    32
+  ],
+  "profiles": {
+    "RTS": {
+      "groupBarVisible": true,
+      "shiftVisible": true,
+      "keyLayerVisible": true,
+      "healthBars": true,
+      "damageFloatText": true,
+      "healthBarColors": [
+        [
+          -1880765,
+          -11443,
+          -12332678
+        ],
+        [
+          -4640966,
+          -15801,
+          -42652
+        ],
+        [
+          -4634831,
+          -17078,
+          -26578
+        ],
+        [
+          -4710876,
+          -2544840,
+          -1160620
+        ]
+      ]
+    },
+    "Rpg": {
+      "groupBarVisible": true,
+      "shiftVisible": true,
+      "keyLayerVisible": false,
+      "healthBars": true,
+      "damageFloatText": true,
+      "healthBarColors": [
+        [
+          -1880765,
+          -11443,
+          -12332678
+        ],
+        [
+          -4640966,
+          -15801,
+          -42652
+        ],
+        [
+          -4634831,
+          -17078,
+          -26578
+        ],
+        [
+          -4710876,
+          -2544840,
+          -1160620
+        ]
+      ]
+    },
+    "AutoLR": {
+      "groupBarVisible": true,
+      "shiftVisible": true,
+      "keyLayerVisible": true,
+      "healthBars": true,
+      "damageFloatText": true,
+      "healthBarColors": [
+        [
+          -1880765,
+          -11443,
+          -12332678
+        ],
+        [
+          -4640966,
+          -15801,
+          -42652
+        ],
+        [
+          -4634831,
+          -17078,
+          -26578
+        ],
+        [
+          -4710876,
+          -2544840,
+          -1160620
+        ]
+      ]
+    },
+    "Custom": {
+      "groupBarVisible": true,
+      "shiftVisible": true,
+      "keyLayerVisible": false,
+      "healthBars": true,
+      "damageFloatText": true,
+      "healthBarColors": [
+        [
+          -1880765,
+          -11443,
+          -12332678
+        ],
+        [
+          -4640966,
+          -15801,
+          -42652
+        ],
+        [
+          -4634831,
+          -17078,
+          -26578
+        ],
+        [
+          -4710876,
+          -2544840,
+          -1160620
+        ]
+      ]
+    }
+  },
   "rpgCustomCommands": "hg,qb,cx,++,--,-clear,zisha,hc",
   "rpgLayout": {
+    "v": 2,
     "modules": {
       "minimap": {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -66,6 +237,8 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -73,6 +246,8 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -80,6 +255,8 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -87,6 +264,8 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -94,6 +273,8 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -101,6 +282,17 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "lootDrawer": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -108,6 +300,8 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -115,6 +309,8 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -122,6 +318,26 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "shop": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "targetLock": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -129,6 +345,8 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -136,6 +354,17 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "recall": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -143,6 +372,53 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "learnButton": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "learnBar": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "learnBadge": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "passiveBar": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "itemSkills": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -150,6 +426,8 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -157,6 +435,8 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -164,6 +444,8 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
@@ -171,56 +453,342 @@ export const IOS_BROWSER_SNAPSHOT: BrowserSnapshot = {
         "dx": 0,
         "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "skillG": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "skillC": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "skillF": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "skillD": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       }
     },
-    "commands": [
-      {
-        "id": "cmd_hg",
-        "l": "hg",
-        "c": "hg",
-        "x": 0.578,
-        "y": 0.088,
+    "commands": [],
+    "learning": {
+      "pageSize": 4,
+      "direction": 0,
+      "spacing": 0.12,
+      "autoOpen": true
+    }
+  },
+  "customRpgLayout": {
+    "v": 2,
+    "modules": {
+      "minimap": {
+        "dx": 0,
+        "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
-      {
-        "id": "cmd_qb",
-        "l": "qb",
-        "c": "qb",
-        "x": 0.632,
-        "y": 0.088,
+      "units": {
+        "dx": 0,
+        "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
-      {
-        "id": "cmd_esc",
-        "l": "ESC",
-        "c": "__ESC__",
-        "x": 0.578,
-        "y": 0.172,
+      "topActions": {
+        "dx": 0,
+        "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       },
-      {
-        "id": "cmd_cx",
-        "l": "cx",
-        "c": "cx",
-        "x": 0.632,
-        "y": 0.172,
+      "topResources": {
+        "dx": 0,
+        "dy": 0,
         "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "topMenu": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "inventory": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "pickup": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "lootDrawer": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "stop": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": false
+      },
+      "hold": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": false
+      },
+      "npc": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "shop": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "targetLock": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "joystick": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "classicStats": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "recall": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "combat": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "learnButton": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "learnBar": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "learnBadge": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "passiveBar": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": false
+      },
+      "itemSkills": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": false
+      },
+      "skill1": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "skill2": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "skill3": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "skill4": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "skillG": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "skillC": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "skillF": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
+        "a": 1,
+        "v": true
+      },
+      "skillD": {
+        "dx": 0,
+        "dy": 0,
+        "s": 1,
+        "w": 1,
+        "h": 1,
         "a": 1,
         "v": true
       }
-    ]
+    },
+    "commands": [],
+    "learning": {
+      "pageSize": 4,
+      "direction": 0,
+      "spacing": 0.12,
+      "autoOpen": true
+    }
   },
   "targetPriority": 0,
   "creepPriority": 0,
   "invertScreenDrag": false,
+  "minimapCreeps": true,
   "book": {
     "version": 1,
     "active": "default",

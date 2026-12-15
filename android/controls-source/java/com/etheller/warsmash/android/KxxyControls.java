@@ -13,7 +13,7 @@ import org.json.JSONObject;
 import org.json.JSONArray;
 
 /** Host adapter only. RtsOverlay, its editors and state models are the original
- * KXXY 07a8f7c9 sources; WebView replaces AndroidLauncher's libGDX game surface. */
+ * KXXY 0.5.921 sources; WebView replaces AndroidLauncher's libGDX game surface. */
 public final class KxxyControls {
     private final RtsOverlay overlay;
     private final TouchInputRouter router;
@@ -59,15 +59,51 @@ public final class KxxyControls {
                 .put("rpgJoystickScale", s.rpgJoystickScale()).put("rpgJoystickDeadzone", s.rpgJoystickDeadzone())
                 .put("rpgFollowHoldSec", s.rpgFollowHoldSec()).put("rpgQuickCast", s.rpgQuickCast())
                 .put("rpgInventoryCollapsed", s.rpgInventoryCollapsed()).put("rpgMultiboardHidden", s.rpgMultiboardHidden())
-                .put("rpgCustomCommands", s.rpgCustomCommands()).put("rpgLayout", new JSONObject(s.rpgLayout().toJson()))
+                .put("rpgAutoAttack", s.rpgAutoAttack()).put("rpgAutoChase", s.rpgAutoChase())
+                .put("rpgRangeIndicators", s.rpgRangeIndicators()).put("rpgSkillsHidden", s.rpgSkillsHidden())
+                .put("rpgDefaultCameraLocked", s.rpgDefaultCameraLocked())
+                .put("rpgMinimapEnemies", s.rpgMinimapEnemies()).put("rpgPreciseAttack", s.rpgPreciseAttack())
+                .put("rpgHealthBars", s.healthBars(ControlScheme.RPG))
+                .put("rpgDamageFloatText", s.damageFloatText(ControlScheme.RPG))
+                .put("rpgHealthBarColors", colors(s, ControlScheme.RPG))
+                .put("rpgZoomPresets", numbers(s.rpgZoomPresets()))
+                .put("customSkillKeys", numbers(s.customSkillKeys()))
+                .put("profiles", profiles(s))
+                .put("rpgCustomCommands", s.rpgCustomCommands())
+                .put("rpgLayout", new JSONObject(s.rpgLayout().toJson()))
+                .put("customRpgLayout", new JSONObject(s.customRpgLayout().toJson()))
                 .put("targetPriority", o.getTargetPriority()).put("creepPriority", o.getCreepPriority())
-                .put("invertScreenDrag", o.isInvertScreenDrag()).toString();
+                .put("invertScreenDrag", o.isInvertScreenDrag()).put("minimapCreeps", o.isMinimapCreeps()).toString();
         } catch (Exception e) { throw new IllegalStateException(e); }
+    }
+    private static JSONArray numbers(float[] values) throws Exception { JSONArray out = new JSONArray(); for (float v : values) out.put(v); return out; }
+    private static JSONArray numbers(int[] values) throws Exception { JSONArray out = new JSONArray(); for (int v : values) out.put(v); return out; }
+    private static JSONArray colors(RtsOverlayState s, ControlScheme scheme) throws Exception {
+        JSONArray groups = new JSONArray();
+        for (int group = 0; group < com.etheller.warsmash.input.touch.RpgHealthBarPalette.GROUP_COUNT; group++) {
+            JSONArray stops = new JSONArray();
+            for (int stop = 0; stop < com.etheller.warsmash.input.touch.RpgHealthBarPalette.STOP_COUNT; stop++) {
+                stops.put(s.healthBarColor(scheme, group, stop));
+            }
+            groups.put(stops);
+        }
+        return groups;
+    }
+    private static JSONObject profiles(RtsOverlayState s) throws Exception {
+        JSONObject out = new JSONObject();
+        for (ControlScheme sc : new ControlScheme[] { ControlScheme.RTS, ControlScheme.RPG, ControlScheme.AUTO_LR, ControlScheme.CUSTOM }) {
+            out.put(sc.iniValue, new JSONObject()
+                .put("groupBarVisible", s.groupBarVisible(sc)).put("shiftVisible", s.shiftVisible(sc))
+                .put("keyLayerVisible", s.keyLayerVisible(sc))
+                .put("healthBars", s.healthBars(sc)).put("damageFloatText", s.damageFloatText(sc))
+                .put("healthBarColors", colors(s, sc)));
+        }
+        return out;
     }
     public void publish() { if (router != null) send(snapshot()); }
     /** Browser uses the actual source book/catalog, not a second hand-written preset. */
     public String browserSnapshot() {
-        return browserSnapshot(snapshot(), RtsOverlayState.get());
+        return browserSnapshot(snapshot(), RtsOverlayState.get(), router.scheme());
     }
     /** Launcher-only path: no WebView, overlay, or mutation of a live game's state. */
     public static String browserSnapshot(Activity activity) {
@@ -76,12 +112,13 @@ public final class KxxyControls {
         prefs.loadInto(state);
         GameOptions options = new GameOptions();
         options.load(activity);
-        return browserSnapshot(snapshot(state, options, prefs.scheme(ControlScheme.RTS)), state);
+        ControlScheme scheme = prefs.scheme(ControlScheme.RTS);
+        return browserSnapshot(snapshot(state, options, scheme), state, scheme);
     }
-    private static String browserSnapshot(String snapshot, RtsOverlayState state) {
+    private static String browserSnapshot(String snapshot, RtsOverlayState state, ControlScheme scheme) {
         try {
             JSONObject result = new JSONObject(snapshot);
-            result.put("book",new JSONObject(state.book().toJson()));
+            result.put("book",new JSONObject(state.book(scheme).toJson()));
             result.put("defaultLayout",new JSONObject(RtsKeyLayout.defaultLayout().toJson()));
             JSONArray catalog=new JSONArray(),themes=new JSONArray();
             for(String group:RtsKeyCatalog.groups()) for(RtsKeyCatalog.Entry entry:RtsKeyCatalog.of(group)) {

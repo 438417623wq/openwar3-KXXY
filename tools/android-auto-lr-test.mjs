@@ -1,4 +1,4 @@
-// KXXY 7625b804 AutoMouseControlTest / AutoMouseResolver / GestureRecognizer.
+// KXXY 0.5.921 (62305762) AutoMouseControlTest / AutoMouseResolver / GestureRecognizer.
 // Our host, our handlers, a deterministic pointer clock. No install, device or donor code.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -104,7 +104,36 @@ controls.update();const shift=document.body.children[0];assert.equal(shift.hidde
 live=false;controls.update();assert.equal(shift.hidden,true);assert.deepEqual(shifts,[true,false]);
 settings.scheme='RTS';live=true;assert.equal(down(),false,'non-AutoLR schemes left to their existing input handler');
 
-// Exercise the browser card, its real persistence format, and restoration from a five-mode store.
+// 0.5.921 RpgHudLayout v2 geometry: 30 modules, LOL's eight fixed cells and the new panels.
+const rl=load('rpgLayout',{'./state':state}), defaults=load('iosDefaults');
+const baseState=state.normalizeState(defaults.IOS_BROWSER_SNAPSHOT,defaults.IOS_BROWSER_SNAPSHOT);
+const boxes=rl.rpgLayout(1000,500,baseState);
+for(const id of ['recallRect','minimapRect','pingBtn','inventoryPanelRect','inventoryHeaderRect','inventoryHeroTabRect','inventoryCollapseBtn','inventoryFooterTransferBtn','inventoryFooterQuickBtn','targetLockRect','targetUnlockBtn','learnButtonRect','learnBadgeRect','lootDrawerRect','lootRowRects0','lootRowRects5','lootPetBtn','npcInteractBtn','shopRect','statsBarRect','joystickCircle','attackCircle','skillToggleBtn','multiboardBtn','menuBtn','goldPill','lumberPill','foodPill']){
+  assert.ok(boxes[id]&&Number.isFinite(boxes[id].x)&&Number.isFinite(boxes[id].y)&&boxes[id].w>0&&boxes[id].h>0,`geometry box ${id}`);
+}
+for(let i=0;i<6;i++)assert.ok(boxes['itemSkillCircles'+i]?.r>0,`item skill orb ${i}`);
+for(let i=0;i<7;i++)assert.ok(boxes['skillCircles'+i]?.r>0,`RPG skill slot ${i} (4 + 3 extra)`);
+assert.equal(boxes.skillCircles7,undefined,'RPG shows seven active slots, not LOL\'s eighth');
+assert.ok(Math.abs(boxes.skillCircles4.r-500*.047)<.01,'extra skill slots sit on the outer arc around Attack');
+const customState=state.normalizeState({...baseState,scheme:'Custom'},baseState);
+const lol=rl.rpgLayout(1000,500,customState);
+for(let i=0;i<8;i++)assert.ok(lol['skillCircles'+i]?.r>0,`LOL cell ${i}`);
+assert.ok(Math.abs(lol.skillCircles7.r-500*.043)<.01,'LOL cells use independent skillG/C/F/D modules');
+assert.ok(lol.skillCircles7.cy>lol.skillCircles0.cy,'GCFD sit in an upper row above QWER');
+// Two-column RPG backpack vs three-column LOL bag.
+assert.equal(boxes.itemSlotRects0.x,boxes.itemSlotRects2.x);assert.equal(boxes.itemSlotRects0.y,boxes.itemSlotRects1.y);
+assert.notEqual(lol.itemSlotRects0.x,lol.itemSlotRects2.x);assert.equal(lol.itemSlotRects0.x,lol.itemSlotRects3.x);assert.ok(lol.itemSlotRects0.y>lol.itemSlotRects3.y);
+// Learning bar: single horizontal row left of the orb, sized to any skill count.
+const lg=rl.rpgLearningGeometry(1000,500,baseState,5);
+assert.equal(lg.cells.length,5);assert.ok(lg.cells.every(c=>Math.abs(c.cy-lg.cells[0].cy)<.01&&c.w===lg.cells[0].w));assert.ok(lg.cells[0].cx<lg.cells[4].cx&&lg.cells[4].x<lg.orb.x);
+assert.ok(lg.bar.x+lg.bar.w<=lg.orb.x,'the learning row clears the learning orb');
+// Loot drawer height follows the live item count.
+const loot3=rl.rpgLootGeometry(1000,500,baseState,3), loot6=rl.rpgLootGeometry(1000,500,baseState,6);
+assert.ok(loot6.drawer.h>loot3.drawer.h&&Math.abs(loot6.drawer.y+loot6.drawer.h-(loot3.drawer.y+loot3.drawer.h))<.01,'drawer grows downward from a fixed top');
+assert.ok(loot6.rows[0].y>loot6.rows[5].y,'loot rows stack from the top');
+const pg=rl.rpgPassiveGeometry(1000,500,baseState,4);assert.equal(pg.cells.length,4);assert.ok(pg.bar.x+pg.bar.w>pg.cells[3].x+pg.cells[3].w&&pg.cells[0].x>pg.bar.x);
+
+// Exercise the browser card, its real persistence format, and restoration from a pre-0.5.921 store.
 const {BrowserOverlay}=load('browserOverlay',{
   './state':state,'./overlayModel':load('overlayModel'),'./rpgLayout':{},
   '../../platform/kxxy':{isIOSApp:()=>false},'./iosDefaults':load('iosDefaults'),
@@ -116,8 +145,17 @@ const snapshot={...settings,type:'state',themes:[{}],catalog:[{action:'SHIFT',co
 saved=JSON.stringify({state:{...snapshot,scheme:'RTS',boxHoldMs:370},books:{RTS:book},ball:{x:.18,y:.36}});
 const overlay=new BrowserOverlay(snapshot,[],()=>{});
 const ball=document.body.find(e=>e.ariaLabel==='悬浮球：操作控制台');ball.onclick();
-const grid=document.body.find(e=>e.className==='kxxy-mode-grid');assert.deepEqual(grid.children.map(b=>b.textContent),['键鼠','触控','RTS','MOBA','RPG','自动']);
-grid.children[5].onclick();assert.equal(JSON.parse(overlay.controlsState()).scheme,'AutoLR');
+let grid=document.body.find(e=>e.className==='kxxy-mode-grid');
+assert.deepEqual(grid.children.map(b=>b.textContent),['键鼠','触控','RTS','RPG','智能自动','LOL'],'0.5.921 six scheme cards: CUSTOM is LOL, AUTO_LR says 智能自动');
+grid.children[4].onclick();assert.equal(JSON.parse(overlay.controlsState()).scheme,'AutoLR');
 const persisted=JSON.parse(saved);assert.equal(persisted.state.boxHoldMs,370);assert.equal(persisted.books.RTS.active,slot.id);assert.deepEqual(persisted.ball,{x:.18,y:.36});
-const restored=new BrowserOverlay(snapshot,[],()=>{});assert.equal(JSON.parse(restored.controlsState()).scheme,'AutoLR');
-console.log('AutoLR passed: all 32 capability masks, visible/group smart actions, world/minimap/multitouch routing, cancel/Shift, six browser cards and old layout persistence');
+assert.ok(persisted.state.profiles&&['RTS','Rpg','AutoLR','Custom'].every(k=>persisted.state.profiles[k]),'per-mode ModeProfiles are persisted');
+assert.equal(Object.keys(persisted.state.rpgLayout.modules).length,30,'normalized to RpgHudLayout v2: 30 modules');
+assert.equal(Object.keys(persisted.state.customRpgLayout.modules).length,30,'LOL gets its own independent 30-module layout');
+assert.equal(persisted.state.customRpgLayout.modules.stop.v,false,'LOL default hides stop');
+grid=document.body.find(e=>e.className==='kxxy-mode-grid');grid.children[5].onclick();assert.equal(JSON.parse(overlay.controlsState()).scheme,'Custom','CUSTOM is the LOL scheme');
+const restored=new BrowserOverlay(snapshot,[],()=>{});assert.equal(JSON.parse(restored.controlsState()).scheme,'Custom');
+// A pre-0.5.921 store with the old Moba scheme migrates to RPG (ControlScheme.parse).
+saved=JSON.stringify({state:{...snapshot,scheme:'Moba',boxHoldMs:370},books:{RTS:book},ball:{x:.18,y:.36}});
+const legacy=new BrowserOverlay(snapshot,[],()=>{});assert.equal(JSON.parse(legacy.controlsState()).scheme,'Rpg','old Moba stores load as RPG');
+console.log('AutoLR passed: all 32 capability masks, visible/group smart actions, world/minimap/multitouch routing, cancel/Shift, six 0.5.921 browser cards, LOL layout and old Moba store migration');

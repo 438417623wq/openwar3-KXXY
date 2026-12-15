@@ -1,4 +1,4 @@
-/* Browser counterpart of KXXY RtsOverlay/RtsKeyEditor, 07a8f7c9. */
+/* Browser counterpart of KXXY RtsOverlay/RtsKeyEditor/RpgLayoutEditorView, 0.5.921 (62305762). */
 .kxxy-overlay{position:fixed;inset:0;z-index:10050;pointer-events:none;color:#e7ede6;font:13px system-ui,sans-serif;--accent:#66d4be}
 .kxxy-overlay [hidden]{display:none!important}
 .kxxy-overlay *{box-sizing:border-box}

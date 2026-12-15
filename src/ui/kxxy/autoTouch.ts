@@ -1,4 +1,4 @@
-// KXXY 7625b804 AutoMouseGestureListener / GestureRecognizer (AGPL-3.0).
+// KXXY 0.5.921 (62305762) AutoMouseGestureListener / GestureRecognizer (AGPL-3.0).
 // Only the world and minimap need translation. Ordinary DOM HUD widgets retain their own
 // click/drag handling; neither the original finger nor a second compatibility click reaches the map.
 import { AutoPair, AUTO_SLOP, RtsGesture } from './rtsGesture';

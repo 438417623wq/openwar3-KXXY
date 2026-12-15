@@ -1,5 +1,6 @@
-// KXXY 07a8f7c9 RtsKeyLayout v3 / RtsLayoutBook v1 / RtsKeySkin wire formats.
-// Native Java supplies the preset, action codes and themes; we preserve these on export.
+// KXXY 0.5.921 (62305762): RtsKeyLayout v3 / RtsLayoutBook v1 / RtsKeySkin wire formats and
+// RtsKeyBinding's effective trigger rules. Native Java supplies the presets, action codes and
+// themes; we preserve these on export.
 import type { ControlsState } from './state';
 export interface KeyBinding {
   id: string; label: string; action: string; x: number; y: number; size: number;
@@ -32,8 +33,8 @@ export function readLayout(raw: unknown, catalog: CatalogEntry[], base: Theme): 
     const k = object(rawKey), action = str(k.action);
     if (!catalog.some(entry => entry.action === action)) throw new Error('未知按键：' + action);
     let id = str(k.id) || uid(); if (ids.has(id)) id = uid(); ids.add(id);
-    const instant = action.startsWith('MOUSE_') || action === 'TOGGLE_LR';
-    const trigger = instant ? 'tap' : k.trigger === 'long' ? 'long' : k.trigger === 'hold' || k.hold === true ? 'hold' : 'tap';
+    const requested = k.trigger === 'long' ? 'long' : k.trigger === 'hold' || k.hold === true ? 'hold' : 'tap';
+    const trigger = effectiveTrigger(action, requested);
     return { id, label: str(k.label, '?'), action, x: num(k.x, .5, .02, .98), y: num(k.y, .5, .02, .98), size: num(k.size, 44, 24, 160),
       mods: Array.isArray(k.mods) ? [...new Set(k.mods.filter((m): m is string => ['SHIFT','CTRL','ALT'].includes(String(m))))] : [],
       trigger, hold: trigger === 'hold', holdMs: num(k.holdMs, 400, 150, 600), icon: str(k.icon), iconAlt: str(k.iconAlt),
@@ -62,6 +63,19 @@ export function exportBook(book: LayoutBook, all = true): string {
 }
 export const activeLayout = (book: LayoutBook): KeyLayout => book.layouts.find(slot => slot.id === book.active)!.layout;
 export function color(argb: number): string { const n = argb >>> 0; return '#' + (n & 0xffffff).toString(16).padStart(6, '0') + (n >>> 24).toString(16).padStart(2, '0'); }
+
+/** RtsKeyBinding 0.5.921: a mouse button or L/R switch is over at once; a control group digit
+ * fires once and cannot be held; a bare modifier must stay down to mean anything, so only a
+ * latch is allowed for it. A layout written by an older build gets the trigger that acts right. */
+export const isInstantAction = (action: string): boolean => action.startsWith('MOUSE_') || action === 'TOGGLE_LR';
+export const isGroupAction = (action: string): boolean => action.startsWith('GROUP:');
+export const isModifierAction = (action: string): boolean => action === 'SHIFT' || action === 'CTRL' || action === 'ALT';
+export const isLockable = (action: string): boolean => !isInstantAction(action) && !isGroupAction(action);
+export const triggerAllowed = (action: string, trigger: KeyBinding['trigger']): boolean =>
+  trigger === 'hold' ? isLockable(action) : !isModifierAction(action);
+export const defaultTrigger = (action: string): KeyBinding['trigger'] => isModifierAction(action) ? 'hold' : 'tap';
+export const effectiveTrigger = (action: string, trigger: KeyBinding['trigger']): KeyBinding['trigger'] =>
+  triggerAllowed(action, trigger) ? trigger : defaultTrigger(action);
 
 /** Ref-count overlapping modifier chords; one key's release must not release another's Shift.
  * Durations are TouchInputRouter's original 90 ms (180 ms for camera pan keys).
