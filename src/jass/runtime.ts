@@ -12,6 +12,7 @@ import type { FunctionDecl } from "./ast";
 import { type JassValue, JNULL, jHandle, coerceTo, defaultForType, truthy } from "./values";
 import { isNeutralSlot, PlayerSlot, widePlayerTable } from "../data/enums";
 import type { StoredUnitState } from "../sim/world";
+import { SeatScreens } from "./seatScreens";
 
 /** A trigger object (CreateTrigger) — its conditions + actions (function names)
  *  and enabled flag. The engine fires it when a registered event occurs (7.4). */
@@ -424,8 +425,8 @@ export function regionContains(rg: RegionObj, x: number, y: number): boolean {
 
 /** A JASS `timerdialog` (CreateTimerDialog) — 7.21.
  *
- *  The small countdown window WC3 hangs in the top-right ("Build Town Hall  1:59",
- *  "Next Level  0:23"). It is a **view onto a timer**, holding no time of its own: the
+ *  The small countdown window WC3 hangs in the top-right ("Remaining  00:01:59",
+ *  "Next Level  00:00:23"). It is a **view onto a timer**, holding no time of its own: the
  *  engine reads the bound timer's remaining each frame. That is why `CreateTimerDialog`
  *  takes the timer, and why blizzard.j can hand it one it started much later.
  *
@@ -437,7 +438,9 @@ export interface TimerDialogObj {
   handleId: number;
   /** Handle id of the timer it displays; 0 = none (a real-time dialog, see above). */
   timerId: number;
-  title: string;
+  /** null = never titled, or titled during map initialization, where the engine drops it: the
+   *  window reads the FDF's own "Remaining". An EMPTY title is a title and stays empty. */
+  title: string | null;
   /** TimerDialogSetTitleColor / SetTimeColor — 0xAARRGGBB, or null to keep the FDF's own
    *  font colour (a script that never calls them must not be forced to a colour we chose). */
   titleColor: number | null;
@@ -445,6 +448,8 @@ export interface TimerDialogObj {
   /** TimerDialogSetSpeed — how fast the DISPLAY counts relative to the timer. */
   speed: number;
   displayed: boolean;
+  /** Has been on screen once, and so has its place in the row (natives/timerdialog.ts). */
+  shown?: boolean;
   /** TimerDialogSetRealTimeRemaining — the shown time for a dialog with no timer. */
   realTimeRemaining: number;
   revision: number; // bumped on every mutation, so the UI only rebuilds when it changed
@@ -584,6 +589,15 @@ export interface LobbySlot {
   team: number;
   startLocation: number;
   /**
+   * Where the MAP FILE starts this player (the w3i's copy), used only when the script gave the
+   * seat no start location at all. `config()` is where a script says it, and one that dies there
+   * says nothing: `GetStartLocationX` then answered 0 for everybody and blizzard.j built every
+   * base on the middle of the map, one on top of the other. That was every W3Champions melee map
+   * before 0.4.29, whose library asks `os.clock()` in front of the map's own `config` (reported
+   * on Last Refuge 1.5). OURS, and a net only: a start location the script set is never touched.
+   */
+  start?: { x: number; y: number };
+  /**
    * The colour the lobby gave the seat (a playercolor index), or absent for the slot's own.
    *
    * It has to come through HERE and not only through the engine's `setPlayerColor` door,
@@ -622,7 +636,8 @@ export interface GameCacheObj {
  *  cross-checked against war3mapUnits.doo (the 7.2 oracle) even with no engine
  *  attached, and so bridge lookups can map a unit handle back to our sim id. */
 /** The columns the GetUnitDefault… natives read (natives/world.ts). */
-export type UnitTypeDefault = "moveSpeed" | "turnRate" | "flyHeight" | "acquireRange" | "pointValue" | "foodUsed" | "foodMade";
+export type UnitTypeDefault = "moveSpeed" | "turnRate" | "flyHeight" | "acquireRange" | "pointValue" | "foodUsed" | "foodMade"
+  | "goldCost" | "lumberCost" | "buildTime";
 
 /** The filter UnitRemoveBuffsEx / UnitCountBuffsEx take, argument for argument (jassbot). */
 export interface BuffFilter {
@@ -727,6 +742,8 @@ export interface DestructableSnapshot {
   y: number;
   life: number;
   maxLife: number;
+  /** The type's `occH` — what GetDestructableOccluderHeight answers before a script sets one. */
+  occH?: number;
 }
 
 /** An item TYPE's data (our ItemRegistry) — what GetItemLevel / GetItemType /
@@ -820,7 +837,7 @@ export interface EngineHooks {
   isUnitHidden?(unitId: number): boolean; // IsUnitHidden
   // --- unit-mutation effects (7.7 cont. — a trigger visibly moves/alters a unit) ---
   setUnitPosition?(unitId: number, x: number, y: number, pathed: boolean): void; // SetUnitPosition/Loc (pathed: true) · SetUnitX/Y (false) — SimWorld.setUnitPosition
-  setUnitFacing?(unitId: number, facingRad: number, instant: boolean): void; // SetUnitFacing[Timed]
+  setUnitFacing?(unitId: number, facingRad: number, instant: boolean, duration?: number): void; // SetUnitFacing[Timed] / BlzSetUnitFacingEx (instant)
   setUnitOwner?(unitId: number, player: number, changeColor: boolean): void; // SetUnitOwner
   pauseUnit?(unitId: number, flag: boolean): void; // PauseUnit
   isUnitPaused?(unitId: number): boolean; // IsUnitPaused
@@ -843,6 +860,8 @@ export interface EngineHooks {
   // victim one tick after kill() deleted it), and the native falls back to the handle's
   // last-known field. Answering 0 instead hands out the map origin: see SimWorld.getUnitX.
   getUnitX?(unitId: number): number | undefined;
+  /** Whose the unit is NOW, as the script's player number; undefined once it has left the sim. */
+  getUnitOwner?(unitId: number): number | undefined;
   getUnitY?(unitId: number): number | undefined;
   getUnitFacing?(unitId: number): number | undefined;
   /**
@@ -902,8 +921,9 @@ export interface EngineHooks {
   isUnitType?(unitId: number, unitType: number, typeId?: string): boolean;
   /** IsUnitIdType — the same classification asked of a unit TYPE (a rawcode), not a unit. */
   isUnitIdType?(typeId: string, unitType: number): boolean;
-  /** IsUnitAlly/IsUnitEnemy — is the unit allied to `player` (same team)? */
-  isUnitAlly?(unitId: number, player: number): boolean;
+  /** IsUnitAlly/IsUnitEnemy — is the unit allied to `player`? `owner` is the handle's own player,
+   *  which answers for a unit that has already left the sim (what GetDyingUnit hands a trigger). */
+  isUnitAlly?(unitId: number, player: number, owner?: number): boolean;
   /** IsPlayerAlly/IsPlayerEnemy — are two player slots on the same team? */
   isPlayerAlly?(player: number, other: number): boolean;
   // --- abilities + heroes (7.17): a trigger grants a spell, levels a hero ---
@@ -1041,7 +1061,7 @@ export interface EngineHooks {
   /** IsSuspendedXP — the reader of SuspendHeroXP's flag. */
   isHeroXpSuspended?(unitId: number): boolean;
   /** IsUnitRace — the unit's race, as `UnitData.slk` spells it ("human", "orc", …). */
-  unitRace?(unitId: number): string;
+  unitRace?(unitId: number, typeId?: string): string;
   /** IsTerrainPathable — `t` is common.j's `pathingtype` index. TRUE means BLOCKED: the
    *  native's polarity is the opposite of its name (see natives/predicates.ts). */
   isTerrainPathable?(x: number, y: number, pathingType: number): boolean;
@@ -1140,6 +1160,15 @@ export interface EngineHooks {
   hideOriginFrames?(hide: boolean): void;
   /** BlzFrameSetVisible on `ConsoleUIBackdrop` — the black box behind the bottom console. */
   setConsoleBackdropVisible?(visible: boolean): void;
+  /** What one of the console's own readouts says right now — `BlzFrameGetText` on the
+   *  portrait's hit points or mana, the selection's name or its class line (compat/stockFrames.ts). */
+  stockFrameText?(which: "hp" | "mana" | "name" | "class"): string;
+  /** The size a string is drawn at, in frame units — `BlzFrameGetWidth`/`Height` on a TEXT the
+   *  script never sized. `width` 0 = not wrapped. */
+  measureFrameText?(text: string, fontHeight: number, width: number): { width: number; lines: number };
+  /** The size one of the game's own frames is on screen at, in frame units (the multiboard's
+   *  pieces); undefined for one we do not draw as a frame. */
+  stockFrameSize?(name: string): { width: number; height: number } | undefined;
   /** UnitId / UnitId2String — a unit type by its internal UnitUI `name`, and back. */
   unitTypeByName?(name: string): string;
   unitTypeName?(typeId: string): string | undefined;
@@ -1371,6 +1400,9 @@ export interface EngineHooks {
   customCampaignButtonVisible?(index: number): boolean | undefined;
   /** PauseGame — CustomVictoryDialogBJ freezes a single-player game under its dialog. */
   pauseGame?(flag: boolean): void;
+  /** IsNoVictoryCheat / IsNoDefeatCheat — the `itvexesme` / `strengthandhonor` cheats. */
+  noVictoryCheat?(): boolean;
+  noDefeatCheat?(): boolean;
   /** EnableUserUI(false) — hide the HUD (the victory dialog does this in campaigns). */
   enableUserUi?(flag: boolean): void;
   // --- the trigger's AUDIO output (7.20) ---
@@ -1881,6 +1913,14 @@ export class JassArray {
   set(i: number, v: JassValue): void {
     this.data.set(i, coerceTo(this.elemType, v));
   }
+  /** What is written in slot `i`, undefined when nothing is — and the way to put that back. */
+  written(i: number): JassValue | undefined {
+    return this.data.get(i);
+  }
+  restore(i: number, v: JassValue | undefined): void {
+    if (v === undefined) this.data.delete(i);
+    else this.data.set(i, v);
+  }
 }
 
 /** mulberry32 — a tiny deterministic PRNG. JASS GetRandomInt/Real must be
@@ -2122,6 +2162,8 @@ export class Runtime {
    *  without clearing any `displayed` flag. Skibi's Castle TD toggles it around its
    *  cinematics (MultiboardAllowDisplayBJ). A global switch, so it lives here. */
   multiboardSuppressed = false;
+  /** The other players' copies of the boards above, where this machine hosts them. */
+  readonly screens = new SeatScreens();
   /** Live `timerdialog`s (CreateTimerDialog) — the countdown windows (7.21). Polled by the
    *  UI like the boards above, but for a second reason as well: a timer dialog's *time* is
    *  never pushed, it is read live off the timer it is bound to, every frame. */
@@ -2176,6 +2218,9 @@ export class Runtime {
   preloadGenStart = 0;
   /** Inside a `Preloader` running a file back — its own `Preload` lines are not buffered. */
   preloaderDepth = 0;
+  /** Run a preload file that holds a block of Lua — set by a Lua map's front end, null on a JASS
+   *  map (compat/lua/preloadLua.ts). Answers false for a file that is plain JASS. */
+  runLuaPreload: ((path: string, text: string) => boolean) | null = null;
   /** Seconds of game time elapsed (advanced from the sim tick). */
   gameTime = 0;
   /** BlzSendSyncData messages on their way, in send order: each is delivered as a `playerSync`
@@ -2352,6 +2397,9 @@ export class Runtime {
    * still land somewhere.
    */
   broadcast(fn: (recipient: number) => void): void {
+    // Inside a `GetLocalPlayer` block "everyone" is the one machine running it.
+    if (this.presentationOnly && this.audience !== null) return fn(this.audience);
+    if (this.ownPass) return this.forAudience(this.localPlayer, () => fn(this.localPlayer));
     const seats = this.viewers();
     if (seats.length === 0) {
       this.forAudience(this.localPlayer, () => fn(this.localPlayer));
@@ -2441,6 +2489,39 @@ export class Runtime {
    * N times, and never zero times where it happens today.
    */
   presentationOnly = false;
+
+  /**
+   * …and the other half of that: we are in THIS machine's own pass of such a block, whose body is
+   * addressed to the player sitting here and to nobody else. World writes run as they always do;
+   * what it puts on screen — a line of text, a board's cell — must not be sent to the others, who
+   * get a pass each (seatScreens.ts, `broadcast`).
+   */
+  ownPass = false;
+
+  /** A LUA map's answer to "does what the script is doing now depend on who is watching?"
+   *  (compat/lua/localFlow.ts). A Lua block is not re-run for each player, so this is as near as
+   *  can be known to what `ownPass` says for JASS. Null for a JASS map. */
+  askerRunning: (() => boolean) | null = null;
+  /** …and where in the script that is, as a name for the place. */
+  scriptPlace: (() => string) | null = null;
+
+  /**
+   * The script's variables that hold something different on another player's machine, and what they
+   * hold there: name (with its index) → seat → value. A seat with no entry holds what we do.
+   *
+   * `set me = GetLocalPlayer()` in a map's start-up and `if me == p` ever after is how half the maps
+   * with panels of their own ask the question, and `if GetLocalPlayer() == p then set show = true`
+   * followed by one plain call is how the other half do. Kept on the one copy of the variables we
+   * have, the first said every player was us and the second was forgotten (Interpreter.assign).
+   */
+  readonly seatVars = new Map<string, Map<number, JassValue>>();
+
+  /** May a line the script just addressed to `player` reach them? Inside a `GetLocalPlayer` block
+   *  only the machine whose pass it is runs the call, so only its own player can read it. */
+  screenHears(player: number): boolean {
+    if (this.presentationOnly) return player === this.audience;
+    return !this.ownPass || player === this.localPlayer;
+  }
 
   /**
    * Hook names that WRITE THE WORLD, told to us by whoever built the table.
@@ -2547,6 +2628,14 @@ export class Runtime {
       p.controller = s.controller;
       p.team = s.team;
       if (s.startLocation >= 0) p.startLocation = s.startLocation;
+      if (s.start && !this.setup.startLocations.has(p.startLocation)) {
+        // An index nobody has: its own when that is free (LobbySlot.start).
+        let at = p.startLocation >= 0 ? p.startLocation : s.index;
+        while (this.setup.startLocations.has(at)) at++;
+        this.setup.startLocations.set(at, { ...s.start });
+        p.startLocation = at;
+        console.warn(`[jass] config() gave player ${s.index} no start location — using the map file's (${s.start.x}, ${s.start.y}).`);
+      }
       // The lobby's colour — OVER config()'s default for the slot, which every melee map
       // writes (see LobbySlot.color), and out through the same hook the native uses, or the
       // engine keeps minting the map's colour for every unit it spawns from here on.
@@ -2618,7 +2707,11 @@ export class Runtime {
       ju.x = u.x;
       ju.y = u.y;
       ju.facing = u.facing;
-      ju.player = u.owner;
+      // An event's snapshot says whose the unit WAS when the thing happened, and a queued one may
+      // be delivered after the script has given the unit away. Risk Europe hands a spawner to the
+      // country's new owner and sets its rally point on the next line: the order's event put the
+      // old owner back on the handle, and the spawner made no soldiers.
+      ju.player = this.hooks?.getUnitOwner?.(u.id) ?? u.owner;
       ju.typeId = u.typeId; // a morph keeps the unit — and its handle — under a new type
     }
     return jHandle(hid, "unit");
@@ -2710,7 +2803,8 @@ export class Runtime {
     const hid = this.playerBoards.get(player);
     if (hid === undefined) return null;
     const lb = this.handles.get(hid) as LeaderboardObj | undefined;
-    return lb && lb.displayed ? lb : null;
+    const seen = lb && this.screens.seen(player, lb);
+    return seen && seen.displayed ? seen : null;
   }
 
   /** Resolve a "TRIGSTR_nnn" placeholder to its war3map.wts text (the World Editor
@@ -2812,6 +2906,9 @@ export interface NativeCtx {
    *  the moment the owner changes. Provided by the interpreter; absent when a native
    *  runs with no interpreter attached (safe no-op). */
   fireEvent?(kind: string, responses: Map<string, JassValue>, matches?: (params: JassValue[]) => boolean): void;
+  /** A unit the script just created enters the watched regions it stands in, synchronously
+   *  (Interpreter.enterRegionsNow). Absent with no interpreter attached. */
+  enterRegionsNow?(u: UnitSnapshot): void;
   /**
    * Raise, NOW, the hero level/skill events the native just caused.
    *

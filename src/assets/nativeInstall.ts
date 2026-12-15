@@ -1,10 +1,12 @@
 import type { PickedInstall, InstallFiles } from "./opfs";
 import { androidMpqFile } from "./androidInstall";
 import { iosMpqFile } from "./iosInstall";
+import type { MapFileOps } from "./mapFiles";
 import { isMpqEraInstall, MPQ_ERA_ORDER } from "../vfs/mpqEra";
 import type { RefusedFolder } from "../vfs/version";
 import { MapCatalog, setNativeMapCatalog, syncNativeMapTargets, isLooseMapPath, type MapListing } from "./mapCatalog";
 export { setNativeMapTargets } from "./mapCatalog";
+import { type LazyBytes, syncRangeFile } from "./syncRange";
 import {
   fetchCasc, fetchInstallGameText, fetchInstallFile, lazyMapFile,
   type FileUrl, type InstallManifest,
@@ -56,6 +58,8 @@ interface NativeBridge {
   saveCustomKeys?(bytes: Uint8Array): Promise<void>;
   /** Keep a map a LAN game handed us in `Maps\Download\`. Absent on a shell older than it. */
   saveMap?(name: string, bytes: Uint8Array): Promise<void>;
+  /** The map list's right-click menu (assets/mapFiles.ts). Absent on a shell older than it. */
+  mapFiles?: MapFileOps;
   /** Where the install's two routes are served, when not at `ow3-install://local` — the Android
    *  app serves them on the page's own origin (src/platform/android.ts), because its WebView
    *  will not fetch a scheme it does not know. */
@@ -338,10 +342,18 @@ export async function loadNativeInstall(base = installBase(), iosFolder?: string
     if (bridge()?.platform === "ios" && !manifest.sizes) throw new Error("Missing archive sizes in the iPhone install manifest.");
     for (const name of manifest.archives) {
       if (!(MPQ_ERA_ORDER as readonly string[]).includes(name.toLowerCase())) continue;
-      files.set(name.toLowerCase(), bridge()?.platform === "ios"
-        ? iosMpqFile(fileUrl, name, manifest.sizes![name])
-        : manifest.sizes ? androidMpqFile(fileUrl, name, manifest.sizes[name])
-        : await fetchInstallFile(fileUrl, name));
+      const platform = bridge()?.platform;
+      if (platform === "ios") {
+        files.set(name.toLowerCase(), iosMpqFile(fileUrl, name, manifest.sizes![name]));
+      } else {
+        // The Android app reads an archive ON DEMAND (assets/syncRange.ts) — fetched whole, a
+        // 1.2x install's ~860 MB was more than a 4 GB tablet's renderer was allowed. A shell
+        // without the range query keeps KXXY's ranged offset/length reader; anything else
+        // without a manifest size falls back to reading the archive whole.
+        const lazy = platform === "android" ? await lazyArchive(fileUrl, name) : null;
+        files.set(name.toLowerCase(), lazy ?? (manifest.sizes ? androidMpqFile(fileUrl, name, manifest.sizes[name])
+          : await fetchInstallFile(fileUrl, name)));
+      }
     }
   }
 
@@ -366,5 +378,17 @@ export async function loadNativeInstall(base = installBase(), iosFolder?: string
     setNativeMapCatalog(catalog);
     nativeMaps = { base, url: fileUrl, source: sourceId, catalog, listing: manifest };
   }
-  return { files, casc, customKeys, saveCustomKeys, saveMap };
+  return { files, casc, customKeys, saveCustomKeys, saveMap, mapFiles: native?.mapFiles };
+}
+
+/** An archive the Android app reads on demand (assets/syncRange.ts): a File with nothing in it,
+ *  carrying the reader the MPQ mount takes instead (vfs/mpqEra.ts `lazy`). Null when the install
+ *  route cannot say the size or does not take a range in the query (then it is fetched whole). */
+async function lazyArchive(fileUrl: (path: string) => string, name: string): Promise<(File & { lazy: LazyBytes }) | null> {
+  const head = await fetch(fileUrl(name), { method: "HEAD" }).catch(() => null);
+  if (!head?.ok || head.headers.get("x-ow3-ranges") !== "query") return null;
+  const size = Number(head.headers.get("x-ow3-size") ?? head.headers.get("content-length") ?? 0);
+  if (!(size > 0)) return null;
+  const url = fileUrl(name);
+  return Object.assign(new File([], name.split("\\").pop() ?? name), { lazy: syncRangeFile(size, (a, b) => `${url}&range=${a}-${b}`, name) });
 }

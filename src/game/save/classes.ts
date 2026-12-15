@@ -31,7 +31,7 @@ import { CreepCaster, CreepView } from "../../ai/creeps";
 import { AiCaster } from "../../ai/casting";
 import { AiPlayer } from "../../ai/aiPlayer";
 import { MeleeAi } from "../../ai/index";
-import { GuardPosts, ScriptAi, ScriptCaptain, ScriptSeat } from "../../ai/scriptAi";
+import { CasterSeat, GuardPosts, ScriptAi, ScriptCaptain, ScriptSeat } from "../../ai/scriptAi";
 import { ComputerPlusAi } from "../../ai/plus/index";
 import { PlusItems } from "../../ai/plus/items";
 import { PlusCaster } from "../../ai/plus/casting";
@@ -39,6 +39,7 @@ import { EnemyMemory } from "../../ai/plus/counter";
 import { CandyWarAi } from "../../ai/plus/candy/index";
 import { WarChasersAi } from "../../ai/plus/warchasers/index";
 import { BalanceAi } from "../../ai/plus/balance/index";
+import { MiniDotaAi } from "../../ai/plus/minidota/index";
 import { GrandPrixAi } from "../../ai/plus/grandprix/index";
 
 let done = false;
@@ -54,6 +55,9 @@ export function registerSaveClasses(): void {
     "engineHooks", "muzzled", "worldWritingHooks", "localViewHooks",
     // A cache of `triggerRegs` (Runtime.regsFor) — rebuilt on the first dispatch after a load.
     "regIndex", "regVersion",
+    // The other players' copies of the boards, held by the host of a live multiplayer game alone
+    // (jass/seatScreens.ts), and whose pass is running, which is never true between statements.
+    "screens", "ownPass", "askerRunning",
   ]);
   registerSaveClass("jass.HandleTable", HandleTable);
   registerSaveClass("jass.JassArray", JassArray);
@@ -61,7 +65,7 @@ export function registerSaveClasses(): void {
   registerSaveClass("jass.Frame", Frame);
   // The VM itself: its threads are written as their TRACES (interpreter.ts `TraceRec`) where the
   // generators are, and rebuilt on load once the runtime they name is back.
-  registerSaveClass<Interpreter>("jass.Interpreter", Interpreter, ["globalDecls", "ctx", "waitCache", "stmtWaitCache", "returned", "ops", "opsOwner", "regionGen", "regionPos", "regionSeen", "regionMoved", "regionGone"], {
+  registerSaveClass<Interpreter>("jass.Interpreter", Interpreter, ["globalDecls", "ctx", "passUndo", "mapStores", "waitCache", "stmtWaitCache", "returned", "ops", "opsOwner", "regionGen", "regionPos", "regionSeen", "regionMoved", "regionGone"], {
     save: (vm) => ({ threads: vm.captureThreads() }),
     load: (vm) => {
       vm.rt.invalidateTriggerRegs(); // the saved registrations were written in behind the index
@@ -74,7 +78,12 @@ export function registerSaveClasses(): void {
   // flight is landed before a save is taken (SimWorld.settleForSave), so there is none to keep.
   // `lastAttackBlow`/`bashDealt` are one blow's hand-off from applyDamage to its caller, read
   // in the same breath — never alive across a step.
-  registerSaveClass("sim.SimWorld", SimWorld, ["jobScratch", "arrowBlow", "lastAttackBlow", "bashDealt", "auraCells", "auraLoose", "auraScratch", "auraGroups", "auraKinds", "auraPassHeld"]);
+  registerSaveClass("sim.SimWorld", SimWorld, ["jobScratch", "arrowBlow", "lastAttackBlow", "bashDealt", "auraCells", "auraLoose", "auraScratch", "auraGroups", "auraKinds", "auraPassHeld",
+    // A phone's sliced step (`beginSlicedTick`): its work lists, the two grids it lays each step and
+    // how it is paced. A save is taken between steps (MapViewerScene.finishSlicedStep), where they
+    // hold nothing. What a dormant unit is OWED (`dormantOwed`) is state, and is saved.
+    "sliceUnits", "sliceAt", "sliceDoneObj", "sliceDoneStep", "scanGrid", "scanIndex", "scanVersion", "scanMaxRadius",
+    "ownerCells", "nearHostile", "dormantStride", "stepMul"]);
   registerSaveClass("sim.PathingGrid", PathingGrid);
   registerSaveClass("sim.TechState", TechState);
   registerSaveClass("sim.MatchStats", MatchStats);
@@ -118,6 +127,7 @@ export function registerSaveClasses(): void {
   registerSaveClass("ai.AiPlayer", AiPlayer);
   registerSaveClass("ai.MeleeAi", MeleeAi);
   registerSaveClass("ai.ScriptAi", ScriptAi);
+  registerSaveClass("ai.CasterSeat", CasterSeat);
   registerSaveClass("ai.ScriptSeat", ScriptSeat);
   registerSaveClass("ai.ScriptCaptain", ScriptCaptain);
   registerSaveClass("ai.GuardPosts", GuardPosts);
@@ -129,6 +139,7 @@ export function registerSaveClasses(): void {
   registerSaveClass("ai.CandyWarAi", CandyWarAi);
   registerSaveClass("ai.WarChasersAi", WarChasersAi);
   registerSaveClass("ai.BalanceAi", BalanceAi, ["port", "frame"]);
+  registerSaveClass("ai.MiniDotaAi", MiniDotaAi, ["port", "frame"]);
   // The racing line and each seat's speed limit down it are CACHES of map data, found again on
   // the first look after a load; `port` is the scene's closures onto the script, handed in afresh.
   registerSaveClass("ai.GrandPrixAi", GrandPrixAi, ["route", "routeTried", "plans", "port"]);

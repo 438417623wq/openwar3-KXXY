@@ -28,6 +28,44 @@
 import type { DataSource } from "../vfs/types";
 import { tilesetOverlay } from "../vfs/tileset";
 
+/**
+ * A PHONE's assets handed to the viewer from memory (render/mobilePerf.ts): an `ow3mem:` url the
+ * viewer's fetch answers from here (our patch, `__OW3_MEM_FETCH__`). A blob url costs a phone a
+ * copy into the browser's blob store, an object url and a fetch back across the process — for
+ * every model and texture a load touches (~2 s of a Mini RPG loading screen on a Snapdragon 835).
+ * The bytes are let go once the viewer has them; a second ask reads the archive again.
+ */
+let memAssets = false;
+const memBytes = new Map<string, Uint8Array>();
+let memSeq = 0;
+function memUrl(bytes: Uint8Array, read: () => Uint8Array | null): string {
+  const url = `ow3mem:${++memSeq}`;
+  memBytes.set(url, bytes);
+  memReread.set(url, read);
+  return url;
+}
+const memReread = new Map<string, () => Uint8Array | null>();
+export function installMemAssets(): void {
+  if (memAssets) return;
+  memAssets = true;
+  // A scene revokes the urls it was handed when it ends (`created`): an `ow3mem:` one is let go
+  // here, or the old match's archive would stay reachable through its re-read.
+  const revoke = URL.revokeObjectURL.bind(URL);
+  URL.revokeObjectURL = (url: string): void => {
+    if (url.startsWith("ow3mem:")) {
+      memBytes.delete(url);
+      memReread.delete(url);
+    } else revoke(url);
+  };
+  (globalThis as { __OW3_MEM_FETCH__?: (url: string) => Uint8Array | null }).__OW3_MEM_FETCH__ = (url) => {
+    const held = memBytes.get(url);
+    memBytes.delete(url);
+    if (held instanceof Uint8Array) return held;
+    return memReread.get(url)?.() ?? null;
+  };
+}
+if (typeof location !== "undefined" && new URLSearchParams(location.search).has("mobileperf")) installMemAssets();
+
 /** The viewer calls the solver as (src, solverParams) — params carry the map's tileset letter
  *  once war3map.w3i is parsed. */
 export type Solver = (src: unknown, params?: { tileset?: string }) => unknown;
@@ -51,23 +89,68 @@ export function createAssetSolver(vfs: DataSource, mapFiles: MapFileLayer, baseU
     let url = blobUrls.get(key);
     if (url === undefined) {
       const bytes = read(); // MPQ decode is synchronous (mpq.ts)
-      url = bytes ? URL.createObjectURL(new Blob([bytes as BlobPart])) : null;
+      url = !bytes ? null : memAssets ? memUrl(bytes, read) : URL.createObjectURL(new Blob([bytes as BlobPart]));
       blobUrls.set(key, url);
       if (url) created.push(url);
     }
     return url;
   };
-  return (src, params) => {
-    if (typeof src !== "string") return src; // in-memory loads pass through
-    const logical = src.replace(/\//g, "\\");
+  const solve = (logical: string, tileset: string | undefined): string | null => {
     const map = mapFiles.archive;
     if (map) {
       const url = mint(`map${mapFiles.epoch}:${logical.toLowerCase()}`, () => map.rawBytes(logical));
       if (url) return url;
     }
-    const { key, source, path } = overlay(logical, params?.tileset);
+    const { key, source, path } = overlay(logical, tileset);
     const cached = baseUrls.get(key);
     if (cached) return cached; // preloaded base SLKs
-    return mint(key, () => source.rawBytes(path)) ?? src; // string ⇒ the viewer caches+dedupes by this url
+    return mint(key, () => source.rawBytes(path)); // string ⇒ the viewer caches+dedupes by this url
   };
+  return (src, params) => {
+    if (typeof src !== "string") return src; // in-memory loads pass through
+    const logical = src.replace(/\//g, "\\");
+    const hit = solve(logical, params?.tileset);
+    if (hit) return hit;
+    // …and a texture that is not there under its own extension is found under a sibling's
+    // (imageTwins). The viewer picks the decoder off the bytes' magic, never off the name.
+    for (const twin of imageTwins(logical)) {
+      const url = solve(twin, params?.tileset);
+      if (url) return url;
+    }
+    return src;
+  };
+}
+
+/**
+ * The other names an IMAGE may be filed under: the same path with each of the game's three
+ * texture extensions in turn. A map saved for a 1.32+ client names a texture one way and ships
+ * it another, because that client finds it either way — Direct Strike 6.5.13f's
+ * `LoadingScreen.mdx` wears `FullScreen.tga` and the archive holds `FullScreen.dds`, and with no
+ * fallback the plane drew as the viewer's missing-texture white. Asked only after the named file
+ * was not found, so a map that ships what it names reads exactly what it did.
+ */
+export function imageTwins(path: string): string[] {
+  const m = /\.(blp|tga|dds)$/i.exec(path);
+  if (!m) return [];
+  const stem = path.slice(0, -m[0].length);
+  return [".blp", ".dds", ".tga"].filter((e) => e !== `.${m[1].toLowerCase()}`).map((e) => stem + e);
+}
+
+/**
+ * An image's bytes for a UI picture: the path as named, `.blp` after a bare name (the skin table
+ * leaves it off — `ConsoleTexture01`), then its `imageTwins`. Direct Strike's own
+ * war3mapSkin.txt names `UI\HUD_Override\options-menu-background.blp` for every escape-menu
+ * button's face and ships the `.dds`; without the twin, every script button was a gold frame
+ * around nothing.
+ */
+export function imageBytes(path: string, read: (path: string) => Uint8Array | null | undefined): Uint8Array | null {
+  const named = read(path);
+  if (named) return named;
+  const bare = !/\.\w{3,4}$/.test(path);
+  if (bare) return read(`${path}.blp`) ?? read(`${path}.dds`) ?? read(`${path}.tga`) ?? null;
+  for (const twin of imageTwins(path)) {
+    const bytes = read(twin);
+    if (bytes) return bytes;
+  }
+  return null;
 }

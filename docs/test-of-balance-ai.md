@@ -32,7 +32,9 @@ past and future, so the design rule of the whole module is: **read words, not id
 | **Build** (`chooseBuild`) | `bruiser` / `striker` / `caster` / `summoner`, rolled off the hero's primary attribute and stepping aside from a build another computer already took — four computers are four different heroes. |
 | **Dialogs** (`dialogPass`, rewards.ts) | Whatever dialog the script shows the seat — "Choose Starting Spell", "Choose a reward", v1.30's "Vote for Difficulty" — is read for a moment and answered by the WORDS on its buttons. |
 | **Fight** (`fightPass`) | What is hitting the pillar, then what is hitting a hero, then what is hurt, then what is near. Monsters still walking in are left to arrive; after 22 s of a day with nothing in sight it walks a ring to find the straggler. |
-| **Survive** (`survivePass`) | RETREAT below 35 % with something on it, to the safest step in reach (`safeSpot`: sixteen directions, priced by distance from the nearest monster, with the pillar's heal ring worth a little more), back at 60 %. The LAST hero standing leaves at 50 % and returns at 75 % — the map ends with it. A ranged hero KITES a melee monster off itself. |
+| **Hold at the pillar** (`holdPass`, front.ts `fromSeveralSides`) | When the monsters in sight do not fit in a third of the circle round the pillar, nobody walks out to meet them: only what has come within 850 of it (`HOLD_RING`) is fought, or within 1250 when it is hitting the pillar or this hero, by the hero and its minions alike. There the pillar's heal (800) reaches the party and the side nobody was looking at does not get the pillar to itself (the developer, 2026-12-14). A wave from one side is still met on its way in. Given up for 20 s when nothing has come within reach for 9 s. Over four seeds, rule on against off: heroes past 850 from the pillar 12 % of the time against 22 %; every game still lost, on days 9, 8, 11, 8 against 8, 9, 7, 9. |
+| **Survive** (`survivePass`, front.ts `stanceOf`) | It is the AGGRO that decides, not the life alone (the developer, 2026-12-14). Hurt below 35 % WITH something on it, the hero backs off to the safest step in reach (`safeSpot`: sixteen directions, priced by distance from the nearest monster, with the pillar's heal ring worth a little more) until 60 %; once every monster has been on somebody else — another player, a summon, an illusion, the pillar — for `CALM` (1.2 s) it goes back in from 25 %, and one that was never chased does not leave at all. Under 10 % it RUNS whoever they are hitting. The LAST hero standing backs off at 50 % and returns at 75 % — the map ends with it. A ranged hero KITES a melee monster off itself; a melee one does so only below 70 % with a minion beside the monster to leave it with. |
+| **Summons and illusions** (`minionPass`, `lead`, front.ts) | Every body the seat can spend (`isMinion`: summons, illusions, the "guardians" reward, the Key of Balance's creature — never the script's dummies, which are all locusts or `Avul`). Nothing in sight: they FOLLOW the hero, a place each on a ring. A wave in sight but still walking in: they stand in front of the hero, towards it. A fight: they are the front line — whatever is on the hero first, then what the hero is hitting. The hero HOLDS while they walk in, until a monster has taken one of them, `LEAD_PATIENCE` (4 s) a fight at most, and never while a hero or the pillar is being hit. Summons and Mirror Image are cast while the fight is still 800 away (`CastCtx.fightAim`), or there would be nobody to send. |
 | **Items** (`itemPass`) | The Shimmerglaze Roast and the Vial of Mana are pressed whenever the bar has room for what they give (neither is used up), the roast at once below 45 %. Everything else on the belt is `PlusItems.beltPass`. |
 | **Pillar heal** (`pillarHealPass`) | The seat that may command the pillar presses its Replenish when a hero in reach is under half, or two are under three quarters. |
 | **Shop** (`shopPass`, items.ts) | "Repair Pillar" below 60 %; a roast charge whenever the stack is behind the day (`roastGoal`); mana likewise for a build that spends it; then the best item for the build, saving for a dear one that is nearly paid for. |
@@ -44,7 +46,29 @@ past and future, so the design rule of the whole module is: **read words, not id
 1. **The pillar is never paid with** — "-500 Pillar Health for +80 Strength" scores below everything.
 2. **The hero is not traded away** — "-50% Max HP for…", "Spend All Gold for…", and "Unlearn" (taken
    only when a full hero's whole dialog is Unlearns, and then the ability the build wants least).
-3. **A harder wave is a cost** — "+6 Difficulty Level" is charged against what it comes with.
+3. **The waves are never made harder** (the developer, 2026-12-14) — "+6 Difficulty Level" is refused
+   whatever it comes with, and so is the vote's "Hard" (`raisesDifficulty`). v1.30 adds a raise to the
+   seat's food used, and every reward that does it says so on its button.
+
+**Abilities are not everything** (the developer, 2026-12-14). The first button of every day is an
+ability's and whole days (2, 4, 8, 12, 16, 20) are nothing but Learn buttons, so a Learn that outscored
+every number meant a computer took nothing else until its hero was full. What learning is worth now
+falls with the abilities it has (`LEARN_WORTH`), and each ability reward in a row makes the next worth
+less (`ABILITY_AGAIN`). Over four live v1.30 matches: an ability on 44 of the 116 days with a choice,
+and a harder wave 0 times out of the 67 it was offered.
+
+**What the map can offer, and when** (`Trig_Reward_Round_Actions`, v1.30; every one was made to appear
+in the running engine). Twenty-one kinds sit in `udg_reward_trigger_list` (1–19, 21, 22; slot 20 is
+empty). The ones that look missing are the script's own conditions: **Upgrade All Abilities** (22) is
+only ever the FIRST button, from day 11, while fewer have been taken than full weeks have passed, on
+the day rolled for that week (its 4th, 5th or 6th) or at 1 in 8 — and never on an all-Learn day (a
+multiple of 4) while the hero has fewer than seven abilities. **−20% Mob Difficulty** needs a
+difficulty level of at least day + 15, up to day 42; **Spend All Gold** needs day 15 and
+1000 + 25 × day gold; the **−50% Max HP** trades need day 11.
+**v1.24 is simpler**: nineteen kinds, no day-11 gate, and Upgrade All Abilities is the other half of
+the Upgrade Ability button's own roll (`Trig_Upgrade_Ability`, `GetRandomInt(1, 2)`) — so it may be the
+FIRST button on any day but an all-Learn one (day 2 and the multiples of 4, always below seven
+abilities and at 1 in 2 from there on, where days from 22 keep only the first button to Learn).
 
 Every weight in rewards.ts and items.ts is OURS; the map says what a reward does, never which is good.
 
@@ -54,6 +78,14 @@ Every weight in rewards.ts and items.ts is OURS; the map says what a reward does
   and `SimWorld.completeTrain` gave a hire to the buyer only at a Neutral Passive shop — so all
   four heroes of a four-seat game were born Red's. Invisible in single player, where the one person
   IS the pillar's owner. Fixed in the engine, not worked around here.
+- **The day's monsters are `ChooseRandomCreep(level)`**, and the budget is the party's FOOD USED
+  (`Trig_wave_units_spawn`: the sum over seats with a hero, the level `GetRandomInt(1, budget mod 11)`),
+  so a level-8 draw is possible on the fourth day. What keeps the waves fair is the native's POOL
+  (`UnitRegistry.chooseRandomCreep`): race `creeps` AND the map's tileset (Northrend, `N`) or `*`.
+  The race is what the author steers by: every stock unit meant for a wave is edited to `creeps`
+  (Footman, Knight, the ordinary Mortar Team…), while the scripted monsters keep the hostile palette
+  flag and are `undead` — `h01M`, a level-2 Mortar Team with 1100 damage, walked in on day 1 while
+  the pool ignored it. The Infernal (a demon, which v1.30 puts on every tileset) is out the same way.
 - **A single-player dialog pauses the game**, so while a person's reward dialog is up the computers
   do not think; they answer a moment after the person does.
 - **Who may press the pillar's heal** is the map's to say (v1.24: Player(0) alone). Every seat asks
@@ -86,4 +118,14 @@ Every weight in rewards.ts and items.ts is OURS; the map says what a reward does
   seat's computer finds a teleported boss by looking for it, not by being told.
 
 `tools/ai-plus-balance-test.cjs` pins the detection, the reward rules in both versions' wording and
-the item reading. Live: `?dev&map=Test of Balance v1.24&ai=normal&observe` seats four computers.
+the item reading, the stances and who leads. Live: `?dev&map=Test of Balance v1.24&ai=normal&observe` seats four computers.
+
+## The pillar's card
+
+The pillar is a shop with an ABILITY of its own — Essence of Blight (`A0PD`, a Replenish: `[Arpl]
+Buttonpos=0,2`) — and the script stocks a Tome on it whose `Buttonpos` is 0,2 as well. The real client
+keeps the ability in the corner and puts the tome beside it (the developer's screenshot); ours did
+the reverse, because the wares were seated first. The same screenshot settles the general rule — of
+two buttons that want one cell, the one that was there FIRST keeps it: a Vampiric Potion with no cell
+of its own stays at 0,0 when an Acorn that asks for 0,0 is stocked after it. `src/data/shopSlots.ts`,
+`tools/shop-slots-test.cjs`.

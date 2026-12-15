@@ -43,8 +43,8 @@ const mae = (a, b) => {
 };
 
 console.log("\nthe last resort is a fuchsia square, and only for a live button icon");
-check("an extension-less icon is a .blp, then the .dds a later editor imports", iconFileCandidates("BTNpot"), ["BTNpot", "BTNpot.blp", "BTNpot.dds"]);
-check("…and so is one the loader has already put a .blp on", iconFileCandidates("BTNpot.blp"), ["BTNpot.blp", "BTNpot.dds"]);
+check("an extension-less icon is a .blp, then the .dds or the .tga a map imports", iconFileCandidates("BTNpot"), ["BTNpot", "BTNpot.blp", "BTNpot.dds", "BTNpot.tga"]);
+check("…and so is one the loader has already put a .blp on", iconFileCandidates("BTNpot.blp"), ["BTNpot.blp", "BTNpot.dds", "BTNpot.tga"]);
 check("a missing command icon", isButtonIcon("ReplaceableTextures\\CommandButtons\\BTNNoSuchThing.blp"), true);
 check("a missing passive icon", isButtonIcon("ReplaceableTextures\\PassiveButtons\\PASBTNNoSuchThing.blp"), true);
 check("a map's imported icon by name", isButtonIcon("war3mapImported\\BTNCustom.blp"), true);
@@ -112,6 +112,9 @@ if (!fs.existsSync(join(REPO, "Warcraft III", ".build.info"))) {
   for (const [later, stock] of [["Rexxar", "BeastMaster"], ["MalFurionWithoutStag", "Furion"], ["AmbushDay", "Ambush"]]) {
     check(`BTN${later} is BTN${stock}, byte for byte`, Buffer.compare(Buffer.from(vfs.rawBytes(`${CB}BTN${later}.blp`) ?? []), Buffer.from(base.rawBytes(`${CB}BTN${stock}.blp`))), 0);
     check(`…and DISBTN${later} is DISBTN${stock}`, vfs.exists(`${DB}DISBTN${later}.blp`) && Buffer.compare(Buffer.from(vfs.rawBytes(`${DB}DISBTN${later}.blp`)), Buffer.from(base.rawBytes(`${DB}DISBTN${stock}.blp`))), 0);
+  }
+  for (const [later, stock] of [["units\\orc\\catapult\\catapultold.mdx", "Units\\Orc\\Catapult\\Catapult.mdx"], ["units\\nightelf\\Ballista\\ballistaold_portrait.mdx", "Units\\NightElf\\Ballista\\Ballista_Portrait.mdx"], ["units\\human\\warwagon\\warwagonold.mdx", "Units\\Human\\WarWagon\\WarWagon.mdx"], [`${CB}btnsteamtankold.blp`, `${CB}BTNSteamTank.blp`]]) {
+    check(`${later.split("\\").pop()} is the Reign of Chaos ${stock.split("\\").pop()}`, vfs.exists(later) && Buffer.compare(Buffer.from(vfs.rawBytes(later)), Buffer.from(base.rawBytes(stock))), 0);
   }
   // 1.30.4 HAS the Incinerate pair, so the alias is asked of an install without it (1.17a's case).
   {

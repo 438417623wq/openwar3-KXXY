@@ -189,6 +189,19 @@ const ME = { id: 2, name: "Joiner", host: false };
     const dials = made.length;
     await new Promise((r) => setTimeout(r, 50));
     check("…and nothing dials any more", made.length, dials);
+
+    // Back on the menu, a map that cannot be come back to says so only while its game goes on.
+    const menu = new LanLobby(() => {
+      const t = fakeTransport();
+      made.push(t);
+      return t;
+    }, store);
+    await menu.connect();
+    made.at(-1).onMessage({ t: "rooms", rooms: [ROOM] });
+    check("the menu can tell the game is still going", menu.matchStillOpen(), true);
+    made.at(-1).onMessage({ t: "rooms", rooms: [] });
+    check("…and that it is over", menu.matchStillOpen(), false);
+    menu.close();
   }
 
   console.log("\na rejoin REFUSED because the host let the seat go ends the match for us");
@@ -456,6 +469,8 @@ const ME = { id: 2, name: "Joiner", host: false };
 
     check("no bench without Full Observers", newSetup("m", "M", "G", melee).observers.length, 0);
     check("the bench is the game's twelve seats less the map's", observerSlots(2, full), 10);
+    check("…and a map of more than twelve shares the 24-player table's", observerSlots(23, full), 1);
+    check("…which a 24-seat map fills by itself", observerSlots(24, full), 0);
     const fresh = newSetup("m", "M", "G", melee, full);
     check("…and opens every one of them", fresh.observers.map((o) => o.kind).slice(0, 3), ["open", "open", "open"]);
 
@@ -512,6 +527,14 @@ const ME = { id: 2, name: "Joiner", host: false };
     check("the host edits its computers' colours by the same rule", editSlot(swapped, 2, { color: 0 }), null);
     check("…and swaps by the same rule", editSlot(swapped, 2, { color: 5 }).slots.map((s) => s.color), [0, 2, 5]);
     check("the colour crosses at Start", buildStart(swapped, 7).slots.map((s) => s.color), [0, 2]);
+
+    // A map with more than twelve seats (1.29's wide table) picks from all 24, so its last rows
+    // have their own colour on their own menu.
+    const wide = { slots: Array.from({ length: 23 }, (_, id) => ({ id, defaultRace: "human", startX: id, startY: 0, controller: "user", team: id })) };
+    const big = seatPeers(newSetup("m", "M", "G", wide), [HOST, BOB]).setup;
+    check("a 23-seat map offers its last row its own colour", colorsFreeFor(big, 22).includes(22), true);
+    check("…and the 24th, which no seat opens on", setSlotColor(big, 1, 23).slots[1].color, 23);
+    check("…and nothing past it", setSlotColor(big, 1, 24), null);
   }
 
   console.log("\ngame lobby: races are rolled on the host, and Computer+ rides per seat");

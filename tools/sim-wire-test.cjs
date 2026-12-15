@@ -71,7 +71,7 @@ const base = () => ({
   inMine: false, insideBuild: false, inBurrow: false, devouredBy: 0, vanished: false, hidden: false,
   invisible: false, ethereal: false,
   hp: 420, maxHp: 420, mana: 0, maxMana: 0, armor: 2.5, bonusArmor: 0, bonusDamage: 0,
-  attackUpgrade: 0, armorUpgrade: 0, armorType: "fort",
+  attackUpgrade: 0, armorUpgrade: 0, casterUpgrade: 0, armorType: "fort",
   invulnerable: false, weapon: null, swingWeapon: null,
   level: 0, xp: 0, skillPoints: 0, str: 0, agi: 0, int: 0, bonusStr: 0, bonusAgi: 0, bonusInt: 0,
   worker: null, building: null, abilities: [], buffs: [], inventory: [], garrison: [], garrisonCap: 0,
@@ -86,6 +86,7 @@ const base = () => ({
 // recipient's own unit), and the summon/illusion tell unmasked.
 const hero = () => ({
   ...base(),
+  casterUpgrade: 2, // a Master's Rank card
   id: 1042, owner: 1, team: 1, typeId: "Ogld", race: "orc", isHero: true,
   properName: "Grom Hellscream", x: -1204, y: 887, facing: Math.PI / 2, flyHeight: 90.5,
   speed: 320, radius: 24, flying: true, order: "attack", moving: true, inCombat: true,
@@ -106,9 +107,9 @@ const hero = () => ({
   ],
   buffs: [
     { kind: "damagePct", group: "aura:command", buffId: "Boac", timeLeft: Infinity, total: Infinity, sourceId: 1042, value: 0.25, value2: 0,
-      art: "Abilities\\Spells\\Orc\\CommandAura\\CommandAura.mdx", fx: [{ path: "cmd.mdx", attach: ["overhead"] }], delay: 0 },
+      art: "Abilities\\Spells\\Orc\\CommandAura\\CommandAura.mdx", fx: [{ path: "cmd.mdx", attach: ["overhead"] }], delay: 0, level: 3 }, // the Status tooltip's "Level:"
     { kind: "invuln", group: "", buffId: "", timeLeft: 9.5, total: 12, sourceId: 77, value: 0, value2: 0.5,
-      art: "", fx: [{ path: "meld.mdx", attach: ["chest", "mount", "left"] }, { path: "second.mdx", attach: [] }], delay: 0.5, meld: true },
+      art: "", fx: [{ path: "meld.mdx", attach: ["chest", "mount", "left"] }, { path: "second.mdx", attach: [] }], delay: 0.5, meld: true, grow: 0.25 },
     // …and one wearing a SIZE variant (BuffFx.anim — the ensnare family's Medium/Large clips),
     // beside the two above that carry none: the key is written only when it is set, so both
     // shapes have to survive the round trip.
@@ -185,7 +186,7 @@ function richSnapshot() {
     stash: { gold: 812, lumber: 344 },
     research: { Rome: 2, Rowd: 1 },
     creepCamps: [{ x: 900, y: -700, level: 12 }],
-    units: [hero(), shop(), peon(), rememberedUnit({ ...base(), id: 4, owner: 3, team: 3, typeId: "hcas", x: 4000, y: 4000, facing: 0, altModel: true, building: {}, mineId: 0 })],
+    units: [hero(), shop(), peon(), rememberedUnit({ ...base(), id: 4, owner: 3, team: 3, typeId: "hcas", x: 4000, y: 4000, bodyFacing: 0, altModel: true, building: {}, mineId: 0 })],
     mines: [{ id: 501, x: 2000, y: 2000, radius: 96, gold: 11250 }, { id: 502, x: -2000, y: -2000, radius: 96, gold: -1 }],
     items: [{ id: 7001, itemId: "gold", x: 44, y: -12 }],
     projectiles: projectiles(),
@@ -219,6 +220,7 @@ console.log("decode(encode(snap)) is the same payload, field for field");
   check("an aura's timeLeft survives as real Infinity, which JSON never carried", back.units[0].buffs[0].timeLeft, Infinity);
   check("the never-restocking ware still crosses -1-encoded (snapshotFor's stamp)", back.units[1].building.stock[1].timer, -1);
   check("the inventory keeps its hole where it was", back.units[0].inventory.map((i) => i && i.itemId), ["pinv", null, "stwp"]);
+  check("a buff's growth crosses, and only where there is one", ["grow" in back.units[0].buffs[0], back.units[0].buffs[1].grow], [false, 0.25]);
   check("meld is a latch, not a default — absent stays absent", ["meld" in back.units[0].buffs[0], back.units[0].buffs[1].meld], [false, true]);
   check("the remembered stub is still a building-shaped memory", [back.units[3].remembered, back.units[3].hp, back.units[3].building.queue], [true, 0, []]);
   // …and the flag that says a structure raises ITSELF (the Entangled Gold Mine, which has no
@@ -291,7 +293,7 @@ console.log("\nthe win, measured on a teamfight-sized world");
   for (let i = 0; i < 190; i++) units.push(grunt(i));
   for (let i = 0; i < 10; i++) units.push({ ...hero(), id: 15000 + i, orderQueue: null, buildPending: null, pendingCastCode: null });
   for (let i = 0; i < 24; i++) units.push({ ...shop(), id: 20000 + i });
-  for (let i = 0; i < 16; i++) units.push(rememberedUnit({ ...base(), id: 30000 + i, typeId: "hcas", building: {}, mineId: 0 }));
+  for (let i = 0; i < 16; i++) units.push(rememberedUnit({ ...base(), bodyFacing: 0, id: 30000 + i, typeId: "hcas", building: {}, mineId: 0 }));
   const projs = [];
   for (let i = 0; i < 60; i++) projs.push({ ...projectiles()[0], id: 40000 + i });
   const snap = { ...richSnapshot(), units, projectiles: projs };

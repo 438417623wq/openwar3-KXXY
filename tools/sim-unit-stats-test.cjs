@@ -99,21 +99,39 @@ function check(what, got, want) {
   check("max mana is the same rule", world.unitStat(u.id, "maxMana"), 250);
 }
 
-// --- 3. a hero's damage is the editor's "Damage Base" ----------------------------------------
-// Blademaster-shaped: 18 agility primary, and data/units.ts folds that 18 into `dmgplus`, so the
-// sim's `baseDamage` is 18 higher than the column the map is talking about.
+// --- 3. a hero's base damage is the WHITE base: the editor's column + its primary attribute ---
+// Blademaster-shaped: 18 agility primary, which data/units.ts folds into `dmgplus`. The script's
+// number is the white one, attribute included (measured on the real client, SimWorld.unitStat).
 {
   const u = unit({
     isHero: true, primaryAttr: "AGI",
     startAgi: 18, baseAgi: 18, agi: 18, startStr: 18, baseStr: 18, str: 18,
     weapons: [weapon(0, { baseDamage: 25 + 18, damage: 25 + 18 })],
   });
-  check("BlzGetUnitBaseDamage is the column WITHOUT the folded primary", world.unitStat(u.id, "baseDamage", 0), 25);
+  check("BlzGetUnitBaseDamage is the column WITH the primary", world.unitStat(u.id, "baseDamage", 0), 25 + 18);
   world.setUnitStat(u.id, "baseDamage", world.unitStat(u.id, "baseDamage", 0) + 15, 0);
-  check("the corpus's read-modify-write adds exactly 15", world.unitStat(u.id, "baseDamage", 0), 40);
-  check("…with the primary still folded underneath", u.weapons[0].baseDamage, 40 + 18);
+  check("the corpus's read-modify-write adds exactly 15", world.unitStat(u.id, "baseDamage", 0), 58);
   world.recomputeStats(u);
-  check("…through a tick", world.unitStat(u.id, "baseDamage", 0), 40);
+  check("…through a tick", [world.unitStat(u.id, "baseDamage", 0), u.weapons[0].damage], [58, 58]);
+  // …and an attribute GAINED since (a level, an item) is in the white base too, both ways.
+  u.baseAgi = 23;
+  world.recomputeStats(u);
+  check("5 agility gained: read 5 higher", world.unitStat(u.id, "baseDamage", 0), 63);
+  world.setUnitStat(u.id, "baseDamage", 70, 0);
+  check("…and a write of 70 is a white base of 70", [world.unitStat(u.id, "baseDamage", 0), u.weapons[0].damage], [70, 70]);
+}
+
+// --- 3b. Test of Balance's "x1.4 Base Damage", as the real client did it -------------------------
+// A level-1 Halberdier (Hpal-based H01I): dmgplus 0, 2d7, 22 Strength — 24 - 36 on the panel, and
+// 32 - 44 after BlzSetUnitBaseDamage(u, R2I(BlzGetUnitBaseDamage(u, 0) * 1.40), 0).
+{
+  const u = unit({
+    isHero: true, primaryAttr: "STR", startStr: 22, baseStr: 22, str: 22, startAgi: 19, baseAgi: 19, agi: 19,
+    weapons: [weapon(0, { baseDamage: 22, damage: 22, baseDice: 2, dice: 2, sides: 7 })],
+  });
+  world.setUnitStat(u.id, "baseDamage", Math.trunc(world.unitStat(u.id, "baseDamage", 0) * 1.4), 0);
+  const w = u.weapons[0];
+  check("x1.4 Base Damage: 24 - 36 becomes 32 - 44", [w.damage + w.dice, w.damage + w.dice * w.sides], [32, 44]);
 }
 
 // --- 4. a weapon is found by its SLOT, not its place in the list --------------------------
@@ -169,6 +187,52 @@ function check(what, got, want) {
   world.setUnitAcquireRange(creep.id, 700);
   check("…and a script's range moves the camp's aggro range with it", creep.aggroRange, 700);
   check("a unit that is not there has none", world.getUnitAcquireRange(9999), undefined);
+}
+
+// --- 8. a death does not undo any of it -----------------------------------------------------
+// Test of Balance's daily rewards are these setters, and the map revives whoever fell each wave
+// with ReviveHeroLoc and re-applies nothing: a revived hero is the SAME unit. The revival stands
+// up a blank body of the type (RtsController.addSimUnit), which the record has to fill back in.
+{
+  const hero = (id) => {
+    const h = unit({
+      isHero: true, typeId: "Hpal", primaryAttr: "STR", startStr: 22, baseStr: 22, str: 22, properName: "Uther",
+      scriptAcquire: -1, garrison: [], heldCorpses: [], orderQueue: [], worker: null, turnRate: 0.6, castPoint: 0.5,
+      weapons: [weapon(0, { baseDamage: 24, damage: 24 })],
+      abilities: [{ id: "AHhb", code: "AHhb", level: 1, cooldownLeft: 0, autocastOn: false }],
+    });
+    if (id) { world.units.delete(h.id); h.id = id; world.units.set(id, h); }
+    return h;
+  };
+  const u = hero();
+  const before = u.weapon.damage;
+  world.setUnitStat(u.id, "baseDamage", world.unitStat(u.id, "baseDamage", 0) + 32, 0);
+  check("a +32 Base Damage reward raises the blow by 32", u.weapon.damage, before + 32);
+  world.setUnitStat(u.id, "attackCooldown", 0.9, 0);
+  world.setUnitStat(u.id, "diceSides", 9, 0);
+  world.setUnitStat(u.id, "armor", 12);
+  world.setUnitStat(u.id, "maxMana", 333);
+  world.setUnitMoveSpeed(u.id, 325);
+  world.setUnitField(u.id, "turnRate", 1);
+  world.setUnitAcquireRange(u.id, 1500);
+  u.tomeDamage = 4;
+  const row = { id: "AHhb", levelData: [] };
+  u.abilities[0].def = row;
+  world.recomputeStats(u);
+  const read = (x) => ({
+    damage: x.weapon.damage, base: world.unitStat(x.id, "baseDamage", 0), cd: world.unitStat(x.id, "attackCooldown", 0),
+    sides: world.unitStat(x.id, "diceSides", 0), armor: x.armor, mana: x.maxMana, speed: x.baseSpeed, turn: x.turnRate,
+    acquire: world.getUnitAcquireRange(x.id), ownRow: x.abilities[0].def === row,
+  });
+  const want = read(u);
+  world.killUnit(u.id);
+  check("it fell", [world.units.has(u.id), world.fallen.has(u.id)], [false, true]);
+  const back = hero(u.id);
+  check("the blank body has none of it", world.unitStat(back.id, "baseDamage", 0), 24);
+  world.reviveFallenHero(u.id, u.id, "altar", false);
+  check("the revived hero has all of it", read(back), want);
+  world.recomputeStats(back);
+  check("…through a tick", read(back), want);
 }
 
 console.log(failed ? `\n${failed} FAILED` : "\nall unit-stat checks passed");

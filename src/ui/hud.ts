@@ -17,8 +17,10 @@ import { CHAT_MAX_LENGTH, sanitizeChat, type ChatTarget } from "../game/chat";
 import type { CheatKind, HeroBarEntry } from "../game/rts";
 import type { ConcedeReading } from "../ai/plus";
 import { allyButtonSkin, type AllyColorMode } from "../game/allyColor";
-import type { MinimapDot } from "../game/minimapView";
+import type { MinimapDot, MinimapGlyph } from "../game/minimapView";
+import { CAMP_FILES, CAMP_MODELS, CAMP_SIDE, campBeside, campSvg, MarkerSprites, ownMarker } from "./minimapMarkers";
 import { CONSOLE_BAND_H, type ConsoleResources } from "./consoleUi";
+import { stockRect, type StockLayout, type StockPlacement, type StockText, type StockWidget, type SystemColumn } from "../jass/index";
 import { VoiceHud, type VoiceEntry } from "./voiceHud";
 import { UI_HEIGHT, UI_WIDTH } from "./fdf/layout";
 import { MinimapModel } from "./minimapModel";
@@ -31,11 +33,15 @@ import { anyModalOpen } from "./modal";
 import { ObserverHud, OBS, clock as matchClockText, type ObserverSeat } from "./observerHud";
 import { REPLAY_SPEEDS } from "./replayPanel";
 import { clickBeforeTouch, touchControlsOn } from "./touchControls";
+import { perfLog } from "../dev/perfLog";
+import { mobilePerf, perfFlag } from "../render/mobilePerf";
 import { ARMY_ICON, CHAT_ICON, LEFT_CLICK_ICON, RIGHT_CLICK_ICON, TOWN_ICON } from "./touchIcons";
 import { matchHost } from "./gamepad";
 
 /** "Select Unit"'s own button (`Units\NeutralAbilityFunc.txt`), the touch layer's Army face. */
-import { gridCommandKey, gridCommandSlot, gridHotkeys, gridInventoryKey, gridInventorySlot, hotkeyMode, hotkeysOnButtons } from "../data/hotkeys";
+import { type AutocastTap, autocastTap, DOUBLE_TAP_MS, gridCommandKey, gridCommandSlot, gridHotkeys, gridInventoryKey, gridInventorySlot, hotkeyMode, hotkeysOnButtons, isAutocastDoubleTap } from "../data/hotkeys";
+import { cooldownSweep } from "./cooldownSweep";
+import { TEAM_COLORS } from "../vfs/derivedArt";
 
 /** Which upkeep band a food count falls in: 0 none, 1 low, 2 high — at the bands of this match
  *  (gameplayConstants `upkeepBands`: the edition's, or the map's war3mapMisc.txt). Shared with
@@ -142,7 +148,8 @@ export interface CommandButton {
   modal?: boolean;
   /** What a RIGHT-click on this button runs instead of `id`. An autocastable ability is the
    *  one button in WC3 that answers to both buttons: left casts it now, right flips whether
-   *  the unit casts it by itself (issue #106). Absent on everything else. */
+   *  the unit casts it by itself (issue #106). A DOUBLE TAP of the button's hotkey runs it too,
+   *  which is ours (data/hotkeys.ts isAutocastDoubleTap). Absent on everything else. */
   altId?: string;
   cooldownLeft?: number; // seconds remaining on the ability's cooldown (0/undefined = ready)
   cooldownFrac?: number; // remaining fraction 0..1 (drives the radial sweep)
@@ -198,6 +205,9 @@ export interface HudSelection {
   armorUpgrade: number; // level of the owner's armour research; NEGATIVE = none reaches this unit
   attackUpgradeName: string; // that research's name at the owner's level ("" = none) — the slab's "Upgrade:" line
   armorUpgradeName: string;
+  /** A CASTER's rank (Initiate / Adept / Master), null for everything else: the owner's training
+   *  level, the card's art, the rank's name, the research's, and the spells it has so far. */
+  rank: { level: number; art: string; name: string; upgrade: string; spells: string } | null;
   armorTotal: number; // live armour, UNROUNDED — the Armor slab's "Damage Reduction"
   attackRange: number; // live weapon reach — "Range: Melee" at MeleeRangeMax or less
   attackCooldown: number; // live seconds between swings — the "Speed:" rung
@@ -261,8 +271,9 @@ export interface HudSelection {
   hexFrac: number;
   /** Active auras/buffs/debuffs, as the info panel's Status row shows them: the BUFF's
    *  own icon, name and tooltip body (`Buffart`/`Bufftip`/`Buffubertip`), and whether it is a
-   *  NEGATIVE one (SimBuff.hostile), which titles its tooltip red rather than green. */
-  buffs: Array<{ icon: string; name: string; tip: string; hostile: boolean }>;
+   *  NEGATIVE one (SimBuff.hostile), which titles its tooltip red rather than green. `level` is
+   *  the rank it was laid at, 0 for an ability with only one — the slab's "Level:" line. */
+  buffs: Array<{ icon: string; name: string; tip: string; hostile: boolean; level: number }>;
   /** Who is ABOARD a cargo hold — a Zeppelin's passengers, a Burrow's peons — for the cargo
    *  panel that replaces the stat lines while anybody is in there (docs/transports.md). Each
    *  entry is one passenger; `size` is the SEATS it takes (a Demolisher spans two slots, the
@@ -393,7 +404,13 @@ export interface HudDriver {
   creepCamps(): Array<{ x: number; y: number; level: number }>;
   /** Persistent map glyphs — gold mines and the neutral buildings that carry a
    *  minimap icon — as a world position and the BLP to stamp there. */
-  minimapIcons(): Array<{ x: number; y: number; icon: string }>;
+  minimapIcons(): MinimapGlyph[];
+  /** Does this match wear our own markers (ui/minimapMarkers.ts)? A melee map does. */
+  ownMarkers(): boolean;
+  /** Does the running MAP carry a file of its own at this interface path? */
+  mapShips(path: string): boolean;
+  /** The icons the map's own script put on the minimap (`CreateMinimapIcon`), as models. */
+  scriptMinimapIcons(): Array<{ x: number; y: number; model: string; colour: string }>;
   /** World rect the minimap shows — the map's PLAYABLE AREA, which is what its picture
    *  (war3mapMap.blp) is rendered of: [originX, originY, width, height]. */
   mapBounds(): [number, number, number, number];
@@ -505,7 +522,7 @@ export interface HudDriver {
   /** The primary selected hero's 6 inventory slots (null = empty; [] = no inventory). */
   inventory(): Array<HudInvSlot | null>;
   /** Left-click / numpad an inventory slot: use it (or arm its drop/give targeting). */
-  useInventory(slot: number): void;
+  useInventory(slot: number, /** by the mouse, so an armed order is aimed AT the item */ clicked?: boolean): void;
   /** Right-click an inventory slot: arm its drop/give targeting. */
   /** `queued`: Shift was held — the drop this pick-up ends in goes behind the unit's orders. */
   moveInventory(slot: number, queued?: boolean): void;
@@ -742,6 +759,41 @@ export function isTyping(target: EventTarget | null): boolean {
 /** An FDF console rect → a percentage box of the console element, which is itself exactly the
  *  file's 0.8 × `CONSOLE_BAND_H`. The y flip is the FDF's bottom-up axis becoming CSS's
  *  top-down one; nothing else changes, so a percentage here IS an FDF coordinate. */
+type Zone = { x: number; y: number; w: number; h: number };
+
+/** `place`, inside a box other than the console's own — both in the same 0.8 × 0.6 space. */
+function placeRect(el: HTMLElement, r: Zone, box: Zone): void {
+  el.classList.add("hud-stock-placed");
+  el.style.position = "absolute";
+  el.style.right = el.style.bottom = el.style.transform = "";
+  el.style.left = `${((r.x - box.x) / box.w) * 100}%`;
+  el.style.top = `${((box.y + box.h - (r.y + r.h)) / box.h) * 100}%`;
+  el.style.width = `${(r.w / box.w) * 100}%`;
+  el.style.height = `${(r.h / box.h) * 100}%`;
+}
+
+/** Pin an element by the EDGES a script gave its frame, and no others: a piece with a top-left
+ *  corner and no size keeps the size it draws at (compat/stockFrames.ts `StockPlacement`). */
+function placeEdges(el: HTMLElement, p: StockPlacement, box: Zone): void {
+  const s = el.style;
+  el.classList.add("hud-stock-placed");
+  s.position = "absolute";
+  s.left = s.right = s.top = s.bottom = s.width = s.height = "";
+  let tx = "0";
+  let ty = "0";
+  const pct = (v: number): string => `${v * 100}%`;
+  if (p.left !== undefined && p.right !== undefined) s.width = pct((p.right - p.left) / box.w);
+  if (p.top !== undefined && p.bottom !== undefined) s.height = pct((p.top - p.bottom) / box.h);
+  if (p.left !== undefined) s.left = pct((p.left - box.x) / box.w);
+  else if (p.right !== undefined) s.right = pct((box.x + box.w - p.right) / box.w);
+  else if (p.cx !== undefined) { s.left = pct((p.cx - box.x) / box.w); tx = "-50%"; }
+  if (p.top !== undefined) s.top = pct((box.y + box.h - p.top) / box.h);
+  else if (p.bottom !== undefined) s.bottom = pct((p.bottom - box.y) / box.h);
+  else if (p.cy !== undefined) { s.top = pct((box.y + box.h - p.cy) / box.h); ty = "-50%"; }
+  s.transform = tx !== "0" || ty !== "0" ? `translate(${tx}, ${ty})` : "";
+  s.opacity = p.alpha < 1 ? String(p.alpha) : "";
+}
+
 function place(el: HTMLElement, zone: { x: number; y: number; w: number; h: number }): void {
   el.classList.add("hud-zone");
   // Inline position so it wins over any component rule (e.g. .hud-command's
@@ -759,6 +811,14 @@ function place(el: HTMLElement, zone: { x: number; y: number; w: number; h: numb
 export const PLAYER_COLORS = [
   "#ff0303", "#0042ff", "#1ce6b9", "#540081", "#fffc01", "#fe8a0e",
   "#20c000", "#e55bb0", "#959697", "#7ebff1", "#106246", "#4e2a04",
+];
+
+/** …and the twelve 1.29 added behind them: what a LOBBY row wears, where a map may seat up to
+ *  24 (`TeamColor12…23.blp`, vfs/derivedArt.ts). Kept apart from PLAYER_COLORS because a match's
+ *  own readers hand that one an OWNER, and 12–15 are the neutrals there. */
+export const SEAT_COLORS: readonly string[] = [
+  ...PLAYER_COLORS,
+  ...Array.from({ length: 12 }, (_, i) => `#${TEAM_COLORS[12 + i].map((v) => v.toString(16).padStart(2, "0")).join("")}`),
 ];
 
 // Marker sizes, as a fraction of the minimap widget's side. Measured off the real
@@ -1487,6 +1547,7 @@ export class GameHud {
   private xpText!: HTMLDivElement; // "Level N  into/span" or "Summoned Unit (Ns)" — inside the bar
   private selStats!: HTMLDivElement;
   private attackStat!: StatBlock;
+  private rankStat!: StatBlock; // a caster's "Rank:" card, in the hero attributes' place
   /** The mine's "Gold:" row — `infocard-gold.blp` over COLON_GOLD, a Damage/Armor-shaped
    *  block shown only for a gold mine (and an Entangled / Haunted one with nobody inside). */
   private goldStat!: StatBlock;
@@ -1539,11 +1600,18 @@ export class GameHud {
    *  even with nothing selected. */
   private portraitForced = false;
   private dotsCanvas!: HTMLCanvasElement;
+  private fogCanvas!: HTMLCanvasElement;
+  private marksCanvas!: HTMLCanvasElement;
+  private marksKey = ""; // what the marker layer was last painted with
+  private marksReady = 0; // bumped as a marker's art lands, so the layer repaints with it
+  private readonly markerSprites = new MarkerSprites(() => void this.marksReady++);
+  private minimapCssWidth = 0; // the map picture's width on screen (`fitMinimap`)
   // Minimap frame (the console zone) and the map picture contain-fitted inside it.
   private minimapBox?: HTMLDivElement;
   private minimapView?: HTMLDivElement;
   private minimapResize?: ResizeObserver;
   private minimapAspect = 1; // map width / height
+  private hudTurn = 0; // a phone's alternating card / bag+heroes refresh (frame())
   private mmW = MINIMAP_SIZE; // dots-canvas backing store, sized to the map's aspect
   private mmH = MINIMAP_SIZE;
   private camRect?: HTMLDivElement; // the white camera box over the map picture (#112)
@@ -1744,10 +1812,13 @@ export class GameHud {
     // action, the focus move, is declined), and it does the same for the numpad/hotkey
     // twins, which never went through the mouse at all. Text fields are the one exception,
     // and they are the one thing left out: typing into the Allies gift boxes IS focus.
-    this.root.addEventListener("mousedown", (e) => {
-      const el = e.target as HTMLElement | null;
-      if (el?.closest?.("button") && !isTyping(el)) e.preventDefault();
-    });
+    //
+    // Asked of the whole DOCUMENT for as long as there is a match, not of this root: the four
+    // buttons along the top (Quests, Menu, Allies, Chat), the panels they open and a map's own
+    // frames are FrameDef frames mounted outside it, each a `role="button"` that answers Enter
+    // and Space itself (ui/fdf/render.ts wireButton) — so Menu, clicked and closed, took the next
+    // Enter for itself and opened again in place of the chat line.
+    document.addEventListener("mousedown", this.refuseFocus, true);
     window.addEventListener("keydown", this.onKey);
     // Keyup and blur are NOT gated the way `onKey` is (hidden console, open dialog, typing):
     // whatever swallows the press, a hold that has already begun must always be released.
@@ -1856,6 +1927,7 @@ export class GameHud {
     this.observerHud?.dispose();
     this.devTools?.dispose();
     window.removeEventListener("keydown", this.onKey);
+    document.removeEventListener("mousedown", this.refuseFocus, true);
     window.removeEventListener("keyup", this.onKeyUp);
     window.removeEventListener("blur", this.endFollow);
     this.unwatchPress();
@@ -1919,9 +1991,11 @@ export class GameHud {
       this.lastSelId = selId;
       this.textT = TEXT_PERIOD;
     }
-    if (this.textT >= TEXT_PERIOD) {
+    if (this.textT >= TEXT_PERIOD && !perfFlag("notexts")) {
       this.textT = 0;
+      perfLog.begin("ui.hud.texts");
       this.updateTexts();
+      perfLog.end("ui.hud.texts");
       this.refreshStatTooltip(); // at the panel's own rate: it reads the numbers the panel just drew
       this.refreshQueueTooltip(); // …and so does the queue's: a finished job shifts the slots under the cursor
       this.refreshMealTooltip(); // …and a Devour meal's, whose health runs down and which can be digested under it
@@ -1929,16 +2003,32 @@ export class GameHud {
     }
     // A live ping PULSES, so while one is up the minimap redraws every frame instead of at
     // the 10 Hz the static dots are content with.
-    if (this.agePings(dtMs / 1000)) this.dotsT = DOTS_PERIOD;
-    if (this.dotsT >= DOTS_PERIOD) {
+    if (this.agePings(dtMs / 1000)) this.dotsT = Infinity;
+    // A phone redraws the dots at 5 Hz (render/mobilePerf.ts): a redraw is ~2 ms there.
+    if (this.dotsT >= (mobilePerf() ? 2 * DOTS_PERIOD : DOTS_PERIOD) && !perfFlag("nominimap")) {
       this.dotsT = 0;
+      perfLog.begin("ui.hud.minimap");
       this.drawDots();
+      perfLog.end("ui.hud.minimap");
     }
     this.updateCameraRect(); // every frame, unthrottled: the box IS the camera's motion
-    this.refreshCommandCard();
-    this.syncPadCard();
-    this.refreshInventory();
-    this.refreshHeroBar();
+    // A phone refreshes the card on one frame and the bag and hero bar on the next — each at
+    // 30 Hz (render/mobilePerf.ts). A press is never late for it: a button acts on its own event.
+    const turn = perfFlag("nocard") ? 2 : mobilePerf() ? ++this.hudTurn % 2 : -1;
+    if (turn !== 1 && turn !== 2) {
+      perfLog.begin("ui.hud.card");
+      this.refreshCommandCard();
+      this.syncPadCard();
+      perfLog.end("ui.hud.card");
+    }
+    if (turn !== 0 && turn !== 2) {
+      perfLog.begin("ui.hud.inventory");
+      this.refreshInventory();
+      perfLog.end("ui.hud.inventory");
+      perfLog.begin("ui.hud.heroes");
+      this.refreshHeroBar();
+      perfLog.end("ui.hud.heroes");
+    }
     this.refreshAutoCameraBox();
     this.observerHud?.frame(dtMs);
     if (this.matchClock) {
@@ -1950,10 +2040,18 @@ export class GameHud {
     this.updateIdleWorkers();
     // Last: the two refreshes above are what say which buttons are lit, and the effect is
     // simulated once for all of them (see ModalButtonFx).
-    this.modalFx.tick(dtMs);
-    this.heroLevelFx.tick(dtMs);
-    this.questFx.tick(dtMs);
+    if (perfFlag("nofx")) return;
+    // A phone draws the sparkles at 30 Hz, handed both frames' time (render/mobilePerf.ts): each
+    // lit button is a canvas cleared and redrawn, ~2 ms a frame there for a hero's level-up ring.
+    this.fxOwed += dtMs;
+    if (mobilePerf() && (this.hudTurn & 1) === 1) return;
+    const owed = this.fxOwed;
+    this.fxOwed = 0;
+    this.modalFx.tick(owed);
+    this.heroLevelFx.tick(owed);
+    this.questFx.tick(owed);
   }
+  private fxOwed = 0;
 
   /** Redraw the selection-dependent panels right now rather than on the next
    *  animation frame. A control-group or hero hotkey should read as instant: the
@@ -2081,6 +2179,7 @@ export class GameHud {
 
   private lastTapKey = ""; // for double-tap detection (control-group / hero camera jump)
   private lastTapAt = 0;
+  private autocastTap: AutocastTap | null = null; // the card hotkey pressed last, if a second one would switch its autocast
 
   /** The hero key / control-group digit currently HELD after its double-tap, whose
    *  camera-follow ends when it comes back up (see `holdFollow`). */
@@ -2108,6 +2207,12 @@ export class GameHud {
     this.driver.followSelection(false);
   };
 
+  /** A button in a match takes the press and never the keyboard (see the constructor). */
+  private refuseFocus = (e: MouseEvent): void => {
+    const el = e.target as HTMLElement | null;
+    if (el?.closest?.('button, [role="button"]') && !isTyping(el)) e.preventDefault();
+  };
+
   private onKeyUp = (e: KeyboardEvent): void => {
     if (this.followKey === GameHud.followToken(e)) this.endFollow();
   };
@@ -2115,7 +2220,7 @@ export class GameHud {
   /** True when `key` repeats the previous key within the double-tap window. */
   private tapAgain(key: string): boolean {
     const now = performance.now();
-    const again = key === this.lastTapKey && now - this.lastTapAt < 350;
+    const again = key === this.lastTapKey && now - this.lastTapAt < DOUBLE_TAP_MS;
     this.lastTapKey = key;
     this.lastTapAt = now;
     return again;
@@ -2129,11 +2234,16 @@ export class GameHud {
     // script still holds control.
     if (!this.driver.controlEnabled()) return;
     if (document.body.classList.contains("game-menu-open")) return; // F10 menu is modal
-    // …and a STOPPED match has no commands to give: control groups, the command card's
-    // letters and the chat key all stand down until it is running again. Set by
-    // mapViewer.syncPauseUi, and deliberately NOT set for a pause that is only a panel being
-    // open — the scrim test below is what covers those.
-    if (document.body.classList.contains("game-paused")) return;
+    // …and a STOPPED match has no commands to give: control groups and the command card's
+    // letters stand down until it is running again. Set by mapViewer.syncPauseUi, and
+    // deliberately NOT set for a pause that is only a panel being open — the scrim test below
+    // is what covers those. TALKING is not a command: players chat through a pause, and a map
+    // counts on it (Warhammer: Eternal Strife calls PauseGame(true) and waits for each player to
+    // TYPE the race they want).
+    if (document.body.classList.contains("game-paused")) {
+      if (e.key === "Enter" && !e.repeat && !anyModalOpen() && !isTyping(e.target)) this.openChatByKey(e);
+      return;
+    }
     // So is every other dialog — the Allies and Messaging panels, a script's own, and OpenWar3's
     // own (the update prompt). The two flags above do not cover them (`game-menu-open` is the F10
     // panel's alone, and `game-paused` is deliberately not set for a pause that is only a panel
@@ -2156,17 +2266,25 @@ export class GameHud {
       if (e.key === "Tab") e.preventDefault();
       return;
     }
+    // The second tap of an autocast ability's hotkey switches its autocast, as a right click on
+    // the button does (data/hotkeys.ts isAutocastDoubleTap). Asked before everything else and off
+    // what the FIRST tap found, because an armed order leaves nothing on the card but Cancel. Any
+    // key in between, whatever it did, makes the next one a first tap again.
+    const first = this.autocastTap;
+    this.autocastTap = null;
+    if (isAutocastDoubleTap(first, e.code, this.isArmed(), performance.now())) {
+      e.preventDefault();
+      if (first.armed) this.driver.runCommand("cancel"); // take back the reticle the first tap put up
+      this.driver.runCommand(first.altId);
+      return;
+    }
     // Enter opens the chat entry line to the default audience, Shift+Enter to everyone and
     // Ctrl+Enter to your allies — the game's own three send keys (UI\HelpStrings.txt:
     // 'Activate message prompt to "All" players', and GlobalStrings.fdf UPPER_BUTTON_CHAT_UBER,
     // "SHIFT-ENTER: Send message to Everyone"). The modifiers OVERRIDE the default, which in a
     // team game is the allies. They are read here rather than left to a modal picker because
     // that is the binding: there is no "switch target" step in the middle.
-    if (e.key === "Enter") {
-      e.preventDefault();
-      this.openChat(e.ctrlKey ? { scope: "allies" } : e.shiftKey ? { scope: "all" } : this.defaultChatTarget());
-      return;
-    }
+    if (e.key === "Enter") return this.openChatByKey(e);
     if (e.key === "Tab") {
       e.preventDefault(); // Tab cycles the focused sub-group; Shift+Tab reverses
       this.driver.cycleFocus(e.shiftKey);
@@ -2271,6 +2389,13 @@ export class GameHud {
       this.driver.toggleCameraLock();
       return;
     }
+    // Any other Ctrl + letter may not reach the browser: Ctrl is held while an order is given to
+    // send it to the active sub-group alone (`UI\HelpStrings.txt`), so Ctrl+R is an order on a
+    // card with an R on it and would otherwise RELOAD the page, and lose the match. (Ctrl+W/T/N
+    // are the browser's in a windowed tab and no page can take them; the desktop app has no such
+    // keys, and fullscreen locks them — mapViewer `setupKeyboardLock`. Ctrl+Shift chords and F5
+    // are left alone.)
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && /^Key[A-Z]$/.test(e.code)) e.preventDefault();
     // Alt-A cycles the Ally Color Mode — the game's own binding, printed in the button's
     // tooltip ("Set Ally Color Mode (|Cfffed312Alt-A|R)", GlobalStrings.fdf). Read before the
     // command card's letters so a unit whose card has an "A" on it cannot eat it, and
@@ -2312,7 +2437,7 @@ export class GameHud {
       const slot = gridCommandSlot(e.code);
       if (slot < 0) return;
       const c = this.driver.commandCard().find((b) => b.row * 4 + b.col === slot && !b.disabled && !b.passive);
-      if (c) this.driver.runCommand(c.id);
+      if (c) this.pressCard(c, e.code);
       return;
     }
     // Trigger the command whose hotkey matches the pressed key. A passive isn't a
@@ -2321,8 +2446,19 @@ export class GameHud {
     // either). One you merely can't afford DOES answer its key — and gets told why.
     const key = e.key.toUpperCase();
     const cmd = this.driver.commandCard().find((c) => c.hotkey === key && !c.disabled && !c.passive);
-    if (cmd) this.driver.runCommand(cmd.id);
+    if (cmd) this.pressCard(cmd, e.code);
   };
+
+  /** Run a card button off its hotkey, and remember the press in case it is tapped twice. */
+  private pressCard(c: CommandButton, code: string): void {
+    this.driver.runCommand(c.id);
+    this.autocastTap = autocastTap(c, code, this.isArmed(), performance.now());
+  }
+
+  /** Is an order on the cursor, waiting for the click that aims it? */
+  private isArmed(): boolean {
+    return document.body.classList.contains("order-armed");
+  }
 
   /** Reflect the armed order state on the body (crosshair cursor). */
   setArmed(armed: boolean): void {
@@ -2353,6 +2489,196 @@ export class GameHud {
     for (const el of [this.selHpText, this.selMpText]) el.style.visibility = on ? "hidden" : "";
   }
 
+  /** The five widgets that hang in the console art's sockets — kept so a map's script can move
+   *  them (`applyStockLayout`). Null for the placeholder console, which has no sockets. */
+  private consoleParts: { minimap: HTMLElement; portraitWrap: HTMLElement; infoText: HTMLElement; inventory: HTMLElement; command: HTMLElement } | null = null;
+
+  /** Every socket widget where the console ART leaves room for it (CONSOLE_ZONES). */
+  private placeConsoleSockets(): void {
+    const parts = this.consoleParts;
+    if (!parts) return;
+    place(parts.minimap, CONSOLE_ZONES.minimap);
+    for (const [btn, zone] of this.minimapButtonZones) place(btn, zone);
+    place(parts.portraitWrap, CONSOLE_ZONES.portrait);
+    place(this.selHpText, CONSOLE_ZONES.portraitHp);
+    place(this.selMpText, CONSOLE_ZONES.portraitMana);
+    place(parts.infoText, CONSOLE_ZONES.info);
+    place(parts.inventory, CONSOLE_ZONES.inventory);
+    place(parts.command, CONSOLE_ZONES.command);
+  }
+
+  // --- a map's own arrangement of the console (compat/stockFrames.ts) -------------------
+
+  private stock: StockLayout | null = null;
+  /** The class line a hero's XP bar carries, for a map that hides the bar and shows the line. */
+  private stockClassLine = "";
+
+  /** What one of the console's readouts says now — `BlzFrameGetText` on a stock frame. */
+  stockText(which: StockText): string {
+    switch (which) {
+      case "hp": return this.selHpText.textContent ?? "";
+      case "mana": return this.selMpText.textContent ?? "";
+      case "name": return this.selName.textContent ?? "";
+      case "class": return this.stockClassLine || (this.selSub.textContent ?? "");
+    }
+  }
+
+  /**
+   * Lay the console out the way the map's script has: each piece hidden, shown or moved as the
+   * script left its stock frame (compat/stockFrames.ts says which frame is which piece and how
+   * "shown" is decided). Null, or a layout no script has touched, puts everything back in the
+   * console art's own sockets.
+   *
+   * A MOVED piece is placed by the edges the script pinned and nothing else — a command button
+   * the script scaled to 0.77 and gave a top-left corner is our own cell × 0.77 from that
+   * corner — in the console's own box, which is the 0.8-wide 4:3 box the frame API measures in.
+   * Three readings that are ours, each from the recording of the real client:
+   *
+   *  · The PORTRAIT is not drawn once a script has moved it. The engine renders the bust UNDER
+   *    every frame, and a custom HUD tucks it behind a panel of its own (Gaias: behind the name
+   *    banner); our console stacks above the map's frames, so drawing it would cover that panel.
+   *  · The portrait's two NUMBERS go with it unless the script placed them — it keeps them
+   *    "visible" only to read them (`stockText`).
+   *  · A text piece the script laid over a frame of its own (`worn`) is not drawn twice.
+   */
+  applyStockLayout(layout: StockLayout | null): void {
+    const parts = this.consoleParts;
+    if (!parts) return;
+    const L = layout?.active ? layout : null;
+    if (!L && !this.stock) return;
+    this.stock = L;
+    const BOX = { x: 0, y: 0, w: UI_WIDTH, h: CONSOLE_BAND_H };
+    const gone = (el: HTMLElement | null | undefined, hidden: boolean): void => void el?.classList.toggle("hud-stock-hidden", hidden);
+    const unplace = (el: HTMLElement): void => {
+      if (!el.classList.contains("hud-stock-placed")) return;
+      el.classList.remove("hud-stock-placed");
+      for (const k of ["position", "left", "right", "top", "bottom", "width", "height", "transform", "opacity"] as const) el.style[k] = "";
+    };
+    const cells = <T extends HTMLElement>(root: HTMLElement, slots: T[], zone: Zone, cols: number, rows: number, gap: { col: number; row: number }, name: (i: number) => StockWidget, bar: StockWidget): void => {
+      const free = !!L && slots.some((_, i) => L.of(name(i)).moved);
+      root.classList.toggle("hud-stock-free", free);
+      if (free) place(root, BOX);
+      const w = (zone.w * (1 - (cols - 1) * gap.col)) / cols;
+      const h = (zone.h * (1 - (rows - 1) * gap.row)) / rows;
+      slots.forEach((slot, i) => {
+        const p = L?.of(name(i));
+        gone(slot, !!p && !p.shown);
+        if (!free || !p) return void unplace(slot);
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        // Unmoved in a card that has been taken apart: its own cell, where it always was.
+        const home = { x: zone.x + col * (w + zone.w * gap.col), y: zone.y + zone.h - row * (h + zone.h * gap.row) - h, w, h };
+        placeRect(slot, p.moved ? stockRect(p, w, h) : home, BOX);
+        slot.style.opacity = p.alpha < 1 ? String(p.alpha) : "";
+      });
+      if (L && !L.of(bar).shown && !free) gone(root, true);
+      else gone(root, false);
+    };
+
+    if (!L) this.placeConsoleSockets();
+    cells(parts.command, this.cmdSlots, CONSOLE_ZONES.command, 4, 3, COMMAND_GAP, (i) => `command${i}`, "commandBar");
+    const grid = parts.inventory.querySelector<HTMLElement>(".hud-inv-grid");
+    cells(parts.inventory, this.invSlots, CONSOLE_ZONES.inventory, 2, 3, INVENTORY_GAP, (i) => `item${i}`, "inventoryBar");
+    if (grid) grid.classList.toggle("hud-stock-free", parts.inventory.classList.contains("hud-stock-free"));
+    const cover = L?.of("inventoryCover");
+    gone(this.invCover, !!cover && (!cover.shown || cover.alpha === 0));
+    gone(this.invTitle, !!L && (!L.of("consoleBottom").shown || !L.of("inventoryBar").shown));
+
+    const minimap = L?.of("minimap");
+    gone(parts.minimap, !!minimap && !minimap.shown);
+    if (minimap?.moved) place(parts.minimap, stockRect(minimap, CONSOLE_ZONES.minimap.w, CONSOLE_ZONES.minimap.h));
+    else if (L) place(parts.minimap, CONSOLE_ZONES.minimap);
+    for (const [btn] of this.minimapButtonZones) gone(btn, !!L && !L.of("minimapButtons").shown);
+
+    const portrait = L?.of("portrait");
+    gone(parts.portraitWrap, !!portrait && (!portrait.shown || portrait.moved));
+    for (const [el, widget, zone] of [[this.selHpText, "hpText", CONSOLE_ZONES.portraitHp], [this.selMpText, "manaText", CONSOLE_ZONES.portraitMana]] as const) {
+      const p = L?.of(widget);
+      gone(el, !!p && (!p.shown || (!p.moved && !!portrait?.moved)));
+      if (p?.moved) place(el, stockRect(p, zone.w, zone.h));
+      else if (L) place(el, zone);
+    }
+    gone(this.heroBarEl, !!L && !L.of("heroBar").shown);
+
+    // The info panel: taken apart as soon as the script moves the panel or any one piece of it.
+    const INFO = CONSOLE_ZONES.info;
+    const pieces: Array<[HTMLElement, StockWidget]> = [
+      [this.selName, "name"], [this.selSub, "class"], [this.attackStat.row, "attack"], [this.armorStat.row, "armor"],
+      [this.attrIconEl, "heroIcon"], [this.attrLines, "heroStats"], [this.xpBar, "xpBar"], [this.progressWrap, "progress"],
+      [this.selStatus, "buffBar"],
+    ];
+    const panel = L?.of("infoPanel");
+    const apart = !!L && (!!panel?.moved || !panel?.shown || pieces.some(([, w]) => L.of(w).moved));
+    parts.infoText.classList.toggle("hud-stock-free", apart);
+    this.stockClassOn = false;
+    for (const [el, widget] of pieces) {
+      const p = L?.of(widget);
+      gone(el, !!p && (!p.shown || p.alpha === 0 || !!p.worn));
+      if (!apart || !p?.moved) {
+        unplace(el);
+        continue;
+      }
+      placeEdges(el, p, INFO);
+      if (widget === "class") this.stockClassOn = true;
+    }
+    // "The class line hangs under the name": a piece anchored to another piece, solved off the
+    // PLACEMENT of that piece rather than off its element — the name is usually `worn` (the
+    // map draws it), so our element for it has no box at all.
+    const cls = L?.of("class");
+    const under = cls?.under;
+    if (apart && cls?.shown && !cls.moved && under?.widget === "name" && L!.of("name").moved) {
+      const r = stockRect(L!.of("name"), INFO.w, 0.012);
+      const at = (point: number, rect: { x: number; y: number; w: number; h: number }): [number, number] => {
+        const col = point % 3;
+        const row = Math.floor(point / 3);
+        return [rect.x + (rect.w * col) / 2, rect.y + rect.h - (rect.h * row) / 2];
+      };
+      const [ax, ay] = at(under.relativePoint, r);
+      const x = ax + under.x;
+      const y = ay + under.y;
+      const col = under.point % 3;
+      const row = Math.floor(under.point / 3);
+      const p: StockPlacement = {
+        shown: true, alpha: cls.alpha, scale: cls.scale, moved: true,
+        ...(col === 0 ? { left: x } : col === 1 ? { cx: x } : { right: x }),
+        ...(row === 0 ? { top: y } : row === 1 ? { cy: y } : { bottom: y }),
+      };
+      gone(this.selSub, false);
+      placeEdges(this.selSub, p, INFO);
+      this.stockClassOn = true;
+    }
+    gone(this.selStatusLabel, !!L && L.of("buffLabel").text === "");
+    this.placeSystemColumn(L?.system ?? null, parts.command.parentElement!);
+    gone(this.matchClock, !!L && !L.of("consoleTop").shown);
+  }
+  /** A map hung the Quests / Menu / Allies / Log buttons somewhere of its own (`SystemColumn`):
+   *  four plain squares wearing the faces its script painted, doing what the bar's did. */
+  onSystemButton: ((panel: "quests" | "menu" | "allies" | "chat") => void) | null = null;
+  private systemColumn: HTMLElement[] = [];
+  private systemKey = "";
+  private placeSystemColumn(col: SystemColumn | null, host: HTMLElement): void {
+    const key = col ? JSON.stringify(col) : "";
+    if (key === this.systemKey) return;
+    this.systemKey = key;
+    for (const el of this.systemColumn) el.remove();
+    this.systemColumn = [];
+    if (!col) return;
+    const BOX = { x: 0, y: 0, w: UI_WIDTH, h: CONSOLE_BAND_H };
+    (["quests", "menu", "allies", "chat"] as const).forEach((panel, i) => {
+      const el = document.createElement("div");
+      el.className = "hud-stock-sys";
+      const url = col.faces[i] ? this.driver.blpUrl(col.faces[i]) : null;
+      if (url) el.style.backgroundImage = `url(${url})`;
+      placeRect(el, { x: col.cx - col.width / 2, y: col.top - i * col.pitch - col.height, w: col.width, h: col.height }, BOX);
+      el.addEventListener("click", () => this.onSystemButton?.(panel));
+      host.appendChild(el);
+      this.systemColumn.push(el);
+    });
+  }
+
+  /** The script has put the class line on screen by itself (see the hero branch of the panel). */
+  private stockClassOn = false;
+
   private buildConsole(skinned: boolean): HTMLDivElement {
     // Visual background rectangle for the PLACEHOLDER console — the strip the HUD draws for
     // itself when there is no install. With one mounted, the black behind the console's
@@ -2367,6 +2693,7 @@ export class GameHud {
     const { portraitWrap, infoText } = this.buildInfoPanel(skinned);
     const inventory = this.buildInventory(skinned);
     const command = this.buildCommandCard();
+    this.consoleParts = skinned ? { minimap, portraitWrap, infoText, inventory, command } : null;
     console_.append(minimap, portraitWrap, infoText, inventory, command);
     // The minimap's button column is punched through the console ART, so the button only
     // exists when that art is on screen; the placeholder strip has nowhere to put it.
@@ -2409,14 +2736,7 @@ export class GameHud {
       this.root.style.setProperty("--console-w", `calc(var(--stage-h) * ${UI_WIDTH / UI_HEIGHT})`);
       this.root.classList.add("hud-skinned-console");
 
-      place(minimap, CONSOLE_ZONES.minimap);
-      for (const [btn, zone] of this.minimapButtonZones) place(btn, zone);
-      place(portraitWrap, CONSOLE_ZONES.portrait);
-      place(this.selHpText, CONSOLE_ZONES.portraitHp);
-      place(this.selMpText, CONSOLE_ZONES.portraitMana);
-      place(infoText, CONSOLE_ZONES.info);
-      place(inventory, CONSOLE_ZONES.inventory);
-      place(command, CONSOLE_ZONES.command);
+      this.placeConsoleSockets();
       // The card's cells are the art's own: four columns and three rows on a 87 × 87-texel
       // pitch, so the grid is 1fr each with the gutters the art leaves between them. In
       // percentages, so they hold at any window size.
@@ -2607,6 +2927,12 @@ export class GameHud {
     return target.scope === "allies" && !this.driver.chatHasAllies() ? { scope: "all" } : target;
   }
 
+  /** Enter, with whatever modifier picks the audience. */
+  private openChatByKey(e: KeyboardEvent): void {
+    e.preventDefault();
+    this.openChat(e.ctrlKey ? { scope: "allies" } : e.shiftKey ? { scope: "all" } : this.defaultChatTarget());
+  }
+
   /** Open the chat entry line addressed at `target` (Enter → the default, Shift+Enter → all, Ctrl+Enter → allies). */
   openChat(target: ChatTarget): void {
     if (!this.driver.chatAllowed()) return; // a replay (HudDriver.chatAllowed)
@@ -2631,7 +2957,7 @@ export class GameHud {
       this.closeChat();
       return null;
     }
-    if (!this.acceptsInput() || !this.driver.chatAllowed()) return null;
+    if (!this.acceptsInput(true) || !this.driver.chatAllowed()) return null;
     this.openChat(this.defaultChatTarget());
     return this.chatInput;
   }
@@ -2868,10 +3194,11 @@ export class GameHud {
     if (Math.abs(aspect - this.minimapAspect) < 1e-6) return;
     this.setMinimapAspect(aspect);
     if (this.dotsCanvas) {
-      this.dotsCanvas.width = this.mmW;
-      this.dotsCanvas.height = this.mmH;
+      this.dotsCanvas.width = this.fogCanvas.width = this.mmW;
+      this.dotsCanvas.height = this.fogCanvas.height = this.mmH;
     }
     this.fogImage = null; // sized mmW × mmH
+    this.fogTurn = 0; // the resized veil canvas is blank: repaint it on the next redraw
     const image = this.driver.minimapImage();
     if (image) this.setMinimapImage(image);
     this.fitMinimap();
@@ -2919,6 +3246,18 @@ export class GameHud {
     this.blightCanvas.className = "hud-minimap-blight";
     this.blightCanvas.hidden = true;
     view.appendChild(this.blightCanvas);
+    // Three layers over it: the fog veil, the map's markers, and what moves. The markers have
+    // one of their own because they hold still — it is repainted only when one changes, so it
+    // can afford the screen's own resolution (`drawMapMarkers`).
+    this.fogCanvas = document.createElement("canvas");
+    this.fogCanvas.className = "hud-minimap-dots";
+    this.fogCanvas.width = this.mmW;
+    this.fogCanvas.height = this.mmH;
+    view.appendChild(this.fogCanvas);
+    this.marksCanvas = document.createElement("canvas");
+    this.marksCanvas.className = "hud-minimap-dots";
+    this.marksKey = "";
+    view.appendChild(this.marksCanvas);
     this.dotsCanvas = document.createElement("canvas");
     this.dotsCanvas.className = "hud-minimap-dots";
     this.dotsCanvas.width = this.mmW;
@@ -3295,9 +3634,11 @@ export class GameHud {
    * in the real game (the buttons distribute down it and never re-arrange), so nothing here
    * is re-created as heroes are hired or die.
    */
+  private heroBarEl: HTMLElement | null = null;
   private buildHeroBar(): HTMLDivElement {
     const bar = document.createElement("div");
     bar.className = "hud-herobar";
+    this.heroBarEl = bar;
     // Every size the bar uses, handed to the stylesheet as a length so the whole thing scales
     // with the game's box (the 0.6-tall UI space maps to --stage-h) instead of the window.
     bar.style.setProperty("--hero-left", uiPx(HERO_BAR.left));
@@ -3508,6 +3849,7 @@ export class GameHud {
     if (h > bh) { h = bh; w = bh * this.minimapAspect; }
     view.style.width = `${w}px`;
     view.style.height = `${h}px`;
+    this.minimapCssWidth = w;
   }
 
   private buildInfoPanel(skinned: boolean): { portraitWrap: HTMLDivElement; infoText: HTMLDivElement } {
@@ -3693,10 +4035,16 @@ export class GameHud {
     this.allyUpkeep = document.createElement("div");
     this.allyUpkeep.className = "hud-ally-upkeep";
     this.allyBox.appendChild(this.allyUpkeep);
-    rightCol.append(this.attrIconEl, this.attrLines, this.allyBox);
+    // A CASTER's rank: `SimpleInfoPanel.fdf` SimpleInfoPanelIconRank, the same block as Damage
+    // and Armor (icon, COLON_RANK over the name, the level in the icon's corner box), pinned
+    // where a hero's attributes go. No stock unit is both.
+    this.rankStat = makeStatBlock();
+    this.rankStat.row.hidden = true;
+    rightCol.append(this.rankStat.row, this.attrIconEl, this.attrLines, this.allyBox);
     this.bindStatTooltip(this.attackStat.icon, "attack");
     this.bindStatTooltip(this.armorStat.icon, "armor");
     this.bindStatTooltip(this.attrIconEl, "attributes");
+    this.bindStatTooltip(this.rankStat.icon, "rank");
     const cols = document.createElement("div");
     cols.className = "hud-stat-cols";
     cols.append(leftCol, rightCol);
@@ -3822,7 +4170,7 @@ export class GameHud {
       // autocast buttons do it, and the same bug when they did not: a right-click hung off
       // `contextmenu` fires at whichever end of the click the platform chose, so the slot
       // never moved. `contextmenu` keeps the menu off it and nothing else.
-      onPress(btn, () => this.driver.useInventory(i), (e) => this.driver.moveInventory(i, e.shiftKey));
+      onPress(btn, () => this.driver.useInventory(i, true), (e) => this.driver.moveInventory(i, e.shiftKey));
       btn.oncontextmenu = (e) => e.preventDefault();
       // Drag an item OUT of the pocket and onto another hero's button in the top-left bar to
       // hand it over. The slot index is the whole payload; where it lands decides what
@@ -3954,7 +4302,7 @@ export class GameHud {
       if (s && s.cooldownLeft > 0) {
         cd.hidden = false;
         const elapsedDeg = (1 - s.cooldownFrac) * 360;
-        cd.style.background = `conic-gradient(transparent 0deg ${elapsedDeg}deg, rgba(0,0,0,0.62) ${elapsedDeg}deg 360deg)`;
+        cd.style.background = cooldownSweep(elapsedDeg);
         this.invCdText[i].textContent = cdSeconds(s.cooldownLeft);
       } else {
         cd.hidden = true;
@@ -4043,6 +4391,14 @@ export class GameHud {
       this.cmdHotkey.push(hotkey);
     }
     return card;
+  }
+
+  /** Where a command or inventory button is on screen, by the name a map's script finds it under
+   *  (`CommandButton_3`, compat/stockFrames.ts), for the frames a map pins to one. */
+  consoleButton(name: string): DOMRect | null {
+    const m = /^(Command|Inventory)Button_(\d+)$/.exec(name);
+    const el = m && (m[1] === "Command" ? this.cmdSlots : this.invSlots)[Number(m[2])];
+    return el ? el.getBoundingClientRect() : null;
   }
 
   /** Rebuild the command-card buttons from the driver's current command list.
@@ -4189,11 +4545,12 @@ export class GameHud {
   // because it is a list of those.
 
   /** May the player give an order through the console now? Every gate `onKey` asks, in one
-   *  place, for the gamepad's actions that have no key to go through `onKey` with. */
-  acceptsInput(): boolean {
+   *  place, for the gamepad's actions that have no key to go through `onKey` with. `talking` is
+   *  the chat line's own question, and a stopped match is no bar to that one. */
+  acceptsInput(talking = false): boolean {
     if (this.root.hidden || !this.driver.controlEnabled()) return false;
     const body = document.body.classList;
-    return !body.contains("game-menu-open") && !body.contains("game-paused") && !anyModalOpen();
+    return !body.contains("game-menu-open") && (talking || !body.contains("game-paused")) && !anyModalOpen();
   }
 
   /** Move the selector one slot, clamped to the card's edges. */
@@ -4362,7 +4719,7 @@ export class GameHud {
     this.cmdTooltip.hidden = false;
   }
 
-  /** Per-frame: draw a clockwise dark radial sweep + a seconds count over any
+  /** Per-frame: draw a clockwise blue radial sweep + a seconds count over any
    *  ability button that's on cooldown (WC3-style). */
   private updateCooldownOverlays(cmds: CommandButton[]): void {
     for (const cd of this.cmdCdOverlay) cd.hidden = true;
@@ -4372,10 +4729,10 @@ export class GameHud {
       const cd = this.cmdCdOverlay[idx];
       if (!cd) continue;
       cd.hidden = false;
-      // The revealed (elapsed) wedge grows clockwise from the top; the dark part
-      // is what's still on cooldown.
+      // The revealed (elapsed) wedge grows clockwise from the top; the blue part
+      // is what's still on cooldown (cooldownSweep).
       const elapsedDeg = (1 - (c.cooldownFrac ?? 0)) * 360;
-      cd.style.background = `conic-gradient(transparent 0deg ${elapsedDeg}deg, rgba(0,0,0,0.62) ${elapsedDeg}deg 360deg)`;
+      cd.style.background = cooldownSweep(elapsedDeg);
       this.cmdCdText[idx].textContent = cdSeconds(c.cooldownLeft);
     }
   }
@@ -4438,6 +4795,7 @@ export class GameHud {
     put(this.goldStat.label, "COLON_GOLD", "Gold:");
     put(this.attackStat.label, "COLON_DAMAGE", "Damage:");
     put(this.armorStat.label, "COLON_ARMOR", "Armor:");
+    put(this.rankStat.label, "COLON_RANK", "Rank:");
     put(this.selStatusLabel, "COLON_STATUS", "Status:");
   }
 
@@ -4507,6 +4865,7 @@ export class GameHud {
         this.selDesc.innerHTML = wc3ToHtml(sel.description); // Ubertip markup, as in-game
         this.attrIconEl.hidden = true;
         this.attrLines.hidden = true;
+        this.rankStat.row.hidden = true;
       } else if (sel.isMine) {
         // Gold mine: the real console's two stat blocks — "Gold:" over the figure beside
         // `infocard-gold.blp`, then "Armor:" over the red INVULNERABLE beside the mine's own
@@ -4520,6 +4879,7 @@ export class GameHud {
         this.attackStat.row.hidden = true;
         this.attrIconEl.hidden = true;
         this.attrLines.hidden = true;
+        this.rankStat.row.hidden = true;
         this.renderGoldStat(sel.goldRemaining);
         this.armorStat.row.hidden = false;
         this.setIcon(this.armorStat.icon, infocard("armor", sel.armorType, true));
@@ -4537,6 +4897,7 @@ export class GameHud {
         this.selCarry.hidden = true;
         this.attrIconEl.hidden = true;
         this.attrLines.hidden = true;
+        this.rankStat.row.hidden = true;
         // An Entangled Gold Mine with Wisps inside still says how much gold is left — on the
         // sub-line under its name, in the info panel's gold, "Gold:12450" (the reference shot
         // of the real client), with the crew's pockets taking the stat blocks' place.
@@ -4654,6 +5015,9 @@ export class GameHud {
           this.selSub.textContent = ""; // level + XP live inside the bar; no extra label
           this.xpBar.hidden = false;
           this.xpBar.classList.remove("summon");
+          this.stockClassLine = this.driver.uiString("INFOPANEL_LEVEL_CLASS", "Level %u %s").replace("%u", String(sel.level)).replace("%s", sel.name);
+          // A map that hid the bar and put the class line on screen itself reads it there.
+          if (this.stockClassOn) this.selSub.innerHTML = wc3ToHtml(this.stockClassLine);
           // The bar reads "Level 1 Demon Hunter", as the game writes it — `InfoPanelStrings.fdf`
           // INFOPANEL_LEVEL_CLASS "Level %u %s"; the raw XP numbers are the bar's hover
           // tooltip, not its label.
@@ -4723,6 +5087,13 @@ export class GameHud {
         } else {
           this.attrIconEl.hidden = true;
           this.attrLines.hidden = true;
+        }
+        // A caster's Rank card: 0 / 1 / 2 in the box, and the rank's own name beside it.
+        this.rankStat.row.hidden = !sel.rank || sel.isHero;
+        if (sel.rank) {
+          this.setIcon(this.rankStat.icon, sel.rank.art);
+          this.rankStat.level.textContent = String(sel.rank.level);
+          this.rankStat.value.textContent = sel.rank.name;
         }
         if (sel.ally) this.renderAlly(sel.ally);
         this.renderStatus(sel.buffs);
@@ -5042,7 +5413,7 @@ export class GameHud {
   private refreshStatTooltip(): void {
     const which = this.statHover;
     if (!which) return;
-    const el = which === "attack" ? this.attackStat.icon : which === "armor" ? this.armorStat.icon : this.attrIconEl;
+    const el = which === "attack" ? this.attackStat.icon : which === "armor" ? this.armorStat.icon : which === "rank" ? this.rankStat.icon : this.attrIconEl;
     const sel = this.driver.selection();
     const html = sel && isHovered(el) && el.getClientRects().length > 0 ? this.statTooltipHtml(which, sel) : "";
     if (!html) {
@@ -5054,7 +5425,7 @@ export class GameHud {
   }
 
   /**
-   * The info panel's three hover slabs, composed as the game composes them — every word out of
+   * The info panel's four hover slabs, composed as the game composes them — every word out of
    * `UI\FrameDef\InfoPanelStrings.fdf` (plus `COLON_ARMOR`/`COLON_HERO_ATTRIBUTES` and the speed
    * words, which live in GlobalStrings), the bands out of `UI\MiscData.txt` [InfoPanel]:
    *
@@ -5067,12 +5438,22 @@ export class GameHud {
    *
    * and the hero's "Hero Attributes:" slab, one block per attribute with the PRIMARY one
    * flagged and carrying the damage line. The per-point numbers are MiscGame's, never retyped.
+   *
+   * A caster's "Rank:" slab, read off the 1.30.4 client at all three levels (2026-12-14):
+   *
+   *   Rank:
+   *   Name: Master                                          (grey)
+   *   Upgrade: Banshee Master Training - Level 2            (grey)
+   *   Spells:
+   *   - Curse …                                             Casterupgradetip at that level
+   *   <blank>
+   *   CASTER_UPGRADE_TIP                                    (from Adept up; not on an Initiate)
    */
   private statTooltipHtml(which: StatTip, sel: HudSelection): string {
     const str = (key: string): string => this.driver.uiString(key, "");
     const title = (html: string): string => `<div class="hud-tooltip-title">${html}</div>`;
-    const stats = (lines: string[]): string =>
-      `<div class="hud-tooltip-desc hud-tooltip-stats">${lines.filter(Boolean).map(wc3ToHtml).join("<br>")}</div>`;
+    const stats = (lines: string[], spaced = false): string =>
+      `<div class="hud-tooltip-desc hud-tooltip-stats${spaced ? " spaced" : ""}">${lines.filter(Boolean).map(wc3ToHtml).join("<br>")}</div>`;
     const tip = (key: string): string => {
       const t = str(key);
       return t ? `<div class="hud-tooltip-desc">${wc3ToHtml(t)}</div>` : "";
@@ -5106,6 +5487,17 @@ export class GameHud {
           upgrade(sel.armorUpgradeName, sel.armorUpgrade),
         ]) +
         tip(`ARMORTIP_${key}`)
+      );
+    }
+    if (which === "rank") {
+      const rank = sel.rank;
+      if (!rank) return "";
+      const body = [str("COLON_SPELLS"), rank.spells, rank.level > 0 ? `|n${str("CASTER_UPGRADE_TIP")}` : ""];
+      return (
+        title(wc3ToHtml(str("COLON_RANK"))) +
+        // Two spaces after "Name:", as the client's own line has.
+        stats([`${str("COLON_NAME")}\u00a0 ${rank.name}`, upgrade(rank.upgrade, rank.level)], true) +
+        `<div class="hud-tooltip-desc">${body.filter(Boolean).map(wc3ToHtml).join("<br>")}</div>`
       );
     }
     if (!sel.isHero) return "";
@@ -5144,7 +5536,7 @@ export class GameHud {
    *  over its `Buffubertip` ("This unit has Bloodlust; its attack rate and movement speed are
    *  increased.") — in the same slab above the command card every other HUD tooltip uses, the
    *  title green for a positive buff and red for a negative one. */
-  private renderStatus(buffs: Array<{ icon: string; name: string; tip: string; hostile: boolean }>): void {
+  private renderStatus(buffs: HudSelection["buffs"]): void {
     this.selStatus.hidden = buffs.length === 0;
     for (let i = 0; i < this.selStatusSlots.length; i++) {
       const slot = this.selStatusSlots[i];
@@ -5174,7 +5566,11 @@ export class GameHud {
         // own Status tooltip, read off the 1.30.4 client (Spirit Link / Bloodlust green,
         // Curse / Slow red). The Bufftip carries no colour code; the engine adds it.
         const tone = b.hostile ? "hud-tooltip-buff-negative" : "hud-tooltip-buff-positive";
-        this.setTooltip(`<div class="hud-tooltip-title ${tone}">${wc3ToHtml(b.name)}</div>${desc}`);
+        // "Level: 2" under it, grey with the number white (COLON_LEVEL_FORMAT carries the
+        // white itself), for a buff whose ability has more than one rank — SimBuff.level.
+        const word = fdfFormat(this.driver.uiString("COLON_LEVEL_FORMAT", "Level: |CFFFFFFFF%d|R"), b.level);
+        const level = b.level > 0 ? `<div class="hud-tooltip-desc hud-tooltip-stats spaced">${wc3ToHtml(word)}</div>` : "";
+        this.setTooltip(`<div class="hud-tooltip-title ${tone}">${wc3ToHtml(b.name)}</div>${level}${desc}`);
       };
       slot.onpointerleave = () => {
         this.buffHover = -1;
@@ -5213,10 +5609,12 @@ export class GameHud {
     ctx.clearRect(0, 0, this.mmW, this.mmH);
     const [ox, oy, w, h] = this.driver.mapBounds();
     this.paintBlight();
-    this.paintFog(ctx, ox, oy, w, h); // black/grey fog under the markers (own units always shown)
+    // A phone re-reads the veil on every third redraw (~3 Hz; vision itself moves at 10): the whole
+    // lattice read and its putImageData were a ~7 ms spike on every redraw a phone made.
+    if (!mobilePerf() || this.fogTurn++ % 3 === 0) this.paintFog(this.fogCanvas.getContext("2d")!, ox, oy, w, h); // black/grey fog under the markers (own units always shown)
     // Camp dots and map glyphs ride ON TOP of the fog veil, at full brightness and
     // whatever the fog says — the real client paints them from the opening frame.
-    this.drawMapMarkers(ctx, ox, oy, w, h);
+    this.drawMapMarkers(ox, oy, w, h);
     // Unit dots last, so a creep's dot sits over whatever it is standing on. Neutral
     // passives are absent from dots() — a glyph, or nothing, marks those.
     const d = UNIT_DOT / 2;
@@ -5237,7 +5635,7 @@ export class GameHud {
             : dot.tone === "enemy"
               ? ENEMY_DOT_COLOR
               : dot.owner >= 0
-                ? PLAYER_COLORS[dot.owner % PLAYER_COLORS.length]
+                ? SEAT_COLORS[dot.owner % SEAT_COLORS.length] // a COLOUR by now (RtsController.dotColor)
                 : NEUTRAL_DOT_COLOR;
       // A hero is not a dot: it is `MinimapHero`, drawn after every plain dot so an army
       // standing on it cannot bury it.
@@ -5276,6 +5674,22 @@ export class GameHud {
     return model;
   }
   private minimapModels = new Map<"hero" | "ping", MinimapModel | null>();
+  /** The model a script named for a minimap icon; null when nothing in the map or the install has
+   *  it (the `.mdl` a script may write is the `.mdx` the archives hold). */
+  private scriptIconModel(path: string): MinimapModel | null {
+    const cached = this.scriptIconModels.get(path);
+    if (cached !== undefined) return cached;
+    let model: MinimapModel | null = null;
+    try {
+      const bytes = this.driver.modelBytes(path.replace(/\//g, "\\").replace(/\.mdl$/i, ".mdx"));
+      model = bytes ? new MinimapModel(bytes, (p) => this.driver.blpCanvas(p)) : null;
+    } catch (err) {
+      console.warn(`[OpenWar3] couldn't read ${path}:`, err);
+    }
+    this.scriptIconModels.set(path, model);
+    return model;
+  }
+  private scriptIconModels = new Map<string, MinimapModel | null>();
 
   /**
    * A ping is `MinimapIndicator` (`UI\Minimap\Minimap-Ping.mdx`) played through: its Birth, its
@@ -5349,39 +5763,86 @@ export class GameHud {
    *  or two glyphs are the same kind of marker twice, where fading both says nothing and only
    *  costs contrast. And the camp dots go on TOP, because a camp dot is a plain disc SMALLER
    *  than a glyph: under the glyph it is covered entirely and 60 % of nothing is still nothing,
-   *  while over it the glyph's ring and its rim read around and through the disc. */
-  private drawMapMarkers(ctx: CanvasRenderingContext2D, ox: number, oy: number, w: number, h: number): void {
-    const s = MAP_GLYPH * MINIMAP_SIZE; // glyph side in the dots canvas's pixel space
-    const camps: Array<{ x: number; y: number; r: number; color: string; crowded: boolean }> = [];
-    const glyphs: Array<{ x: number; y: number; r: number; icon: string; img: HTMLImageElement; crowded: boolean }> = [];
+   *  while over it the glyph's ring and its rim read around and through the disc.
+   *
+   *  On a MELEE map the art is our own (ui/minimapMarkers.ts) wherever the map has none, and the
+   *  layer is painted at the SCREEN's resolution so a letter can be read; any other map keeps the
+   *  game's art at the dots canvas's own. Either way it is repainted only when a marker, its art
+   *  or the layer's size has changed. */
+  private drawMapMarkers(ox: number, oy: number, w: number, h: number): void {
+    const own = this.driver.ownMarkers();
+    const scale = own ? Math.max(1, (this.minimapCssWidth * (window.devicePixelRatio || 1)) / this.mmW) : 1;
+    const s = MAP_GLYPH * MINIMAP_SIZE; // a stock glyph's side, in the dots canvas's pixel space
+    const scripted = this.driver.scriptMinimapIcons();
+    type Art = { key: string; sprite: HTMLCanvasElement | null; img?: HTMLImageElement; model?: string };
+    type Marker = Art & { x: number; y: number; r: number; color: string; crowded: boolean };
+    const camps: Marker[] = [], glyphs: Marker[] = [];
+    const campModels = own && CAMP_FILES.some((f) => this.mapShips(f)); // the map's own camp art
     // Toggle Minimap Creep Display hides the camp indicators and nothing else — the glyphs stay.
     for (const camp of this.minimapCreepsShown ? this.driver.creepCamps() : []) {
       const p = this.toMini(camp.x, camp.y, ox, oy, w, h);
       if (!p) continue;
-      const { color, scale } = campMarker(camp.level);
-      camps.push({ x: p[0], y: p[1], r: (CAMP_DOT * MINIMAP_SIZE * scale) / 2, color, crowded: false });
+      const { color, scale: wide } = campMarker(camp.level);
+      const side = (own ? CAMP_SIDE : CAMP_DOT) * MINIMAP_SIZE * wide;
+      const art: Art = { key: `camp${color}${wide}`, sprite: null };
+      if (campModels) art.model = wide > 1 ? CAMP_MODELS.large : CAMP_MODELS.small;
+      else if (own) art.sprite = this.markerSprites.get(art.key, campSvg(color), side * scale, scale);
+      camps.push({ ...art, x: p[0], y: p[1], r: side / 2, color, crowded: false });
     }
     for (const g of this.driver.minimapIcons()) {
-      const img = this.mapGlyph(g.icon);
-      if (!img?.complete || img.naturalWidth === 0) continue;
       const p = this.toMini(g.x, g.y, ox, oy, w, h);
       if (!p) continue;
-      glyphs.push({ x: p[0], y: p[1], r: s / 2, icon: g.icon, img, crowded: false });
+      const mine = own ? ownMarker(g, scripted, (path) => this.mapShips(path)) : null;
+      if (mine) {
+        const side = mine.side * MINIMAP_SIZE;
+        const sprite = this.markerSprites.get(mine.key, mine.svg, side * scale, scale);
+        if (sprite) glyphs.push({ key: mine.key, sprite, x: p[0], y: p[1], r: side / 2, color: "", crowded: false });
+        continue;
+      }
+      const img = this.mapGlyph(g.icon);
+      if (!img?.complete || img.naturalWidth === 0) continue;
+      glyphs.push({ key: g.icon, sprite: null, img, x: p[0], y: p[1], r: s / 2, color: "", crowded: false });
     }
+
+    if (own) for (const c of camps) Object.assign(c, campBeside(c, glyphs, this.mmW, this.mmH));
+
+    const width = Math.round(this.mmW * scale), height = Math.round(this.mmH * scale);
+    const at = (m: { x: number; y: number }): string => `${m.x.toFixed(2)},${m.y.toFixed(2)}`;
+    const key = `${width}x${height};${this.marksReady};` + [
+      ...glyphs.map((g) => g.key + at(g)), ...camps.map((c) => c.key + at(c)),
+      ...scripted.map((i) => `${i.model}${i.colour}${i.x},${i.y}`), `${ox},${oy},${w},${h}`,
+    ].join("|");
+    if (key === this.marksKey) return;
+    this.marksKey = key;
+
     // Which markers are crowded: a camp and a glyph touch when the distance between their
-    // centres is less than the sum of their radii. Only the mixed pairs are asked, so the
-    // sweep is camps × glyphs — and both counts are small enough (a melee map has a couple
-    // of dozen markers all told) that it costs nothing at the minimap's redraw rate.
-    for (const c of camps) {
+    // centres is less than the sum of their radii. Only the mixed pairs are asked.
+    // Ours are never faded: a camp has stepped off what it guards instead (`campBeside`).
+    for (const c of own ? [] : camps) {
       for (const g of glyphs) {
         const dx = c.x - g.x, dy = c.y - g.y, reach = c.r + g.r;
         if (dx * dx + dy * dy < reach * reach) { c.crowded = true; g.crowded = true; }
       }
     }
+    const canvas = this.marksCanvas;
+    canvas.width = width; // …which also clears it
+    canvas.height = height;
+    const ctx = canvas.getContext("2d")!;
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    /** A bitmap of ours goes down pixel for pixel, on whole pixels, so it stays sharp. */
+    const blit = (m: Marker, sprite: HTMLCanvasElement): void => {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(sprite, Math.round(m.x * scale - sprite.width / 2), Math.round(m.y * scale - sprite.height / 2));
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    };
     for (const g of glyphs) {
       ctx.globalAlpha = g.crowded ? MARKER_CROWD_ALPHA : 1;
+      if (g.sprite) {
+        blit(g, g.sprite);
+        continue;
+      }
       const x = g.x - s / 2, y = g.y - s / 2;
-      const rim = this.glyphOutline(g.icon, g.img, s);
+      const rim = this.glyphOutline(g.key, g.img!, s);
       // The rim is the glyph's own silhouette stamped at eight one-pixel offsets — the art is
       // a shape with holes in it, so a box or a circle behind it would not follow the outline.
       for (let dx = -MARKER_OUTLINE; dx <= MARKER_OUTLINE; dx += MARKER_OUTLINE) {
@@ -5390,20 +5851,40 @@ export class GameHud {
           ctx.drawImage(rim, x - GLYPH_RIM_PAD + dx, y - GLYPH_RIM_PAD + dy);
         }
       }
-      ctx.drawImage(g.img, x, y, s, s);
+      ctx.drawImage(g.img!, x, y, s, s);
+    }
+    ctx.globalAlpha = 1;
+    // The script's own icons go over the stock glyphs: such a map marks a tavern by laying its
+    // tankard on top of the house the game draws there.
+    for (const i of scripted) {
+      const p = this.toMini(i.x, i.y, ox, oy, w, h);
+      if (p) this.scriptIconModel(i.model)?.draw(ctx, p[0], p[1], MINIMAP_PX_PER_UNIT, "Stand", 0, 0, i.colour);
     }
     for (const c of camps) {
       ctx.globalAlpha = c.crowded ? MARKER_CROWD_ALPHA : 1;
-      ctx.beginPath();
-      ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
-      ctx.fillStyle = c.color;
-      ctx.fill();
-      ctx.lineWidth = MARKER_OUTLINE;
-      ctx.strokeStyle = "#000";
-      ctx.stroke();
+      const model = c.model ? this.scriptIconModel(c.model) : null;
+      if (c.sprite) blit(c, c.sprite);
+      else if (model) model.draw(ctx, c.x, c.y, MINIMAP_PX_PER_UNIT, "Stand", 0, 0, c.color);
+      else if (!own || campModels) {
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
+        ctx.fillStyle = c.color;
+        ctx.fill();
+        ctx.lineWidth = MARKER_OUTLINE;
+        ctx.strokeStyle = "#000";
+        ctx.stroke();
+      }
     }
     ctx.globalAlpha = 1;
   }
+
+  /** `driver.mapShips`, remembered: the archive is searched once per file and match. */
+  private mapShips(path: string): boolean {
+    let ships = this.shipped.get(path);
+    if (ships === undefined) this.shipped.set(path, (ships = this.driver.mapShips(path)));
+    return ships;
+  }
+  private readonly shipped = new Map<string, boolean>();
 
   /** A glyph's black silhouette, cached per icon path: the art drawn into an offscreen canvas
    *  and then filled black through `source-in`, which keeps the art's own alpha shape. Padded
@@ -5493,6 +5974,8 @@ export class GameHud {
   /** The `MinimapBlight.version` the layer was last painted at; -1 forces a repaint. */
   private blightVersion = -1;
 
+  private fogTurn = 0; // a phone's minimap redraws since the veil was last re-read
+
   /** Paint the fog-of-war mask onto the minimap: unexplored is opaque black (hiding
    *  the terrain image behind), explored is a translucent grey veil (terrain shown,
    *  dimmed), and currently-visible is left clear. Written straight into an ImageData
@@ -5560,7 +6043,7 @@ function makeStatBlock(): StatBlock {
   row.append(icon, text);
   return { row, icon, level, label: lab, value };
 }
-type StatTip = "attack" | "armor" | "attributes";
+type StatTip = "attack" | "armor" | "attributes" | "rank";
 
 /** The `InfoPanelStrings.fdf` suffix for each attack type (`DAMAGE_*`, `DAMAGETIP_*`). There is
  *  no SPELLS row in the file, so Spells reads as Magic — the same stand-in the icon makes. */

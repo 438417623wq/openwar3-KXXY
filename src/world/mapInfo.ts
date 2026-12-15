@@ -5,6 +5,7 @@ import { raceFromW3i, type Race } from "../data/races";
 import { parseWts } from "../jass/wts";
 import { classifyMap, type MapClassification } from "./mapKind";
 import { decodeGameText } from "../vfs/gameText";
+import { hasBlizzardSignature, mapMaker, type MapMaker } from "./mapSignature";
 
 // Map metadata for the lobby (plan Phase 5.5), read from war3map.w3i: name,
 // recommended players, tileset/size, and the player slots with their start
@@ -152,6 +153,11 @@ export interface MapInfo {
    *  loading screen's image box shows it in place of the minimap — Bleach vs One Piece's poster
    *  is what the real 1.30.4 client puts there, not its terrain. Null on every stock map. */
   previewImage: Uint8Array | null;
+  /** Whose map it is, for the scroll beside its name (world/mapSignature.ts). */
+  maker: MapMaker;
+  /** Who the w3i says made it ("Author" in the World Editor), "" when it names nobody. May carry
+   *  the author's own colour codes. */
+  author: string;
   /** Whether the map is a standard melee map (drives melee vs. custom start). */
   isMelee: boolean;
   /**
@@ -191,9 +197,10 @@ export function parseMapInfo(bytes: Uint8Array, fallbackName: string): MapInfo {
   const minimap = mpq.rawBytes("war3mapMap.blp") ?? null;
   const previewImage = mpq.rawBytes("war3mapPreview.tga") ?? null;
   const format = readMapFormat(mpq);
+  const signed = hasBlizzardSignature(bytes);
   const empty: MapInfo = {
     name: fallbackName, description: "", recommendedPlayers: "", tileset: "", width: 0, height: 0,
-    slots: [], neutralPlayers: [], maxPlayers: 0, minimap, previewImage, isMelee: classification.isMelee, forces: [], fixedPlayerSettings: false,
+    slots: [], neutralPlayers: [], maxPlayers: 0, minimap, previewImage, maker: mapMaker(signed, ""), author: "", isMelee: classification.isMelee, forces: [], fixedPlayerSettings: false,
     loading: { screen: -1, model: "", title: "", subtitle: "", text: "" },
     classification,
     format,
@@ -213,6 +220,7 @@ export function parseMapInfo(bytes: Uint8Array, fallbackName: string): MapInfo {
   // the first "STRING 0" header, and the map's NAME is the one entry that fails to parse.
   const wtsBytes = mpq.rawBytes("war3map.wts");
   const strings = wtsBytes ? parseWts(decodeGameText(wtsBytes)) : new Map<number, string>();
+  const author = resolveName(info.author, "", strings);
   const customForces = (info.flags & W3I_USE_CUSTOM_FORCES) !== 0;
   // Player TYPE: 1 = user (a human may take the slot), 2 = computer (the map's own AI),
   // 3 = neutral, 4 = rescuable. The first two are seated in the lobby — Monolith's creeps get
@@ -246,6 +254,8 @@ export function parseMapInfo(bytes: Uint8Array, fallbackName: string): MapInfo {
     maxPlayers: playable.filter((p) => p.type === 1).length || slots.length,
     minimap,
     previewImage,
+    maker: mapMaker(signed, author),
+    author,
     isMelee: classification.isMelee,
     // Only a map that claims its forces gets to name them; a melee map's single force is an
     // implementation detail of the file, not a heading the lobby should print.

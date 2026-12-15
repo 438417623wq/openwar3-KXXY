@@ -40,7 +40,7 @@ function check(what, got, want) {
 const unit = (o) => ({
   id: 1, owner: 0, team: 0, typeId: "hfoo", race: "human", neutralPassive: false,
   isHero: false, properName: "", isCreep: false,
-  x: 10, y: 20, facing: 0, flyHeight: 0, speed: 270, radius: 16, flying: false,
+  x: 10, y: 20, facing: 0, bodyFacing: 0, flyHeight: 0, speed: 270, radius: 16, flying: false,
   order: "idle", moving: false, inCombat: false, working: false,
   swingSeq: 0, chopSeq: 0, swingBroken: false, swingSlam: false, swingSpell: false,
   altModel: false, altFormLeft: 0, spawning: 0, constructing: 0, repair: null,
@@ -366,7 +366,7 @@ console.log("a building seen once is remembered, and the memory is redacted");
   // on screen — so fogHides is FALSE — but there are no eyes on it, so fogBlocksClick is TRUE.
   // That pair is the whole three-valued rule.
   const barracks = unit({
-    id: 1, owner: 1, team: 1, typeId: "hbar", x: 3000, y: 3000, facing: 1.5, altModel: true,
+    id: 1, owner: 1, team: 1, typeId: "hbar", x: 3000, y: 3000, facing: 1.5, bodyFacing: 1.5, altModel: true,
     hp: 400, maxHp: 1500, level: 3, garrison: [8, 9], garrisonCap: 4,
     abilities: [{ id: "Adef", code: "Adef", level: 1 }],
     buffs: [{ kind: "armor", value: 3 }],
@@ -751,7 +751,7 @@ console.log("an Entangled Gold Mine's crew pose reaches EVERY client that can se
     worker: null, walk: -1, attack: -1, standGold: 1, standLumber: 1, build: -1 };
   const BUILT = { constructionLeft: 0, buildTimeTotal: 60, queue: [], producesUnits: false, rallyX: 0, rallyY: 0, rallyKind: "point", rallyTargetId: 0 };
   // `unit()` predates a few fields the WIRE interns; the payload itself never omits them.
-  const wireUnit = (o) => unit({ hexForm: "", hidden: false, swingFollowThrough: false, attackUpgrade: 0, armorUpgrade: 0, ringSlot: 0, ...o });
+  const wireUnit = (o) => unit({ hexForm: "", hidden: false, swingFollowThrough: false, attackUpgrade: 0, armorUpgrade: 0, casterUpgrade: 0, ringSlot: 0, ...o });
   const mine = wireUnit({ id: 50, owner: 0, typeId: "egol", race: "nightelf", speed: 0, building: BUILT, garrison: [61, 62, 63], garrisonCap: 5 });
   const wisps = [61, 62, 63].map((id) => wireUnit({ id, owner: 0, typeId: "ewsp", inBurrow: true }));
   const world = worldOf([mine, ...wisps]);
@@ -760,6 +760,12 @@ console.log("an Entangled Gold Mine's crew pose reaches EVERY client that can se
     const units = onWire(v, p);
     const m = units.find((u) => u.id === 50);
     check(`${who}: the mine plays Stand Work Third`, pickSequence(anims, m, false), 23);
+  }
+  {
+    // `hideOnMinimap` shares a word with the chop counter and `hidden`: each must come back alone.
+    const w2 = worldOf([wireUnit({ id: 71, hideOnMinimap: true, chopSeq: 5 }), wireUnit({ id: 72, chopSeq: 6 })]);
+    const back = decodeSnapshot(encodeSnapshot(snapshotFor(w2, viewer(0, { 0: 0 }), 0, 1))).units;
+    check("a unit that asks for no minimap dot says so to a client", back.map((u) => [!!u.hideOnMinimap, !!u.hidden, u.chopSeq]), [[true, false, 5], [false, false, 6]]);
   }
   check("…while the enemy is still sent no wisp", onWire(viewer(1, { 0: 0, 1: 1 }), 1).filter((u) => u.typeId === "ewsp").length, 0);
   const fogged = snapshotFor(world, viewer(1, { 0: 0, 1: 1 }, { fogBlocksClick: () => true }), 1, 1).units.find((u) => u.id === 50);

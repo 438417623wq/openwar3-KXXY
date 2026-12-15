@@ -46,7 +46,16 @@ export function createUnit(ctx: NativeCtx, playerV: JassValue, typeInt: number, 
   // With no bridge, or a muzzled one (undefined), the handle is still minted unbound, as before:
   // the headless corpus counts CreateAllUnits' handles.
   if (made === -1) return JNULL;
-  return mintUnitHandle(rt, playerIdx, typeId, x, y, facing, made ?? -1);
+  const handle = mintUnitHandle(rt, playerIdx, typeId, x, y, facing, made ?? -1);
+  // …and it ENTERS the regions it was made in: their filters run before this call returns, their
+  // triggers once this thread lets go (Interpreter.enterRegionsNow).
+  if (made !== undefined && made >= 0) {
+    // Where the SIM stood it, which may not be the exact point asked for (a unit made on a
+    // blocked spot is put down beside it) — the same position the pump will measure.
+    const ux = rt.hooks?.getUnitX?.(made) ?? x, uy = rt.hooks?.getUnitY?.(made) ?? y;
+    ctx.enterRegionsNow?.({ id: made, typeId, owner: playerIdx, x: ux, y: uy, facing });
+  }
+  return handle;
 }
 
 /**
@@ -230,13 +239,13 @@ export function registerWorldNatives(rt: Runtime): void {
     if (u && loc) move(c, u, loc.x, loc.y, true);
     return JNULL;
   });
-  const face = (c: NativeCtx, u: JassUnit, deg: number, instant: boolean): void => {
-    if (instant) u.facing = deg;
-    if (u.simId >= 0) c.rt.hooks?.setUnitFacing?.(u.simId, deg * DEG, instant);
+  const face = (c: NativeCtx, u: JassUnit, deg: number, instant: boolean, duration = 0): void => {
+    if (instant || u.simId < 0) u.facing = deg;
+    if (u.simId >= 0) c.rt.hooks?.setUnitFacing?.(u.simId, deg * DEG, instant, duration);
   };
-  def(rt, "SetUnitFacing", (c, a) => (unit(c, a[0]) && face(c, unit(c, a[0])!, asNum(a[1]), true), JNULL));
-  // "Same as SetUnitFacing, but turns the unit around immediately" (jassbot) — and our
-  // SetUnitFacing is already the immediate turn, so it is that call.
+  // "Makes the unit slowly turn around on the spot" (jassdoc) — the sim turns it.
+  def(rt, "SetUnitFacing", (c, a) => (unit(c, a[0]) && face(c, unit(c, a[0])!, asNum(a[1]), false), JNULL));
+  // "Same as SetUnitFacing, but turns the unit around immediately" (jassdoc) — the one that is.
   def(rt, "BlzSetUnitFacingEx", (c, a) => (unit(c, a[0]) && face(c, unit(c, a[0])!, asNum(a[1]), true), JNULL));
   // One unit's name (BlzSetUnitName) and a hero's given name (BlzSetHeroProperName), "Applies
   // immediately" (jassbot) — to its panel and to GetUnitName / GetHeroProperName.
@@ -250,7 +259,7 @@ export function registerWorldNatives(rt: Runtime): void {
     if (u && u.simId >= 0) c.rt.hooks?.setUnitName?.(u.simId, asStr(a[1] ?? JNULL), true);
     return JNULL;
   });
-  def(rt, "SetUnitFacingTimed", (c, a) => (unit(c, a[0]) && face(c, unit(c, a[0])!, asNum(a[1]), false), JNULL));
+  def(rt, "SetUnitFacingTimed", (c, a) => (unit(c, a[0]) && face(c, unit(c, a[0])!, asNum(a[1]), false, asNum(a[2])), JNULL));
 
   def(rt, "SetUnitOwner", (c, a) => {
     const u = unit(c, a[0]);
@@ -264,7 +273,11 @@ export function registerWorldNatives(rt: Runtime): void {
     // order event is the old owner's. Only on an actual change: a script re-applying the owner
     // it already has (to refresh a colour) is not handing the unit to anybody. That guard is
     // ours; the fact does not say.
-    if (prev !== newOwner && u.simId >= 0) c.rt.hooks?.issueUnitOrder?.(u.simId, orderStringToId("stop"), "stop", "immediate", 0, 0, 0);
+    // Its event is delivered here too, while the old owner still has it.
+    if (prev !== newOwner && u.simId >= 0) {
+      c.rt.hooks?.issueUnitOrder?.(u.simId, orderStringToId("stop"), "stop", "immediate", 0, 0, 0);
+      c.flushOrderEvents?.();
+    }
     u.player = newOwner;
     if (u.simId >= 0) c.rt.hooks?.setUnitOwner?.(u.simId, newOwner, changeColor);
     // EVENT_PLAYER_UNIT_CHANGE_OWNER = ConvertPlayerUnitEvent(270). Fire it for the
@@ -423,6 +436,17 @@ export function registerWorldNatives(rt: Runtime): void {
   });
   def(rt, "GetUnitPointValueByType", (c, a) =>
     jInt(c.rt.hooks?.unitTypeDefault?.(intToRawcode(asInt(a[0])), "pointValue") ?? 0));
+  // A type's price and build time, by type id. These three are common.AI's (`GetUnitGoldCost`,
+  // `GetUnitWoodCost`, `GetUnitBuildTime`; src/ai/scriptAi.ts answers them for an AI script),
+  // yet a map script reaches them too: W3Champions' Castle Fight (a Lua map, played on
+  // Reforged) calls all three at round start, and with them nil the call raised a Lua error
+  // ("attempt to call a nil value") in the middle of the round's set-up. Pure lookups on the
+  // type's UnitBalance row.
+  const typeCost = (field: "goldCost" | "lumberCost" | "buildTime") => (c: NativeCtx, a: JassValue[]) =>
+    jInt(c.rt.hooks?.unitTypeDefault?.(intToRawcode(asInt(a[0])), field) ?? 0);
+  def(rt, "GetUnitGoldCost", typeCost("goldCost"));
+  def(rt, "GetUnitWoodCost", typeCost("lumberCost"));
+  def(rt, "GetUnitBuildTime", typeCost("buildTime"));
   // Food (common.j 1649–1653). The TYPE's UnitBalance `fused`/`fmade`, by type id or off the
   // handle's type — so, like the defaults above, a unit that has died still answers. Per unit,
   // the one thing a unit can change about it is whether it EATS ("Enable/Disable Supply Usage",
@@ -478,6 +502,7 @@ export function registerWorldNatives(rt: Runtime): void {
   def(rt, "GetUnitTypeId", (c, a) => {
     const u = unit(c, a[0]);
     if (!u || (u.removed && c.rt.gameTime > (u.removedAt ?? -Infinity))) return jInt(0);
+    if (typeof u.typeId !== "string") return jInt(0); // a handle that is no unit's (Survival Chaos Reborn)
     // The LIVE type: Human06's `VillagerSummonedRemoveConversionMan` asks
     // `GetUnitTypeId(GetSummonedUnit()) == 'nzom'` of a villager its handle met as `nC00`.
     const live = u.simId >= 0 ? c.rt.hooks?.getUnitTypeId?.(u.simId) : undefined;
@@ -555,7 +580,7 @@ export function registerWorldNatives(rt: Runtime): void {
     if (!u) return false;
     const p = c.rt.data<JassPlayer>(playerV)?.index ?? asInt(playerV);
     if (u.simId < 0 || !c.rt.hooks?.isUnitAlly) return u.player === p; // headless: same owner
-    return c.rt.hooks.isUnitAlly(u.simId, p);
+    return c.rt.hooks.isUnitAlly(u.simId, p, u.player);
   };
   def(rt, "IsUnitAlly", (c, a) => jBool(allied(c, a[0], a[1])));
   def(rt, "IsUnitEnemy", (c, a) => jBool(!allied(c, a[0], a[1])));

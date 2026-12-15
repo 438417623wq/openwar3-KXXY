@@ -1,9 +1,12 @@
 import { lua, lauxlib, lualib, to_luastring, to_jsstring, type LuaState } from "fengari";
 import type { Interpreter } from "../../jass/interpreter";
-import type { HostFunction, Runtime } from "../../jass/runtime";
+import type { HostFunction, JassArray, Runtime } from "../../jass/runtime";
 import { rawcodeToInt } from "../../jass/lexer";
+import { printToScreens } from "../../jass/natives/text";
 import { asNum, asStr, jBool, jHandle, jInt, jReal, jStr, JNULL, type JassValue } from "../../jass/values";
+import { LocalFlow, type Closure, type Proto, type Where } from "./localFlow";
 import { installOs, matchEpoch } from "./osLib";
+import { hasUserCode, preloadFileToLua } from "./preloadLua";
 
 // Running a map whose triggers are LUA (docs/map-compatibility.md, step 6).
 //
@@ -161,6 +164,10 @@ export interface LuaMapScript {
   dispose(): void;
 }
 
+/** How many Lua calls up a script's place is told apart by (`Runtime.scriptPlace`): a map built
+ *  in TypeScript makes every frame through the same one-line wrapper. Ours. */
+const PLACE_DEPTH = 5;
+
 /**
  * Put a Lua front end on a running interpreter. The interpreter must already have the
  * install's `common.j`, our compat prelude and `blizzard.j` loaded — that is what the
@@ -288,6 +295,21 @@ export function createLuaMapScript(
   lua.lua_setglobal(L, to_luastring(FN_TABLE));
   cachedEngineNames.add(FN_TABLE);
 
+  const ORIGINALS = "__ow3_engine";
+  lua.lua_createtable(L, 0, 0);
+  lua.lua_setglobal(L, to_luastring(ORIGINALS));
+  cachedEngineNames.add(ORIGINALS);
+
+  /** Has the map put a function of its own over the engine's `name` in `_G`? */
+  function replaced(name: string): boolean {
+    lua.lua_getglobal(L, to_luastring(ORIGINALS));
+    lua.lua_getfield(L, -1, to_luastring(name));
+    lua.lua_getglobal(L, to_luastring(name));
+    const other = lua.lua_type(L, -2) === lua.LUA_TFUNCTION && !lua.lua_rawequal(L, -1, -2);
+    lua.lua_pop(L, 3);
+    return other;
+  }
+
   /** Register the function at `S[i]`, and answer the name the engine knows it by. */
   function nameForFunction(S: LuaState, i: number): string {
     lua.lua_getglobal(S, to_luastring(FN_TABLE));
@@ -327,6 +349,79 @@ export function createLuaMapScript(
     return true;
   }
 
+  // --- who asked who is watching ----------------------------------------------------------
+  // A Lua map is run once, as this machine, so what it draws because of who is watching is this
+  // machine's player's alone (SeatScreens.hostAlone). Which calls those are is read off the code
+  // (localFlow.ts); here is where the running ones stand.
+
+  /** A call in progress: Lua's record of it, its function, and how far it has got. */
+  interface Call { func: { value: Closure }; l_code: unknown[] | null; l_savedpc: number; l_base: number }
+  const callAt = (S: LuaState, level: number): Call | null => {
+    const ar = new lua.lua_Debug() as { i_ci: Call | null };
+    return lua.lua_getstack(S, level, ar) ? ar.i_ci : null;
+  };
+  const flow = new LocalFlow((c) => {
+    const str = c as { getstr?(): Uint8Array } | null;
+    return typeof str?.getstr === "function" ? to_jsstring(str.getstr()) : null;
+  });
+  /** The states Lua is running in now, outermost first: a callback runs on one of its own. */
+  const running: LuaState[] = [L];
+  /** A value in a running call, as the code would fetch it: a local, an upvalue, a field of either. */
+  const fetch = (S: LuaState, call: Call, at: Where): { value: unknown } | null => {
+    if (at.k === "reg") return (S as { stack: ({ value: unknown } | undefined)[] }).stack[call.l_base + at.r] ?? null;
+    if (at.k === "up") return (call.func.value.upvals[at.i] as { value: unknown } | undefined) ?? null;
+    const of = fetch(S, call, at.of)?.value as { strong?: Map<unknown, unknown> } | null | undefined;
+    if (!of?.strong) return null; // not a table
+    lua.lua_pushnil(S); // a slot of our own to look it up through
+    const slot = (S as { stack: { type: number; value: unknown }[]; top: number }).top - 1;
+    const stack = (S as { stack: { type: number; value: unknown }[] }).stack;
+    stack[slot].type = lua.LUA_TTABLE;
+    stack[slot].value = of;
+    lua.lua_pushstring(S, to_luastring(at.key));
+    lua.lua_rawget(S, -2);
+    const got = { value: stack[slot + 1].value };
+    lua.lua_pop(S, 2);
+    return got;
+  };
+  const noteAsker = (S: LuaState): void => {
+    if (rt.screens.remote.size === 0) return;
+    for (let level = 1; ; level++) { // 0 is the native itself
+      const call = callAt(S, level);
+      if (!call?.l_code) return;
+      const pc = call.l_savedpc - 1;
+      const passedOn = flow.ask(call.func.value, pc);
+      // `if GetLocalPlayer() ~= p then Hide(panel) end` is not run here when p is us, and is on
+      // every other machine: take it off theirs now. Should it be run after all, it is us it was
+      // meant for, and `decidedHere` puts theirs back.
+      for (const { on, off } of flow.guarded(call.func.value, "BlzFrameSetVisible", pc)) {
+        const box = off ? (fetch(S, call, on)?.value as { h?: number } | null | undefined) : null;
+        if (typeof box?.h === "number") rt.screens.hideElsewhere(rt, box.h);
+      }
+      if (!passedOn) return;
+    }
+  };
+  rt.askerRunning = () => running.some((S) => {
+    for (let level = 0; ; level++) {
+      const call = callAt(S, level);
+      if (!call) return false;
+      if (call.l_code && flow.depends(call.func.value, call.l_savedpc - 1)) return true;
+    }
+  });
+  // Where in the script we are, the calls that led here included: a loop over the players makes
+  // each its panel at one and the same place (compat/frames.ts `privacy`).
+  rt.scriptPlace = () => {
+    const S = running[running.length - 1];
+    let out = "";
+    if (S) for (let level = 0, n = 0; n < PLACE_DEPTH; level++) {
+      const call = callAt(S, level);
+      if (!call) break;
+      if (!call.l_code) continue;
+      out += `${(call.func.value.p as Proto & { id: number }).id}:${call.l_savedpc};`;
+      n++;
+    }
+    return out;
+  };
+
   /** Drive a registered Lua function as a COROUTINE, yielding the seconds it asks to sleep. */
   function* runCoroutine(name: string, args: JassValue[]): Generator<number, JassValue, void> {
     const co = lua.lua_newthread(L);
@@ -341,7 +436,13 @@ export function createLuaMapScript(
       for (const a of args) push(co, a);
       let nargs = args.length;
       for (let i = 0; i < MAX_RESUMES; i++) {
-        const status = onBudget(() => lua.lua_resume(co, null, nargs));
+        running.push(co);
+        let status: number;
+        try {
+          status = onBudget(() => lua.lua_resume(co, null, nargs));
+        } finally {
+          running.pop();
+        }
         if (status === lua.LUA_YIELD) {
           const secs = lua.lua_gettop(co) ? Math.max(MIN_WAIT, lua.lua_tonumber(co, -1)) : MIN_WAIT;
           lua.lua_settop(co, 0);
@@ -391,10 +492,13 @@ export function createLuaMapScript(
       const args: JassValue[] = [];
       for (let i = 1; i <= n; i++) args.push(read(C, i));
       let out: JassValue;
+      if (name === "GetLocalPlayer") noteAsker(C);
       try {
         // `adoptWaits`: a BJ that sleeps is handed to the scheduler rather than abandoned,
         // which is the same answer the JASS side gives a wait it cannot park inline.
-        out = interp.callFunction(name, args, true);
+        // …and `engineOnly`, since this closure IS the engine's function: a map that replaced
+        // `MarkGameStarted` with a wrapper calls this to run the original, not itself again.
+        out = interp.callFunction(name, args, true, true);
       } catch (err) {
         rt.warnOnce(name, `threw from Lua: ${(err as Error).message}`);
         out = JNULL;
@@ -403,6 +507,28 @@ export function createLuaMapScript(
       push(C, out);
       return 1;
     });
+  };
+
+  /**
+   * A blizzard.j (or common.j) ARRAY global as a Lua table. In Reforged, blizzard.j is itself
+   * compiled to Lua, so `bj_FORCE_PLAYER` is an ordinary table a map indexes —
+   * `ForceAddPlayer(bj_FORCE_PLAYER[i], …)` — while here the array lives in the JASS runtime
+   * (`Runtime.globalArrays`) and the globals bridge used to read only SCALARS, answering nil
+   * for every array: W3Champions' Legion TD 11.4 died in its first second on
+   * "attempt to index a nil value" doing exactly that. The table holds nothing itself; reads
+   * and writes go straight through to the one JassArray, so blizzard.j's own functions and the
+   * map see the same slots (a write coerces to the element type as a JASS `set` does). An
+   * index is truncated to an integer, as JASS has no other kind.
+   */
+  const pushArrayProxy = (S: LuaState, arr: JassArray): void => {
+    const slot = (C: LuaState): number => Math.trunc(asNum(read(C, 2)));
+    lua.lua_createtable(S, 0, 0);
+    lua.lua_createtable(S, 0, 2);
+    lua.lua_pushjsfunction(S, (C: LuaState) => { push(C, arr.get(slot(C))); return 1; });
+    lua.lua_setfield(S, -2, to_luastring("__index"));
+    lua.lua_pushjsfunction(S, (C: LuaState) => { arr.set(slot(C), read(C, 3)); return 0; });
+    lua.lua_setfield(S, -2, to_luastring("__newindex"));
+    lua.lua_setmetatable(S, -2);
   };
 
   /** `FourCC("hfoo")` — a rawcode as the integer a JASS literal would have been. */
@@ -432,10 +558,64 @@ export function createLuaMapScript(
   };
 
   installGlobalsBridge();
+  installRawget();
   installPrint();
   installRandom();
   installOs(L, () => rt.gameTime, matchEpoch(opts.matchSeed));
   installSqrt();
+  installResume();
+
+  /** Push what the running JASS runtime has under `key`, nil if nothing. */
+  function pushEngineName(S: LuaState, key: string): void {
+    // A JASS GLOBAL is read LIVE and never cached (see note 1).
+    const g = rt.globals.get(key);
+    if (g !== undefined) { push(S, g); return; }
+    // A JASS ARRAY global is a table whose slots ARE the array's (see `pushArrayProxy`).
+    const arr = rt.globalArrays.get(key);
+    if (arr !== undefined) { pushArrayProxy(S, arr); cacheGlobal(S, key); return; }
+    if (INTERCEPTED.has(key)) { pushWaitClosure(S); cacheGlobal(S, key); return; }
+    if (LUA_ONLY.has(key)) { pushFourCC(S); cacheGlobal(S, key); return; }
+    // A name the runtime knows how to call: a native, a blizzard.j function, or a native
+    // declared in common.j we have not written yet (which answers its typed default and
+    // logs once, exactly as it does for a JASS map).
+    if (rt.natives.has(key) || rt.functions.has(key) || rt.nativeReturns.has(key)) {
+      pushEngineClosure(S, key);
+      cacheGlobal(S, key);
+      return;
+    }
+    lua.lua_pushnil(S);
+  }
+
+  /**
+   * `coroutine.resume` and `coroutine.wrap`, so that `running` knows of a coroutine the MAP made:
+   * Lua keeps no record of which one resumed which. TypeScriptToLua turns every `async` function
+   * into one, and Risk Europe's whole match is inside — where a panel shown to one player looked
+   * like one shown to everybody, since nobody asked anything in the call that resumed it.
+   */
+  function installResume(): void {
+    lua.lua_getglobal(L, to_luastring("coroutine"));
+    lua.lua_getfield(L, -1, to_luastring("resume"));
+    lua.lua_pushjsclosure(L, (C: LuaState) => {
+      const co = lua.lua_type(C, 1) === lua.LUA_TTHREAD ? lua.lua_tothread(C, 1) : null;
+      const n = lua.lua_gettop(C);
+      lua.lua_pushvalue(C, lua.lua_upvalueindex(1));
+      lua.lua_insert(C, 1);
+      if (co) running.push(co);
+      try {
+        lua.lua_call(C, n, lua.LUA_MULTRET);
+      } finally {
+        if (co) running.pop();
+      }
+      return lua.lua_gettop(C);
+    }, 1);
+    lua.lua_setfield(L, -2, to_luastring("resume"));
+    lua.lua_pop(L, 1);
+    const wrap = `local create, resume = coroutine.create, coroutine.resume
+      local function pass(ok, ...) if ok then return ... end error((...), 0) end
+      coroutine.wrap = function(f) local co = create(f) return function(...) return pass(resume(co, ...)) end end`;
+    const bytes = to_luastring(wrap);
+    if (lauxlib.luaL_loadbuffer(L, bytes, bytes.length, to_luastring("=coroutine")) === lua.LUA_OK) lua.lua_call(L, 0, 0);
+  }
 
   function installGlobalsBridge(): void {
     lua.lua_pushglobaltable(L);
@@ -443,21 +623,7 @@ export function createLuaMapScript(
 
     lua.lua_pushstring(L, to_luastring("__index"));
     lua.lua_pushjsfunction(L, (S: LuaState) => {
-      const key = to_jsstring(lua.lua_tostring(S, 2));
-      // A JASS GLOBAL is read LIVE and never cached (see note 1).
-      const g = rt.globals.get(key);
-      if (g !== undefined) { push(S, g); return 1; }
-      if (INTERCEPTED.has(key)) { pushWaitClosure(S); cacheGlobal(S, key); return 1; }
-      if (LUA_ONLY.has(key)) { pushFourCC(S); cacheGlobal(S, key); return 1; }
-      // A name the runtime knows how to call: a native, a blizzard.j function, or a native
-      // declared in common.j we have not written yet (which answers its typed default and
-      // logs once, exactly as it does for a JASS map).
-      if (rt.natives.has(key) || rt.functions.has(key) || rt.nativeReturns.has(key)) {
-        pushEngineClosure(S, key);
-        cacheGlobal(S, key);
-        return 1;
-      }
-      lua.lua_pushnil(S);
+      pushEngineName(S, to_jsstring(lua.lua_tostring(S, 2)));
       return 1;
     });
     lua.lua_settable(L, -3);
@@ -481,9 +647,39 @@ export function createLuaMapScript(
     lua.lua_pop(L, 1);
   }
 
-  /** Copy the value on top of `S` into `_G[key]` (leaving it on the stack). */
+  /**
+   * `rawget(_G, name)` sees the engine's names. In the game the natives and the whole of
+   * blizzard.j ARE raw entries of `_G` — blizzard.j is compiled into the same Lua state — while
+   * here they are resolved on first touch by a metatable `rawget` is defined to skip. Bribe's
+   * Total Initialization, the standard start-up library of Lua maps, hooks `MarkGameStarted`
+   * that way; told there was no such function it took the game for already started and threw its
+   * own API away mid-script, so W3Champions' Risk Europe loaded nothing at all.
+   */
+  function installRawget(): void {
+    lua.lua_pushjsfunction(L, (S: LuaState) => {
+      lauxlib.luaL_checktype(S, 1, lua.LUA_TTABLE);
+      lauxlib.luaL_checkany(S, 2);
+      lua.lua_settop(S, 2);
+      lua.lua_pushglobaltable(S);
+      const global = lua.lua_rawequal(S, 1, 3) && lua.lua_type(S, 2) === lua.LUA_TSTRING;
+      lua.lua_settop(S, 2);
+      const key = global ? to_jsstring(lua.lua_tostring(S, 2)) : "";
+      lua.lua_rawget(S, 1);
+      if (global && lua.lua_type(S, -1) === lua.LUA_TNIL) pushEngineName(S, key);
+      return 1;
+    });
+    lua.lua_setglobal(L, to_luastring("rawget"));
+    cachedEngineNames.add("rawget");
+  }
+
+  /** Copy the value on top of `S` into `_G[key]` (leaving it on the stack), and into ORIGINALS,
+   *  which is what tells a name the map has since put its own function over (`replaced`). */
   function cacheGlobal(S: LuaState, key: string): void {
     cachedEngineNames.add(key);
+    lua.lua_getglobal(S, to_luastring(ORIGINALS));
+    lua.lua_pushvalue(S, -2);
+    lua.lua_setfield(S, -2, to_luastring(key));
+    lua.lua_pop(S, 1);
     lua.lua_pushglobaltable(S);
     lua.lua_pushstring(S, to_luastring(key));
     lua.lua_pushvalue(S, -3);
@@ -491,14 +687,17 @@ export function createLuaMapScript(
     lua.lua_pop(S, 1);
   }
 
-  /** The map's own `print` — into the console the rest of the engine logs to, prefixed so a
-   *  line from a map is never mistaken for one of ours. `print` is already in `_G` from
+  /** The map's own `print` — on the players' screens (`printToScreens`), and into the console the
+   *  rest of the engine logs to, prefixed so a line from a map is never mistaken for one of ours.
+   *  `print` is already in `_G` from
    *  `openlibs`, so the globals metatable never sees it; it is replaced outright. */
   function installPrint(): void {
     lua.lua_pushjsfunction(L, (S: LuaState) => {
       const parts: string[] = [];
       for (let i = 1, n = lua.lua_gettop(S); i <= n; i++) parts.push(asStr(read(S, i)));
-      console.info(`[lua] ${parts.join("\t")}`);
+      const line = parts.join("\t");
+      console.info(`[lua] ${line}`);
+      printToScreens(rt, line);
       return 0;
     });
     lua.lua_setglobal(L, to_luastring("print"));
@@ -622,6 +821,16 @@ export function createLuaMapScript(
 
   const before = new Set(globalFunctionNames());
 
+  rt.runLuaPreload = (path, text) => {
+    if (!hasUserCode(text)) return false;
+    try {
+      run(preloadFileToLua(text), path);
+    } catch (err) {
+      rt.warnOnce(`Preloader:${path}`, `could not run ${path}: ${(err as Error).message}`);
+    }
+    return true;
+  };
+
   return {
     load(source: string, chunkName: string): void {
       run(source, chunkName);
@@ -632,7 +841,10 @@ export function createLuaMapScript(
       // closures, and is left alone — publishing a cached `IsUnitAliveBJ` would make a host
       // function that calls itself.
       for (const name of globalFunctionNames()) {
-        if (before.has(name) || cachedEngineNames.has(name) || rt.natives.has(name)) continue;
+        if (before.has(name) || rt.natives.has(name)) continue;
+        // …unless the map wrapped it: then blizzard.j's own calls must find the wrapper, as they
+        // do in the game, where `MarkGameStarted` is one global the two share.
+        if (cachedEngineNames.has(name) && !replaced(name)) continue;
         lua.lua_getglobal(L, to_luastring(name));
         nameForFunctionNamed(name);
       }
@@ -647,6 +859,7 @@ export function createLuaMapScript(
       for (const name of published) rt.hostFunctions.delete(name);
       published.clear();
       handleBoxes.clear();
+      rt.runLuaPreload = null;
     },
   };
 

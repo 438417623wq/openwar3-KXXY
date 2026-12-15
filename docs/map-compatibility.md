@@ -604,6 +604,11 @@ max mana and armour are TOTALS with the base solved under today's bonuses (sourc
 hiveworkshop 319734), the life pool is held ABSOLUTE across a new ceiling (317026), and a hero's
 "Damage Base" has its starting primary attribute taken back out of the sim's copy.
 
+What these write outlives a DEATH: a revived hero is the same unit, so `SimWorld.heroKeep` files
+every one of them with the fallen hero and the revival puts them back. Test of Balance revives whoever
+fell each wave and re-applies nothing, so its Base Damage, armour and cooldown rewards used to last
+only until the hero first died.
+
 **The weapon index is counted from 0 or 1 depending on the MAP**: "in 1.30 or lower, the function
 is 1-indexed, but in 1.31 and newer, it is 0-indexed" (hiveworkshop 319334). Our 1.30.4 counts
 from 1; the two rebalance maps, saved by 1.36 and 2.0 editors, pass index 0 in 81 of 108 calls. A
@@ -1058,7 +1063,8 @@ at every rank, and their waves are a second apart. DotA's table can — Upheaval
 waves with Cast 1 and a real ten-second channel, Decay / Vacuum / Smoke Screen are ten waves
 with no Cast and are instant in the real client — so `waveSchedule` (`src/sim/spells.ts`) reads
 the column, and a wave spell with no Casting Time is no channel: the caster is free when the
-cast is done.
+cast is done. It is the gap and nothing else: the wind-up in front of the first wave is the
+caster's bare Cast Point (docs/spell-fx.md "Field channels").
 
 **Interface art is the map's too.** The HUD's own textures and models are asked of the map
 archive before the install (`blpCanvas` / `modelBytes` on the HUD driver), as every world asset
@@ -1125,8 +1131,8 @@ unspent and the comment says so.
 | `Atau` | Taunt | the nearest DataA enemies inside `Area1` are put on the caster, DataD pulses DataE apart (`taunts`) |
 | `Agra` | War Club | the tree in reach comes out; slot DataC (0-based) down, DataD up, for DataE strikes — the Giant's "Upgrade" clips (`SimUnit.warClub`) |
 | `Aesn` | Sentinel | the owl on the nearest standing tree, a detecting sight of DataB for DataE |
-| `Asps` | Spell Steal | a buff the target's own side hung goes to the caster's side, a curse the other way; autocast only when there is a recipient (`spellStealPlan`) |
-| `Apos` | Possession (RoC) | `Aps2` with no hold: the soul changes hands as the cast lands |
+| `Asps` | Spell Steal | a buff the target's own side hung goes to the caster's side, a curse the other way, never onto a magic-immune unit (the Spell Breaker included); with no recipient it is a plain dispel; order, recipient and exceptions in `spellStealPlan` |
+| `Apos` | Possession (RoC) | `Aps2` with no hold: the soul leaves at the cast, and the body changes hands where it lands |
 | `ANsu` | Submerge | the morph toggle (DataA ⇄ `UnitID1`) |
 | `Amfl` | Mana Flare | a CHANNEL; an enemy cast inside `Area1` costs its caster cost × DataA/DataB, capped DataC/DataD, under `[Bmfl]`'s `MFPB` bolt (`flareStrike`) |
 | `Apxf` | Phoenix Fire | thrown at a nearby enemy every `Cool1`: DataA, then DataB a second for `Dur1`/`HeroDur1` |
@@ -1303,6 +1309,433 @@ answer where the sim keeps a value (`src/compat/blzFields.ts` lists which);
 `BlzGetMouseFocusUnit` and `BlzGetLocale` have no host and answer null / "enUS". Not declared at
 all: `RACE_PREF_FORSAKEN` (docs/patches.md) and `ITEM_TYPE_EQUIPMENT`, whose index is 1.30.4's
 own `ITEM_TYPE_UNKNOWN`.
+
+### Gaias Retaliation — a HUD built out of the game's own console
+
+Gaias Retaliation ORPG (`GaiasORPG_v1_3A`) does not draw a HUD beside the console: it takes the
+console APART. One function hides everything (`BlzHideOriginFrames(true)`, then
+`ConsoleTopBar`, `ConsoleBottomBar` and `ConsoleUIBackdrop` by name), brings pieces back one by
+one, and puts each where it wants it — twelve `CommandButton_<i>` in ONE row at 0.77 scale, the
+six `InventoryButton_<i>` as a 2 × 3 block, the minimap in the bottom-left corner, the Quests /
+Menu / Allies / Log buttons in a column of round buttons of its own — and it READS the console
+too: its health bar is the portrait's "657 / 657" parsed every 0.04 s.
+
+`src/compat/stockFrames.ts` is the dictionary between those 1.32 frame names and the widgets
+our console is made of, and `GameHud.applyStockLayout` places the widgets. The rules:
+
+- **Shown is read off outcomes.** A stock piece is on screen when every frame in its chain is
+  visible AND, if `BlzHideOriginFrames` is in force, one of them was shown or re-parented
+  AFTER it. That is what makes a map that only hides (Test of Balance) still lose everything.
+- **Only what the script pinned is placed.** An absolute point pins edges; a piece with a
+  corner and a scale is our own cell × that scale from the corner. The script's pitch for the
+  command row, 0.0305, is our cell (0.0396) × 0.77 — which is the check that the sizes agree.
+- **An anchor on one of the map's own frames** is solved off where that frame was drawn
+  (`ScriptFrameOverlay.rectOf`), so the console is laid out again for 400 ms after the frame
+  model changes. A text piece pinned by two such anchors is `worn`: the map draws that text
+  itself and ours is not drawn twice.
+- **The portrait is not drawn once it is moved.** The engine renders it UNDER every frame and
+  a custom HUD tucks it behind a panel; our console stacks above the map's frames.
+- **The HUD root stays up.** Chat, game messages and the error line live in it and are no part
+  of the console; before this, `BlzHideOriginFrames` took them too.
+- **The system buttons** follow the map's own `UpperButtonBarFrame` (its TOC redefines the
+  file): size and pitch from that FDF, the corner from the script's anchor on the first button,
+  the faces from the textures it paints by name (`SystemColumn`).
+- **A leaderboard with no backdrop is not drawn** — the "full-screen parent" idiom.
+
+Two engine bugs the map found, neither about stock frames:
+
+- **A frame setter in an extra `GetLocalPlayer` pass reached this screen.** The interpreter
+  re-runs a local-player block once per other viewer with world writes refused
+  (`Runtime.presentationOnly`); the frame model is this machine's screen, so there a setter writes
+  that player's own copy, where the host keeps one for them, and nothing otherwise
+  ([multiplayer.md](multiplayer.md), "The map's screen"). Without it a HUD built once per player and shown inside
+  `if Player(i) == GetLocalPlayer()` drew all six copies on top of each other.
+- **A SIMPLEBUTTON's inline `Texture` / `String` blocks were never drawn** — only the four
+  named face templates were. A custom button whose art the script sets on that child had none.
+
+Picking a hero found four more:
+
+- **A shop need not be a building.** The class picker is a row of Neutral Passive HEROES, each
+  with `Sellunits` naming its own hero; the Brave Soul buys one. The command card only offered
+  a foreign shop's wares when the shop was a building, and `train` asked for a building's
+  queue. A shop that is a unit now shows its shelf, and its sale — which takes no time anyway
+  (`SHOP_HIRE_TIME` = 0) — is handed over at once from where the seller stands
+  (`SimWorld.enqueueTrain`).
+- **`BlzFrameSetLevel` decides what draws on top**, not the order frames were made in. The
+  health bar's fill (level 1) is made after its text (level 3) and covered "657 / 657"; a
+  level is now the frame's CSS `z-index`.
+- **`BlzFrameSetTextAlignment` reached nothing.** It is read for each value's own axis (TOP /
+  MIDDLE / BOTTOM vertical, LEFT / CENTER / RIGHT horizontal), because the common idiom passes
+  `TEXT_JUSTIFY_CENTER, TEXT_JUSTIFY_MIDDLE` the "wrong" way round and draws centred text.
+- **A TEXT made by type draws at 0.010**, measured off the recording (`DEFAULT_TEXT_HEIGHT`);
+  at the 0.013 we had assumed, the threat meter's title wrapped and was clipped.
+
+And the map grants every player control of its "Allied Forces" computer, which put our
+engine-drawn Team Resources board on screen; it is drawn in the multiboard frame, so the map's
+`MultiboardAllowDisplayBJ(false)` now hides it too.
+
+And the load itself: the map has 71 110 doodads over 989 imported models, and each doodad
+fetched and parsed its model again because bytes handed to the viewer are not cached by path.
+Every string load now goes through the scene's caching solver (`viewer.load` wrapper in
+`mapViewer.ts`), the doodad click search and the walkable-deck lookup are spatial hashes, and
+the script-frame overlay keeps its decoded art across rebuilds.
+
+A texture the install does not have (the map names Reforged's `_hd.w3mod:textures\…`) is drawn
+flat GREY — `greyMissingTexture` re-uploads the viewer's stand-in texture, which was white.
+
+### W3Champions' Legion TD — a Lua map behind a decoy header
+
+Legion TD 11.4c (Team OZE, from the W3Champions map pack) is a 1.32 Lua map whose script is
+Luraph-obfuscated, behind a protector. Everything it needed was a general gap, and each fix
+names it where it lives:
+
+- **A decoy MPQ header.** The archive carries a fake header at 512 and the real one at 1024;
+  the viewer's `searchHeader` took the first. It now takes the first whose hash and block
+  tables lie inside the file (the `isarchive.js` hunk; `tools/mpq-protection-test.cjs` case 11).
+- **JASS array globals from Lua.** `bj_FORCE_PLAYER[i]` is a table to Lua — a proxy whose
+  `__index`/`__newindex` read and write the live `JassArray` (`compat/lua/host.ts`).
+- **`Player(i)` out of range is null** (28 client slots, `CLIENT_PLAYER_SLOTS`): the script loops
+  `Player(i)` until it gets nothing back.
+- **The game's own FrameDef templates.** `BlzCreateFrame("ScriptDialogButton", …)` names a
+  template from `UI\FrameDef\FrameDef.toc`, which the game loads at startup; a map's frames now
+  find them there, and the files behind each template mount with the map's screen
+  (`compat/frames.ts` `gameTemplates`, `FdfLibrary.loadSync`/`filesBehind`).
+- **Its loading screen** is a map model (`war3mapImported\LoadingScreen.mdx`) over a
+  1672×941 DXT5 `.dds`. Three things kept it black: the loading scene had no DDS handler; S3TC
+  refuses a level-0 image whose sides are not whole 4×4 blocks (INVALID_OPERATION, WebGL 1
+  and 2 alike — the `dds/texture.js` hunk decodes such an image on the CPU instead); and the
+  model states min = max = 0, so the viewer's sphere test culled it (the loading scene never
+  culls). Its plane spans x −0.1333…0.9333 — art for the wide 16:9 UI — and is drawn
+  unstretched about the box's centre, as that client shows it; the stock screens keep
+  stretching.
+- **A builder that gathers nothing.** The builder `u00T` is an Acolyte with a 91-entry
+  "Structures Built" list and no harvest row; a unit with a `Builds` list is a worker
+  (`BUILDER_ONLY`, data/races.ts), so it gets its Build button.
+- **A weapon's Targets Allowed that names no kind restricts no kind.** Every wave creep is
+  `ua1g=enemies,vulnerable` and every fighter `ua1g=enemies`; read as a kind allow-list they
+  hit nothing, and every wave stood at its spawn (`weaponVs`, `WEAPON_KIND_WORDS`;
+  `tools/sim-attack-order-test.cjs`).
+- **`IsNoVictoryCheat`/`IsNoDefeatCheat`** answer the game's `itvexesme`/`strengthandhonor`.
+
+**The W3C lock is left alone.** At 8.68 s the script reads
+`\Legion_TD_TeamOZE\Player 1\W3C\DataW3C.txt` through `Preloader`, syncs it, and defeats every
+player whose file does not carry the token ("This Game Version is for W3C ONLY") unless
+`IsNoDefeatCheat()`. That file is written by the W3Champions client (`launch_preload_write`)
+from its server, so forging it would be getting round the author's platform lock — a player
+who owns the map plays it on W3Champions, and testing here uses `strengthandhonor` (the dev
+drawer's **No Defeat**). The dev boot `?dev&edition=tft&map=Legion&close=1,2,3,4,5,6,7`
+gives the script one seat to sync; open, client-less seats leave its sync loops waiting.
+
+Not yet settled: wave 1 in its `-pracmix` mode is 100 Crabs into one lane. The count is
+decided inside the obfuscated Lua, and nothing published says what the real game spawns.
+
+### W3Champions' Direct Strike — a frame UI that re-applies itself
+
+`5335_Direct Strike 6.5.13f.w3x` (w3i v39, no listfile) is a JASS map whose whole front end
+is script frames: the mode vote (Classic / Draft / Mixed), the race picker, the Menu, Ability
+A.I. and Move Army buttons. Eight things stood between it and a played wave:
+
+- **A texture named under the wrong extension.** Its loading-screen model names `FullScreen.tga`
+  and the archive holds `FullScreen.dds`. A 1.32+ client finds an image under any of its three
+  extensions, so both the asset solver and the loading scene try the twins
+  (`imageTwins`, render/assetSolver.ts). The viewer reads the format off the bytes.
+- **A text button's text is its label's.** `BlzFrameSetText(button, "Menu")` lands on the
+  child its `ButtonText` names (`ScriptDialogButtonText`), which is where the letters are drawn.
+  Every button was an empty box until it did (`textNames`, ui/scriptFrameTree.ts).
+- **A tooltip whose owner is hidden is never up.** The map parks eight option tips on the game
+  UI and hides their buttons until its options panel opens. Drawn regardless, they stacked into
+  one unreadable line.
+- **A setter that changes nothing is not a rebuild.** The map re-applies the same frame state
+  about 450 times a game second. Every `BlzFrameSet*` bumped the revision, so the panel was
+  remounted without end, and a click landed on a button the newest tree did not know. A setter
+  bumps only when the frame's state moved (`stateOf`, compat/frames.ts). An anchor is replaced
+  IN PLACE, because re-pushing a point reordered the list and read as a change.
+- **A template's point on a frame that does not exist is never set.** Its camera sliders are
+  `BlzCreateFrameByType("SLIDER", …, "QuestMainListScrollBar", 0)`, sized and given one point,
+  and the template pins its TOPRIGHT to `QuestMainContainer` (QuestDialog.fdf). The solver reads
+  an unknown name as the parent, so an invisible slider covered most of the screen and swallowed
+  every click on the world. The script tree drops such points (`dropDanglingPoints`).
+- **A doodad's scale is along the map's axes.** The build area is outlined with
+  `City_LowWall_ShortEndCap` flattened to 0.01 and stretched 18.5× or 28×, turned a quarter-turn,
+  with caps on the four corners. Its lengths only fit the rectangle if the stretch runs along
+  WORLD X/Y after the rotation. mdx-m3-viewer scales in the model's own axes, which drew the
+  outline as a white cross through the build area (render/doodadScale.ts has the arithmetic).
+
+- **Its own skin names twins too.** The map's war3mapSkin.txt sends `EscMenuButtonBackground`,
+  the console tiles and the upper buttons to `UI\HUD_Override\*.blp`, and the map ships the
+  `.dds`. The UI's image loader takes the twins as well (`imageBytes`, render/assetSolver.ts), or
+  every script button was a gold frame around nothing.
+- **Script frames draw over the console.** They are the FRAME group and the console is SIMPLE
+  frames, which the game draws underneath. The console strip had covered the lower half of Move
+  Army Front / Back (style.css `.script-frames`).
+
+A button's face is the install's own art and is not fully opaque: `human-options-menu-background`
+and `quest-normal-background` both carry alpha 191. Over the world a Legion TD panel is meant to
+show a little of what is behind it.
+
+Open question: the map gives every seat 0–5 a base and a builder (a random race for the seats
+nobody picked for) although `GetPlayerSlotState` correctly answers EMPTY for them. Whether the
+real game does the same in a short lobby is not yet checked. Dev boot:
+`?dev&edition=tft&map=5335_Direct&close=1,2,3,4,5,6,7`, then Classic → a race; the first wave
+leaves when the countdown in the food box reaches 0. Missing art is Reforged-only and expected.
+
+### W3Champions' Castle Fight — Reforged-layout tables, bzip2, and a builder that hides at birth
+
+`5329_Castle_Fight_DE_beta10.12_w3p.w3x` is a Wurst-compiled Lua map, run through the W3P
+protector: its strings are encrypted, its object data is written out as the game's own tables
+in REFORGED's layout, and its archive uses a compression the stock reader did not have. Six
+things stood between it and a played round (draft → build → spawn → the lane fight):
+
+- **bzip2 sectors.** Storm's mask bit 0x10. The viewer patch adds a decoder written from the
+  format (`parsers/mpq/bzip2.js`) and undoes it FIRST, since Storm applies it last. Before it,
+  the map's tables did not open at all. `tools/map-reforged-tables-test.cjs` checks it against
+  the `bzip2` tool's own output, three-block streams and bzip2-over-deflate included.
+- **Reforged's profile layout** (`src/data/reforgedProfiles.ts`). The art moved out of the SLKs
+  into `*Skin.txt` (`UnitUI.slk` has no `file` column at all, so every unit was skipped as
+  model-less), a skin field may be written per FLAVOUR (`walk:sd`/`walk:hd` — `:sd` is the plain
+  field here and the rest are dropped), and in w3x2Lni's convention the `Name`/`Tip`/`Ubertip`/
+  `Hotkey` fields sit in the Func rows, with no Strings files. `backfillStrings` fills a Strings
+  row from them and a Strings value always wins, so the install reads exactly what it did.
+- **common.ai's price natives in a map script.** `GetUnitGoldCost`, `GetUnitWoodCost` and
+  `GetUnitBuildTime` are answered for a map too (natives/world.ts). Left nil, the round's set-up
+  stopped on "attempt to call a nil value".
+- **A created unit enters its regions INSIDE `CreateUnit`.** The round start creates the
+  Ultimate Builder and hides it on the very next line, and the builder's drafted buildings are
+  handed out by its enter-region trigger. Pumped at the end of the tick, the builder was already
+  hidden, and a hidden unit crosses nothing: it came up with an empty build menu. The script's
+  `CreateUnit` now records the crossing, and runs the registration's filter (the map's indexer),
+  before it returns (`Interpreter.enterRegionsNow`; the trigger's actions follow once the creating
+  thread lets go, docs/triggers.md), and the
+  engine's OWN newborns (a building the computer founds, a trained unit) enter their regions at
+  the TOP of the script pump, ahead of their order and construct events
+  (`Interpreter.enterNewUnits`). The map's unit indexer is built on that event, and its order
+  handler printed "error - E40" for a building it met unindexed. The region pump records both,
+  so neither fires twice (`tools/jass-region-pump-test.cjs`).
+- **The map's own font.** Its war3mapSkin.txt names `MasterFont=universal.ttf` (13 MB, 47 060
+  glyphs) and its tooltips write their stat icons (attack, build time, life, armour) as Private
+  Use characters U+E000…U+E008 that only that font has. It goes into the stack right BEHIND Friz
+  Quadrata (`setMapFont`, ui/gameFont.ts): the text keeps the classic face and the map's answers
+  what Friz cannot. Chromium's sanitiser refused the file over glyph 47050, whose point flags set
+  the reserved bit 0x80. Windows ignores that bit, and the copy every font takes clears it
+  (ui/unhintFont.ts, `tools/font-unhint-test.cjs`).
+- **The lane is unbuildable on purpose.** The map's own pathing (`war3map.wpm`) marks the cobbled
+  lane 0x08, so a placement ghost goes red there and green on the grass strips beside it. That
+  is the map, not a bug.
+
+* **It lays its UI out by the size of its texts.** Every table row is as tall as
+  `BlzFrameGetHeight` of the texts in it, and a run of labels is centred by their
+  `BlzFrameGetWidth`. Both answered 0, so rows and labels sat on one another. A TEXT now answers
+  what its words take (`sizeOf` in `compat/frames.ts`, measured by `ui/fdf/render.ts`
+  `measureUiText` in the face we draw), and a dimension a script sets to 0 stays automatic instead
+  of clipping the text away.
+* **Its scoreboard hangs on the game's own multiboard**: a one-column board with nothing in its
+  cells, `MultiboardTitleBackdrop` and `MultiboardBackdrop` sized to the table, and the table's
+  frames on `MultiboardListContainer`. Those three are real places now: the script's sizes reach
+  `ui/multiboard.ts`, and the frames are pinned to where the board is drawn and come and go with it.
+* **`SubString(name, 0, -1)` is the whole name.** The script cuts a battle tag at `#`, and for a
+  name without one the search answers -1. An end before the start runs to the end of the string
+  (jassdoc's measured `SubString("abcdef", 2, 0) == "cdef"`); we answered "", so every name was
+  blank.
+
+Dev boot: `?dev&edition=tft&map=5329_Castle`, then OK → Ladder Modes → I'm ready → six draft picks.
+
+### W3Champions' Survival Chaos — people above seat 11, a screen per player, and a start-up in a condition
+
+Two maps: `5076_SurvivalChaos4.33w3c.w3x` (obfuscated JASS) and `5473_SurvivalChaosReborn_v1.59c.w3x`
+(a Wurst map). Four players' bases send waves at one another; the computers that own the waves sit
+in seats of their own. Both are played from the first vote to the fall of a base.
+
+- **A protector can hide which editor saved the map.** 4.33's w3i says v25 and no build, yet its
+  people sit in seats 10, 12, 13 and 15, which only the 24-player table has: read on the 12-player
+  one, three of the four bases were the neutrals'. Where the w3i states no build, `mapFormat.ts`
+  reads the script: a frame native means a later client (`LATER_CLIENT`), and a `SetPlayerController`
+  for a seat of 12–23 (`scriptSeats`) means the wide table (`widePlayers`).
+- **Every player has a scoreboard of their own.** All four were up at once and the last one drawn was
+  read as ours. What draws on this machine's one screen ignores another seat's pass of a
+  `GetLocalPlayer` block (`natives/ownScreen.ts`).
+- **A script orders a building to UPGRADE by the unit's id.** `IssueTrainOrderByIdBJ(foundation, …)`
+  gives the random bonus to whoever picked none. It went out as "train", which a Foundation does not
+  (`Authority.objectOrder`).
+- **Reborn runs its whole start-up inside a condition** (Wurst's `TriggerEvaluate`), and that start-up
+  reads `GetLocalPlayer`. The per-seat passes ran it once per player and the game went on in the last
+  player's copy: the mode vote never showed, and the race panel on screen was player 3's, so no click
+  on it counted. A condition that stores in the map's own globals is work, and runs once; and what a
+  pass for another seat writes to a variable is put back when it ends (docs/multiplayer.md 7b).
+- **Its panels stand ON the console.** The portrait's empty socket was painted black over them; it
+  draws nothing now (the console's backing is black already). The map's frames stay UNDER the sockets:
+  Gaias Retaliation's HUD art lies beneath its minimap and command buttons, and moving the layer up
+  hid them. A text taller than its box spills over it instead of being cut through the
+  letters; that is our choice, no source says what the client does.
+- **A JPEG mip one byte short.** `RogFoot.blp` and `Frost2.blp` state a mip size that cuts the end
+  marker in half; the viewer patch appends one.
+
+Dev boot: `?dev&edition=tft&map=5076_Surv&player=10`, `?dev&edition=tft&map=5473_Surv`.
+
+### W3Champions' Mini Dota — a hero picker out of libraries
+
+`5438_Mini_Dota_Reforged` is five against five on one lane with the army computers on seats 5 and
+11. A captain of each side bans, everybody picks, and the Castle or the Black Citadel falling ends
+it. Its script is readable GUI and vJass, and the picker is Tasyen's HeroSelector, HeroInfo and
+TeamViewer, libraries many maps share. What they asked for:
+
+* **A frame by type that nobody sized or placed has no area.** HeroSelector keeps an "indicator"
+  button above its whole box and only gives it a place when a hero is picked. Our layout fills the
+  parent with an unplaced frame, so the button took every click and no hero could be chosen
+  (`scriptFrameTree.ts` writes width and height 0).
+* **`BlzFrameSetText` on a TEXTAREA** sets its lines. It looked for a label, and the hero's
+  description box stayed empty.
+* **A SPRITE frame can be the game's own autocast sparkle.** The picked hero is marked with
+  `UI-ModalButtonOn`, the banned one with the map's recoloured copy of it. `modalRampOf` reads the
+  colours out of the model's four emitters and `ModalButtonFx` draws it, the same drawing the
+  command card uses. No other sprite model is drawn yet.
+* **`BlzGetAbility…Tooltip` takes "Unit/Item/Ability/Tech Codes"** (jassdoc) and its `<ID,Field>`
+  references come back filled in. The hero's own text is asked for by unit id.
+* **`GetObjectName` of an id nothing has is `""`.** HeroSelector asks exactly that before it offers
+  a hero. The map's 25th is the Forsaken Paladin, which does not exist here
+  ([patches.md](patches.md)); answered with the raw id, he went into the random roll and the player
+  who drew him had no hero.
+* **A lookup inside a `GetLocalPlayer` block is not refused** ([multiplayer.md](multiplayer.md),
+  item 7b).
+
+* **A weapon slot the base table leaves out.** Its towers are declared armed by the MAP's own unit
+  edits (Targets Allowed on a type with none). `declareSlots` (objectData.ts) arms the slot whichever
+  edit states it, in whatever order; read off the base row alone, no tower ever fired.
+* **"All players" holds nobody who is not there.** The 45 s picking phase ends in
+  `ForForce(GetPlayersAll(), …)`, which forces a hero on everyone without one and asks only whether
+  the player is one of the ten hero seats. Our `ForceEnumPlayers` walked every slot `config()`
+  declared, empty chairs included, so a 3v3 got four more heroes standing in the bases
+  (`enumSlots`, `src/jass/natives/forces.ts`).
+
+Computer+ plays it, every copy ([mini-dota-ai.md](mini-dota-ai.md)). The older ones asked for more:
+
+* **A zero-byte archive entry is an empty file**, not a missing one (`vfs/mpq.ts`), and an emptied
+  `*Func.txt` answers with the strings its `*Strings.txt` twin carries (`vfs/mapTables.ts`).
+* **`realHP`, `realM` and `realdef` are a spreadsheet's answer, not a source.** An optimiser drops
+  them, and a 0.49 hero was born with 90 hit points and no mana. `loadUnitRegistry` works a hero's
+  life, mana and armour out of the base columns and his attributes; the install's own derived columns
+  agree on every hero it ships.
+* **A dead unit still has a side.** `IsUnitAlly(GetTriggerUnit(), p)` in a death trigger asks about a
+  unit the sim has already let go; answered "no", both sides' revive triggers refused and nobody came
+  back. The handle's own player answers (`isUnitAlly`, jassHooks.ts), as its type does for `IsUnitRace`.
+
+### W3Champions' melee maps — a library in front of the game
+
+Every ladder map (1v1, 2v2, 4v4, FFA, ATR and the RoC set) is the plain map with one w3ts library
+compiled into its Lua: `-commands` lists what it adds — a clock, a worker count over each mine, a
+"!" over a denied unit, its own minimap icons, a creep's possible drops on the command card, zoom,
+the `-draw` and `-gg` votes. Nearly all of them have the w3i melee flag CLEAR, so they come in
+through `startCustom`, and Computer+ plays them as an altered melee map (docs/computer-plus.md).
+
+- **Everybody on one spot in the middle of the map** was the library calling `os.clock()` in front
+  of the map's own `config()`. There was no `os`, `config()` died on its first line, no start
+  location was ever defined, and each base was built at 0,0. `os` (`compat/lua/osLib.ts`, v0.4.29)
+  is the cure. `Runtime.applyLobby` is the net under the next one: a seat whose `config()` gave it no
+  start takes the one in the map's own files (`LobbySlot.start`), and the console says so.
+- **Its settings are Lua inside a preload file.** w3ts' `File` closes the `Preload` call and writes
+  `//! beginusercode … //! endusercode`, which the game runs as Lua on a Lua map. Read as JASS it
+  did not parse, so no setting outlived a match (`compat/lua/preloadLua.ts`, run in an environment
+  of its own because the file assigns `Preload`).
+- **A worker sent to a mine or a tree is an ORDER** (`smart`, aimed at it), and so is Return
+  Resources; none was announced to triggers (`Authority.notePlayerOrder`). The mine is the unit a
+  script knows it by (`mineAsUnit`). The worker count hears nothing else.
+- **A text tag takes a new ALPHA only while it is suspended.** The worker count asks for 100 %
+  transparency on a running one, and is read.
+- **`print` is a line on every player's screen**, as each client runs the script; the draw vote has
+  no other line. Text printed during `main()` waits for the loading screen to lift, or its twelve
+  seconds are spent behind it.
+- **The loot preview is pinned to the command card**: one icon per `CommandButton_n`, so those
+  stand in the frame tree where the console draws them (`Hud.consoleButton`), and what is pinned to
+  them is drawn over the console. Its tooltips are hidden by the script that registers them: a
+  tooltip's visibility is the engine's.
+- **Minimap icons** (`CreateMinimapIcon…`) are small models at a point or on a unit, each with the
+  darkest fog it still shows under. (The FFA maps also carry a shrinking ring drawn out of them,
+  which nothing in the current versions starts.)
+- **`IsUnitVisible` of a unit that has just died** is asked of the spot it fell on
+  (`natives/predicates.ts`): it has left the sim by the time its death event is heard, and "no such
+  unit" hid the "!" over a denied unit from the player watching.
+- **The RoC maps' siege engines** name `catapultold.mdl`, `ballistaold.mdl` and `warwagonold.mdl`,
+  a later build's names for the Reign of Chaos models this install has as `Catapult.mdx` and so on
+  (`RENAMED_MODEL`, `vfs/derivedArt.ts`).
+- The FFA and 4v4 maps' `Lua error: … attempt to index a nil value (upvalue 'owner')` is the
+  map's own: its "unit denied" trigger looks up the killer of a unit that nobody killed.
+
+The mines also carry OUR crew label (`worldOverlays.ts`), so a mine here shows both counts;
+`-workercount` turns the map's off.
+
+### W3Champions' Risk Europe — a map that draws its own minimap
+
+`Risk_Europe_4.09-rc_1v1_w3c.w3x` (w3i v33, Lua out of TypeScript). Europe in 233 cities: both
+players are dealt 22, train at them, walk a soldier onto a city's circle to take it, are paid for
+whole countries once a 60-second turn, and win at 140 cities, best of three. A seat nobody sits in
+is nobody: with one player it says "Victory by default!" at once, so it needs two.
+
+- **`rawget(_G, name)` must see the engine's names** (`installRawget`, `compat/lua/host.ts`). In the
+  game natives and blizzard.j are raw entries of `_G`; ours come out of a metatable, which `rawget`
+  skips by definition. Total Initialization, the usual start-up library, finds `MarkGameStarted`
+  that way, read "no such function" as "already started" and threw its own API away, so nothing of
+  the map ran. It then puts a wrapper over it, so blizzard.j's own call has to reach the wrapper
+  and the wrapper's call the original (`callFunction(…, engineOnly)`).
+- **A fog with no length is a wall at its distance.** `SetTerrainFogEx(0, 100000, 100000, …)` puts
+  the fog out of sight; divided by zero, it blacked out the world (`render/fog.ts`).
+- **The minimap is the map's.** Every unit type has `Hide Minimap Display` (`hideOnMinimap`, set on
+  no stock unit, honoured by `minimapView.ts` and carried to a LAN client), and the script moves up
+  to two thousand bare BACKDROPs over the minimap five times a second. Those are not frames of the
+  tree but MARKS, painted on one canvas (`FrameModel.marks`, `ui/minimapMarks.ts`); the first thing
+  that makes one more than a picture (a child, an anchor, a tooltip, an event) makes it a frame again.
+- **`ConsoleUIBackdrop`'s width is the HUD scale**: 0.8 at 100 %, whatever the window's shape. The
+  script divides it by 0.8 to find the minimap. We answered the window's width.
+- **The resource bar is a clock.** The lumber's text is blanked and the upkeep line, moved beside
+  its new icon, counts the seconds; the supply is the turn; the three hints are switched off through
+  `BlzFrameGetChild(ResourceBarFrame, 1…3)` (`resourceReadouts`, `compat/stockFrames.ts`). A number
+  the script wrote stands until the engine's own value changes.
+- **Anchors on the game's UI** (`ORIGIN_FRAME_GAME_UI`, or `"ConsoleUI"` inside the map's own .fdf)
+  are anchors on the 4:3 box; thrown away, the eight option buttons sat in one corner. A `String`
+  with no size, anchor or justification is written in the middle of its bar.
+- **An event names its unit's owner AS IT IS NOW.** The script gives a unit away and then orders it;
+  the order's event was written with the old owner and put that back on the handle when it was
+  heard, so a captured spawner kept working for nobody (`unitForSim`, the `getUnitOwner` hook).
+- **A hold's buttons are orders and spells.** Load is 852046 aimed at the passenger, a click on a
+  passenger's slot 852047, Unload All 852048 at its point, each followed (Load, Unload All) by the
+  SPELL events under the button's own rawcode (`readyHoldCast`, sim/world.ts). Ships here may load and
+  unload only on a port's pebble, and the script says so by stopping the ship from those events, so
+  they are raised one step before anybody moves. Its ships carry two Unload buttons over one base
+  code, and a pair used to be cast as a spell instead of unloading.
+- **The quest log's requirement box can be shrunk** (`questItemsBox`): its quests are pages of text
+  with no requirements, and the description hangs under that box.
+- **`smart` at a friendly hold boards it**, as the right-click does. Auto-Load is nothing but that
+  order, once a second, to everybody near.
+- A player's army is spread over the empty seats (soldiers owned by players 2, 3, 4…, full shared
+  control), which the box select and group orders already took as one's own.
+
+Not answered: `UNIT_BF_USE_EXTENDED_LINE_OF_SIGHT` (no such thing in 1.30.4); the `BoxedText`
+template its ranked-statistics button names, which the map's own files never define; and its edits
+of the Allies and Escape windows (a list of commands over the first, no Save and no Exit Program in
+the second), which stay the game's own here.
+
+### W3Champions' Warhammer: Eternal Strife — sixteen races, picked by typing
+
+`(2)WHEternalStrife_2026-11-14_{AL,LR,NIS,ST,TH}.w3x` (w3i v39, JASS, 92,000 lines, the same object
+data in all five): melee on five ladder maps with sixteen Warhammer races beside the stock four.
+The map stops the game at 0.01 s, lists the races, and goes on when every person has typed one
+(`emp`, `skv`, … or `no` for an original race); computers get a stock race.
+
+- **Chat works in a stopped match** (docs/pause.md). Without it the map cannot be started.
+- **`war3mapMisc.txt` has sections beside `[Misc]`**: `[TWN2] DependencyOr=hkee,ostr,…,h017`, with
+  `[TWN1]`, `[TWN3]`, `[TALT]` and `[HERO]`, are the editor's "Dependency Equivalents", the map's
+  replacement for the rows of the same name in `Units\ItemFunc.txt` (`MapMisc.equivalents`,
+  `applyMapEquivalents`). Unread, no custom hall was a town hall or a tier, no custom altar an altar.
+- **`Requirescount` 0 takes a hero's tiers away** (`applyTechMods`): its vampire lords are a Blood
+  Mage and a Death Knight with "Tiers Used" 0, rationed by the script. The count used only to grow
+  the ladder, so the second vampire asked for a human Keep.
+- **A dead unit keeps its class.** The match ends on `IsUnitType(GetDyingUnit(),
+  UNIT_TYPE_TOWNHALL)`, and a destroyed hall has left the sim before its death trigger runs:
+  `deadTypeIs` (jassHooks.ts) now answers giant, sapper, townhall, ancient and tauren off the
+  type's own row, for `IsUnitType` and `IsUnitIdType` alike. Nobody could win before. (The map
+  arms that trigger 180 s in, so an earlier kill decides nothing — that is its own rule.)
+- **Upgrades have a skin file too**: the names and icons of all 953 are in `war3mapSkin.w3q`, and
+  an upgrade's hotkey may be a `TRIGSTR_` like any other.
+- **An icon may be a `.tga` in the archive.** Every path is read as `.blp` on the way in, so the
+  last names asked for are the `.dds` and the `.tga` twins (`iconFileCandidates`).
 
 ## A 3.0 editor's map (w3i v39, war3map.doo v13)
 

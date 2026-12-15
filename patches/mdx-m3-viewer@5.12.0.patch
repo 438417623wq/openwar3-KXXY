@@ -1,5 +1,132 @@
+diff --git a/dist/cjs/common/fetchdatatype.js b/dist/cjs/common/fetchdatatype.js
+index d297926391a6b92fd24a4ba75fbac43a68fa2f3f..9f5cdee607fbbdf83e73729ccdd0787e91ffe525 100644
+--- a/dist/cjs/common/fetchdatatype.js
++++ b/dist/cjs/common/fetchdatatype.js
+@@ -13,6 +13,34 @@ exports.fetchDataType = void 0;
+  *     "blob" => Blob
+  */
+ async function fetchDataType(path, dataType) {
++    // OpenWar3: an `ow3mem:` url is an asset the page already holds (src/render/assetSolver.ts,
++    // a phone's): its bytes are handed over as they are, with no Blob made of them and no fetch.
++    const mem = globalThis.__OW3_MEM_FETCH__;
++    if (mem && typeof path === 'string' && path.startsWith('ow3mem:')) {
++        const bytes = mem(path);
++        if (!bytes) {
++            return { ok: false, error: 'Http Error', data: null };
++        }
++        if (dataType === 'image') {
++            path = URL.createObjectURL(new Blob([bytes]));
++        }
++        else {
++            let data;
++            if (dataType === 'text') {
++                data = new TextDecoder().decode(bytes);
++            }
++            else if (dataType === 'bytes') {
++                data = bytes;
++            }
++            else if (dataType === 'blob') {
++                data = new Blob([bytes]);
++            }
++            else {
++                data = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
++            }
++            return { ok: true, data };
++        }
++    }
+     if (dataType === 'image') {
+         // Promise wrapper for an image load.
+         return new Promise((resolve) => {
+diff --git a/dist/cjs/parsers/blp/image.js b/dist/cjs/parsers/blp/image.js
+index d2d0663d7b9bf1b5cbfa617b4e0585a19dcfb234..22ba0f8fc89dc43fac59eb92123fd1a7266161a5 100644
+--- a/dist/cjs/parsers/blp/image.js
++++ b/dist/cjs/parsers/blp/image.js
+@@ -64,7 +64,13 @@ class BlpImage {
+         let imageData;
+         if (this.content === exports.CONTENT_JPG) {
+             const jpgHeader = this.jpgHeader;
+-            const data = new Uint8Array(jpgHeader.length + size);
++            // OpenWar3: the end marker (EOI) is written after the data again. A map's own BLP can
++            // state a mip one byte short, which cuts its EOI in half ("...00 ff"); the game reads
++            // it as libjpeg does, which supplies an EOI at the end of the data. Here it threw, and
++            // one such mip cost the whole texture. Nothing reads past a file's own EOI.
++            const data = new Uint8Array(jpgHeader.length + size + 2);
++            data[data.length - 2] = 0xFF;
++            data[data.length - 1] = 0xD9;
+             const jpegImage = new jpg_js_1.JpegImage();
+             data.set(jpgHeader);
+             data.set(uint8array.subarray(offset, offset + size), jpgHeader.length);
+diff --git a/dist/cjs/parsers/mdlx/animations.js b/dist/cjs/parsers/mdlx/animations.js
+index 5fdc3cae7bda6ca1da2c18a1c500368935a550ab..9e15b2a6b9ae2f92798796da5b037a46a18acd88 100644
+--- a/dist/cjs/parsers/mdlx/animations.js
++++ b/dist/cjs/parsers/mdlx/animations.js
+@@ -24,6 +24,29 @@ class Animation {
+         this.name = name;
+         this.interpolationType = interpolationType;
+         this.globalSequenceId = stream.readInt32();
++        // OpenWar3: every key's value (and its two tangents) is a VIEW into one array per track,
++        // not an array of its own. A loaded match holds ~1.7 million of these (a Mini RPG load:
++        // ~180 MB of typed-array objects and their buffers), and a phone's 32-bit renderer has
++        // little room for that; the numbers are the same, read the same way.
++        const per = this.ow3Per;
++        if (per) {
++            const all = new this.ow3Typed(tracksCount * per * (interpolationType > 1 ? 3 : 1));
++            let at = 0;
++            const next = () => {
++                const v = all.subarray(at, at + per);
++                at += per;
++                return per === 1 && this.ow3Typed === Uint32Array ? stream.readUint32Array(v) : stream.readFloat32Array(v);
++            };
++            for (let i = 0; i < tracksCount; i++) {
++                frames.push(stream.readInt32());
++                values.push(next());
++                if (interpolationType > 1) {
++                    inTans.push(next());
++                    outTans.push(next());
++                }
++            }
++            return;
++        }
+         for (let i = 0; i < tracksCount; i++) {
+             frames.push(stream.readInt32());
+             values.push(this.readMdxValue(stream));
+@@ -162,6 +185,8 @@ class UintAnimation extends Animation {
+     }
+ }
+ exports.UintAnimation = UintAnimation;
++UintAnimation.prototype.ow3Per = 1; // OpenWar3: see Animation.readMdx
++UintAnimation.prototype.ow3Typed = Uint32Array;
+ /**
+  * A float animation
+  */
+@@ -180,6 +205,8 @@ class FloatAnimation extends Animation {
+     }
+ }
+ exports.FloatAnimation = FloatAnimation;
++FloatAnimation.prototype.ow3Per = 1; // OpenWar3: see Animation.readMdx
++FloatAnimation.prototype.ow3Typed = Float32Array;
+ /**
+  * A vector 3 animation.
+  */
+@@ -198,6 +225,8 @@ class Vector3Animation extends Animation {
+     }
+ }
+ exports.Vector3Animation = Vector3Animation;
++Vector3Animation.prototype.ow3Per = 3; // OpenWar3: see Animation.readMdx
++Vector3Animation.prototype.ow3Typed = Float32Array;
+ /**
+  * A vector 4 animation.
+  */
+@@ -216,4 +245,6 @@ class Vector4Animation extends Animation {
+     }
+ }
+ exports.Vector4Animation = Vector4Animation;
++Vector4Animation.prototype.ow3Per = 4; // OpenWar3: see Animation.readMdx
++Vector4Animation.prototype.ow3Typed = Float32Array;
+ //# sourceMappingURL=animations.js.map
+\ No newline at end of file
 diff --git a/dist/cjs/parsers/mdlx/layer.js b/dist/cjs/parsers/mdlx/layer.js
-index f9e7f8614096ec0da6a9b2dd7cb827777aff4bc1..bbecdac6514cfdcd07bc178f94eabbd90edf4882 100644
+index d07292868762f5a81d77a61690008f04524a1d61..aeb4dfe2d054586ea3eba4eaff0405b5514162ac 100644
 --- a/dist/cjs/parsers/mdlx/layer.js
 +++ b/dist/cjs/parsers/mdlx/layer.js
 @@ -1,6 +1,7 @@
@@ -46,7 +173,7 @@ index f9e7f8614096ec0da6a9b2dd7cb827777aff4bc1..bbecdac6514cfdcd07bc178f94eabbd9
      }
      writeMdx(stream, version) {
 diff --git a/dist/cjs/parsers/mdlx/material.js b/dist/cjs/parsers/mdlx/material.js
-index e2dd7133b41aae9be6a700950611adf97b7e9934..b266107dbc3429bb5a7addcaf3597b06230f0dd5 100644
+index 4c60acb1e675140e5fe8f62c28730d6ca78fe308..643582d70a94898a80ba577cb5fcea10a7546547 100644
 --- a/dist/cjs/parsers/mdlx/material.js
 +++ b/dist/cjs/parsers/mdlx/material.js
 @@ -18,7 +18,11 @@ class Material {
@@ -63,7 +190,7 @@ index e2dd7133b41aae9be6a700950611adf97b7e9934..b266107dbc3429bb5a7addcaf3597b06
          }
          stream.skip(4); // LAYS
 diff --git a/dist/cjs/parsers/mpq/adpcm.js b/dist/cjs/parsers/mpq/adpcm.js
-index 819b5459014ef60441683f396f391ec82df03281..401e55a45dd6111fec9d5a4576f4b0ea7fed35b4 100644
+index d13581a3ee87eb8634770b36d175ee6bee2ba52d..e5760eaac54d38446059a0751b6b7716b9230474 100644
 --- a/dist/cjs/parsers/mpq/adpcm.js
 +++ b/dist/cjs/parsers/mpq/adpcm.js
 @@ -73,7 +73,10 @@ function DecompressADPCM(pvInBuffer, ChannelCount) {
@@ -79,7 +206,7 @@ index 819b5459014ef60441683f396f391ec82df03281..401e55a45dd6111fec9d5a4576f4b0ea
      let ChannelIndex;
      is.readUint8();
 diff --git a/dist/cjs/parsers/mpq/archive.js b/dist/cjs/parsers/mpq/archive.js
-index 47e2551cb38ccd86a82f2f2f36c7cfe63a7eae4d..d9110b29d13e39cee47ecaedf9ddcf86ea9afac9 100644
+index 93cec204836b85addf0c8c2fdf36ddc9f9f6a1b3..6ed8446a110c8320dc7640ce76f6ecd26d7258f5 100644
 --- a/dist/cjs/parsers/mpq/archive.js
 +++ b/dist/cjs/parsers/mpq/archive.js
 @@ -12,6 +12,8 @@ const isarchive_1 = require("./isarchive");
@@ -91,7 +218,20 @@ index 47e2551cb38ccd86a82f2f2f36c7cfe63a7eae4d..d9110b29d13e39cee47ecaedf9ddcf86
  class MpqArchive {
      constructor() {
          this.readonly = false;
-@@ -36,7 +38,13 @@ class MpqArchive {
+@@ -28,6 +30,12 @@ class MpqArchive {
+      * Note that this clears the archive from whatever it had in it before.
+      */
+     load(buffer, readonly = false) {
++        // OpenWar3: an archive read ON DEMAND (an object with `ow3ReadSync`, a phone's: see
++        // src/assets/syncRange.ts) — the header and the two tables are read now, each file's
++        // bytes only when it is decoded, and never kept.
++        if (buffer && typeof buffer.ow3ReadSync === 'function') {
++            return this.ow3LoadLazy(buffer, readonly);
++        }
+         const bytes = (0, bytesof_1.bytesOf)(buffer);
+         this.readonly = readonly;
+         // let fileSize = buffer.byteLength;
+@@ -36,7 +44,13 @@ class MpqArchive {
              throw new Error('No MPQ header');
          }
          // Read the header.
@@ -106,7 +246,7 @@ index 47e2551cb38ccd86a82f2f2f36c7cfe63a7eae4d..d9110b29d13e39cee47ecaedf9ddcf86
          // let headerSize = uint32array[1];
          // let archiveSize = uint32array[2];
          const formatVersionSectorSize = uint32array[3];
-@@ -52,14 +60,30 @@ class MpqArchive {
+@@ -52,14 +66,30 @@ class MpqArchive {
          }
          this.headerOffset = headerOffset;
          this.sectorSize = 512 * (1 << (formatVersionSectorSize >>> 16)); // Generally 4096
@@ -140,7 +280,7 @@ index 47e2551cb38ccd86a82f2f2f36c7cfe63a7eae4d..d9110b29d13e39cee47ecaedf9ddcf86
          // Clear any existing files.
          this.files.length = 0;
          // Read the files.
-@@ -68,19 +92,33 @@ class MpqArchive {
+@@ -68,19 +98,99 @@ class MpqArchive {
              // If the block index is valid, load a file.
              // This isn't the case when the block is marked as deleted with HASH_ENTRY_DELETED.
              // This also isn't the case for archives with fake block indices.
@@ -181,10 +321,76 @@ index 47e2551cb38ccd86a82f2f2f36c7cfe63a7eae4d..d9110b29d13e39cee47ecaedf9ddcf86
 +            for (const name of list.split(/\r\n|\n|\r/)) {
 +                // get() internally also sets the file's name to the given one.
 +                if (name) this.get(name);
++            }
++        }
++    }
++    /**
++     * OpenWar3: `load` for an archive read on demand (`src.byteLength`, `src.ow3ReadSync(at, len)`).
++     * The same reading as `load`, of the same parts, without holding the archive: a file remembers
++     * where its data lies and asks for it when decoded (MpqFile.decode).
++     */
++    ow3LoadLazy(src, readonly) {
++        this.readonly = readonly;
++        const size = src.byteLength;
++        const head = src.ow3ReadSync(0, Math.min(size, 1 << 20));
++        const headerOffset = (0, isarchive_1.searchHeader)(head);
++        if (headerOffset === -1) {
++            throw new Error('No MPQ header');
++        }
++        const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
++        const uint32array = new Uint32Array(8);
++        for (let i = 0; i < 8 && headerOffset + i * 4 + 4 <= head.byteLength; i++) {
++            uint32array[i] = view.getUint32(headerOffset + i * 4, true);
++        }
++        const formatVersionSectorSize = uint32array[3];
++        const hashPos = (0, typecast_1.numberToUint32)(uint32array[4] + headerOffset);
++        const blockPos = (0, typecast_1.numberToUint32)(uint32array[5] + headerOffset);
++        const hashSize = uint32array[6];
++        let blockSize = uint32array[7];
++        if (blockSize > hashSize) {
++            blockSize = hashSize;
++        }
++        this.headerOffset = headerOffset;
++        this.sectorSize = 512 * (1 << (formatVersionSectorSize >>> 16));
++        let hashCount = hashSize;
++        const hashHeld = Math.max(0, Math.floor((size - Math.min(hashPos, size)) / 16));
++        if (hashCount > MAX_TABLE_ENTRIES) {
++            hashCount = 1;
++            while (hashCount * 2 <= Math.min(hashHeld, MAX_TABLE_ENTRIES)) hashCount *= 2;
++        }
++        this.hashTable.load(src.ow3ReadSync(hashPos, Math.min(hashCount, hashHeld) * 16), hashCount);
++        const blockHeld = Math.max(0, Math.floor((size - Math.min(blockPos, size)) / 16));
++        blockSize = Math.min(blockSize, MAX_TABLE_ENTRIES);
++        this.blockTable.load(src.ow3ReadSync(blockPos, Math.min(blockSize, blockHeld) * 16), blockSize);
++        this.files.length = 0;
++        for (const hash of this.hashTable.entries) {
++            const blockIndex = hash.blockIndex;
++            if (blockIndex < this.blockTable.entries.length && !this.files[blockIndex]) {
++                const block = this.blockTable.entries[blockIndex];
++                if ((block.flags & constants_1.FILE_EXISTS) === 0) continue;
++                const at = (0, typecast_1.numberToUint32)(headerOffset + block.offset);
++                if (at > size || at + block.compressedSize > size) continue;
++                const file = new file_1.default(this, hash, block, null, null);
++                file.ow3Src = src;
++                file.ow3At = at;
++                this.files[blockIndex] = file;
++            }
++        }
++        let list = null;
++        try {
++            const listfile = this.get('(listfile)');
++            list = listfile ? listfile.text() : null;
++        }
++        catch (e) {
++            list = null;
++        }
++        if (list) {
++            for (const name of list.split(/\r\n|\n|\r/)) {
++                if (name) this.get(name);
              }
          }
      }
-@@ -282,19 +320,26 @@ class MpqArchive {
+@@ -282,19 +392,26 @@ class MpqArchive {
       * If the file doesn't exist, null is returned.
       */
      get(name) {
@@ -224,7 +430,7 @@ index 47e2551cb38ccd86a82f2f2f36c7cfe63a7eae4d..d9110b29d13e39cee47ecaedf9ddcf86
          return null;
      }
 diff --git a/dist/cjs/parsers/mpq/blocktable.js b/dist/cjs/parsers/mpq/blocktable.js
-index fd8e89f88646430da7048051bd81af9a7f0fb8df..e5cf03fbc90a17c182344d0bb1754c8a803aef78 100644
+index 9b6fe73b604e829957f3bd8b8a077df7fa0129d2..aaafdc6de607cdfa638823e0523edc6278b13b46 100644
 --- a/dist/cjs/parsers/mpq/blocktable.js
 +++ b/dist/cjs/parsers/mpq/blocktable.js
 @@ -24,15 +24,17 @@ class BlockTable {
@@ -251,11 +457,232 @@ index fd8e89f88646430da7048051bd81af9a7f0fb8df..e5cf03fbc90a17c182344d0bb1754c8a
              offset += 4;
          }
      }
+diff --git a/dist/cjs/parsers/mpq/bzip2.js b/dist/cjs/parsers/mpq/bzip2.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..b60a31635e3857141c0d4e3d4419c07c4d044063
+--- /dev/null
++++ b/dist/cjs/parsers/mpq/bzip2.js
+@@ -0,0 +1,215 @@
++"use strict";
++// OpenWar3: a bzip2 decoder for MPQ sectors compressed with method 0x10. Written from the
++// format itself (Seward's bzip2: "BZh" + level, then 0x314159265359 blocks of Huffman-coded,
++// move-to-front, run-length symbols over a Burrows–Wheeler transform, then an initial RLE of
++// 4-byte runs). The stock viewer threw "compression type 'bzip2' not supported"; a map saved by
++// a newer editor (W3Champions' Castle Fight) bzip2s its war3map.lua.
++Object.defineProperty(exports, "__esModule", { value: true });
++exports.default = bunzip2;
++const MAX_CODE_LEN = 20;
++const GROUP_SIZE = 50;
++class BitReader {
++    constructor(bytes) {
++        this.bytes = bytes;
++        this.pos = 0; // byte
++        this.bit = 0; // bits already used of bytes[pos], MSB first
++    }
++    read(n) {
++        let v = 0;
++        for (let i = 0; i < n; i++) {
++            if (this.pos >= this.bytes.length)
++                throw new Error("bzip2: unexpected end of data");
++            v = (v * 2) + ((this.bytes[this.pos] >> (7 - this.bit)) & 1);
++            if (++this.bit === 8) {
++                this.bit = 0;
++                this.pos++;
++            }
++        }
++        return v;
++    }
++}
++/** One canonical Huffman table: symbols in (length, symbol) order, and per length the first code and index. */
++function makeTable(lengths) {
++    const count = new Int32Array(MAX_CODE_LEN + 1);
++    for (const l of lengths)
++        count[l]++;
++    const perm = [];
++    for (let len = 1; len <= MAX_CODE_LEN; len++)
++        for (let s = 0; s < lengths.length; s++)
++            if (lengths[s] === len)
++                perm.push(s);
++    const first = new Int32Array(MAX_CODE_LEN + 1);
++    const index = new Int32Array(MAX_CODE_LEN + 1);
++    let code = 0, idx = 0;
++    for (let len = 1; len <= MAX_CODE_LEN; len++) {
++        first[len] = code;
++        index[len] = idx;
++        code += count[len];
++        idx += count[len];
++        code <<= 1;
++    }
++    return { count, perm, first, index };
++}
++function decodeSymbol(br, t) {
++    let code = 0;
++    for (let len = 1; len <= MAX_CODE_LEN; len++) {
++        code = (code << 1) | br.read(1);
++        const off = code - t.first[len];
++        if (off >= 0 && off < t.count[len])
++            return t.perm[t.index[len] + off];
++    }
++    throw new Error("bzip2: bad Huffman code");
++}
++/** Decode one block into `out` (a growable byte list). Returns false at the end-of-stream marker. */
++function readBlock(br, blockMax, out) {
++    const m1 = br.read(24), m2 = br.read(24);
++    if (m1 === 0x177245 && m2 === 0x385090)
++        return false;
++    if (m1 !== 0x314159 || m2 !== 0x265359)
++        throw new Error("bzip2: bad block header");
++    br.read(32); // block CRC
++    if (br.read(1))
++        throw new Error("bzip2: randomised blocks are not supported");
++    const origPtr = br.read(24);
++    // The symbols in use: a 16-bit map of 16-byte ranges, then a 16-bit map per range.
++    const used = [];
++    const ranges = br.read(16);
++    for (let i = 0; i < 16; i++)
++        if (ranges & (0x8000 >> i)) {
++            const bits = br.read(16);
++            for (let j = 0; j < 16; j++)
++                if (bits & (0x8000 >> j))
++                    used.push(i * 16 + j);
++        }
++    if (!used.length)
++        throw new Error("bzip2: no symbols in use");
++    const alphaSize = used.length + 2;
++    const nTrees = br.read(3);
++    if (nTrees < 2 || nTrees > 6)
++        throw new Error("bzip2: bad tree count");
++    const nSelectors = br.read(15);
++    if (!nSelectors)
++        throw new Error("bzip2: no selectors");
++    const treeMtf = [];
++    for (let i = 0; i < nTrees; i++)
++        treeMtf.push(i);
++    const selectors = new Uint8Array(nSelectors);
++    for (let i = 0; i < nSelectors; i++) {
++        let j = 0;
++        while (br.read(1))
++            if (++j >= nTrees)
++                throw new Error("bzip2: bad selector");
++        const t = treeMtf[j];
++        treeMtf.splice(j, 1);
++        treeMtf.unshift(t);
++        selectors[i] = t;
++    }
++    const tables = [];
++    for (let t = 0; t < nTrees; t++) {
++        const lengths = new Array(alphaSize);
++        let len = br.read(5);
++        for (let s = 0; s < alphaSize; s++) {
++            for (;;) {
++                if (len < 1 || len > MAX_CODE_LEN)
++                    throw new Error("bzip2: bad code length");
++                if (!br.read(1))
++                    break;
++                len += br.read(1) ? -1 : 1;
++            }
++            lengths[s] = len;
++        }
++        tables.push(makeTable(lengths));
++    }
++    // The symbol stream: RUNA/RUNB spell a run of the front byte in bijective base 2, EOB ends it,
++    // anything else is a move-to-front index + 1.
++    const EOB = used.length + 1;
++    const mtf = used.slice();
++    const tt = new Uint32Array(blockMax);
++    const freq = new Int32Array(256);
++    let n = 0, run = 0, weight = 1, group = -1, left = 0, table = tables[0];
++    const flushRun = () => {
++        if (!run)
++            return;
++        const b = mtf[0];
++        if (n + run > blockMax)
++            throw new Error("bzip2: block overflow");
++        freq[b] += run;
++        for (; run > 0; run--)
++            tt[n++] = b;
++        weight = 1;
++    };
++    for (;;) {
++        if (!left) {
++            if (++group >= nSelectors)
++                throw new Error("bzip2: selectors exhausted");
++            table = tables[selectors[group]];
++            left = GROUP_SIZE;
++        }
++        left--;
++        const sym = decodeSymbol(br, table);
++        if (sym <= 1) {
++            run += weight << sym;
++            weight <<= 1;
++            continue;
++        }
++        flushRun();
++        if (sym === EOB)
++            break;
++        const i = sym - 1;
++        const b = mtf[i];
++        mtf.splice(i, 1);
++        mtf.unshift(b);
++        if (n >= blockMax)
++            throw new Error("bzip2: block overflow");
++        freq[b]++;
++        tt[n++] = b;
++    }
++    if (origPtr >= n)
++        throw new Error("bzip2: bad origin pointer");
++    // Inverse BWT: tt[i] keeps its byte in the low 8 bits and gains the index it links to above them.
++    const start = new Int32Array(256);
++    for (let b = 0, sum = 0; b < 256; b++) {
++        start[b] = sum;
++        sum += freq[b];
++    }
++    for (let i = 0; i < n; i++) {
++        const b = tt[i] & 0xff;
++        tt[start[b]++] |= i << 8;
++    }
++    // …and the initial RLE: four equal bytes are followed by a count of more.
++    let pos = tt[origPtr] >>> 8;
++    let last = -1, same = 0;
++    for (let k = 0; k < n; k++) {
++        const e = tt[pos];
++        const b = e & 0xff;
++        pos = e >>> 8;
++        if (same === 4) {
++            for (let r = 0; r < b; r++)
++                out.push(last);
++            same = 0;
++            last = -1;
++            continue;
++        }
++        if (b === last)
++            same++;
++        else {
++            last = b;
++            same = 1;
++        }
++        out.push(b);
++    }
++    return true;
++}
++function bunzip2(bytes) {
++    if (bytes.length < 4 || bytes[0] !== 0x42 || bytes[1] !== 0x5a || bytes[2] !== 0x68)
++        throw new Error("bzip2: not a bzip2 stream");
++    const level = bytes[3] - 0x30;
++    if (level < 1 || level > 9)
++        throw new Error("bzip2: bad block size");
++    const br = new BitReader(bytes);
++    br.pos = 4;
++    const out = [];
++    while (readBlock(br, level * 100000, out))
++        ;
++    return Uint8Array.from(out);
++}
 diff --git a/dist/cjs/parsers/mpq/file.js b/dist/cjs/parsers/mpq/file.js
-index 89dd7786a851dba1409a5fd9e893843cddbf7745..bf900399a3fc6ba7924f04f345452e1bd6afd486 100644
+index dcbbcc4defe56068d1b658b18e89301136211586..783d88a89d88f47707bb3d577c7fd30b8b2f0ca3 100644
 --- a/dist/cjs/parsers/mpq/file.js
 +++ b/dist/cjs/parsers/mpq/file.js
-@@ -3,8 +3,11 @@ Object.defineProperty(exports, "__esModule", { value: true });
+@@ -3,8 +3,12 @@ Object.defineProperty(exports, "__esModule", { value: true });
  const pako_1 = require("pako");
  const utf8_1 = require("../../common/utf8");
  const constants_1 = require("./constants");
@@ -263,11 +690,12 @@ index 89dd7786a851dba1409a5fd9e893843cddbf7745..bf900399a3fc6ba7924f04f345452e1b
  const explode_1 = require("./explode");
  const isarchive_1 = require("./isarchive");
 +const huffman_1 = require("./huffman");
++const bzip2_1 = require("./bzip2");
 +const adpcm_1 = require("./adpcm");
  /**
   * A MPQ file.
   */
-@@ -20,7 +23,12 @@ class MpqFile {
+@@ -20,7 +24,12 @@ class MpqFile {
          this.hash = hash;
          this.block = block;
          if (rawBuffer) {
@@ -281,7 +709,24 @@ index 89dd7786a851dba1409a5fd9e893843cddbf7745..bf900399a3fc6ba7924f04f345452e1b
          }
          if (buffer) {
              this.buffer = buffer;
-@@ -228,12 +236,18 @@ class MpqFile {
+@@ -32,6 +41,16 @@ class MpqFile {
+      * An exception will be thrown if the file needs to be decoded, and decoding fails.
+      */
+     bytes() {
++        // OpenWar3: a file of an archive read on demand (MpqArchive.ow3LoadLazy) is decoded from
++        // freshly read bytes every time and keeps neither: what is asked for is the caller's.
++        if (this.ow3Src && this.buffer === null) {
++            this.rawBuffer = this.ow3Src.ow3ReadSync(this.ow3At, this.block.compressedSize);
++            this.decode();
++            const decoded = this.buffer;
++            this.buffer = null;
++            this.rawBuffer = null;
++            return decoded;
++        }
+         // Decode if needed
+         if (this.buffer === null) {
+             this.decode();
+@@ -228,12 +247,24 @@ class MpqFile {
          }
          else {
              const compressionMask = bytes[0];
@@ -291,8 +736,15 @@ index 89dd7786a851dba1409a5fd9e893843cddbf7745..bf900399a3fc6ba7924f04f345452e1b
 +            // method (implode/deflate). Stripping once (not per-method) is required so
 +            // the ADPCM stage decodes the Huffman output, not a re-stripped buffer.
 +            let data = bytes.subarray(1);
++            // OpenWar3: bzip2 (./bzip2.js) is the LAST method Storm applies, so it is undone first.
              if (compressionMask & constants_1.COMPRESSION_BZIP2) {
-                 throw new Error(`File ${this.name}: compression type 'bzip2' not supported`);
+-                throw new Error(`File ${this.name}: compression type 'bzip2' not supported`);
++                try {
++                    data = (0, bzip2_1.default)(data);
++                }
++                catch (e) {
++                    throw new Error(`File ${this.name}: failed to decompress with 'bzip2': ${e}`);
++                }
              }
              if (compressionMask & constants_1.COMPRESSION_IMPLODE) {
                  try {
@@ -301,7 +753,7 @@ index 89dd7786a851dba1409a5fd9e893843cddbf7745..bf900399a3fc6ba7924f04f345452e1b
                  }
                  catch (e) {
                      throw new Error(`File ${this.name}: failed to decompress with 'explode': ${e}`);
-@@ -241,27 +255,34 @@ class MpqFile {
+@@ -241,27 +272,34 @@ class MpqFile {
              }
              if (compressionMask & constants_1.COMPRESSION_DEFLATE) {
                  try {
@@ -347,7 +799,7 @@ index 89dd7786a851dba1409a5fd9e893843cddbf7745..bf900399a3fc6ba7924f04f345452e1b
      }
      /**
 diff --git a/dist/cjs/parsers/mpq/hashtable.js b/dist/cjs/parsers/mpq/hashtable.js
-index d5ae4d3bde11c67796628bdf5aa59283e09fbe8b..adaf24f6955c1ba57d971b7e2201634b46826415 100644
+index f7b6c64d1071152a3bc33c206e7bede0bef2a0e8..7e16294b32f22fe6055e48905f674a8a22c8e3bb 100644
 --- a/dist/cjs/parsers/mpq/hashtable.js
 +++ b/dist/cjs/parsers/mpq/hashtable.js
 @@ -45,18 +45,41 @@ class MpqHashTable {
@@ -614,10 +1066,10 @@ index 0000000000000000000000000000000000000000..083b467106e28ad62dea2290fadf9f9f
 +module.exports = decompressHuffman;
 +module.exports.default = decompressHuffman;
 diff --git a/dist/cjs/parsers/mpq/isarchive.js b/dist/cjs/parsers/mpq/isarchive.js
-index fbd43cb761b6de95a8a74aacc2f3087203c5c9e7..bf8e927987f5295727656033499491fa082810df 100644
+index 1502034395a3d771f96bf677bf635f48c6e467c8..3de4703e1d2ce5e8fe7b372b8d6ca2cd63c06b76 100644
 --- a/dist/cjs/parsers/mpq/isarchive.js
 +++ b/dist/cjs/parsers/mpq/isarchive.js
-@@ -11,7 +11,11 @@ function searchHeader(bytes) {
+@@ -11,7 +11,25 @@ function searchHeader(bytes) {
          const base = i * 512;
          // Test 'MPQ\x1A'.
          if (bytes[base] === 77 && bytes[base + 1] === 80 && bytes[base + 2] === 81 && bytes[base + 3] === 26) {
@@ -626,12 +1078,26 @@ index fbd43cb761b6de95a8a74aacc2f3087203c5c9e7..bf8e927987f5295727656033499491fa
 +            // (e.g. War3.mpq) embed maps whose own MPQ headers appear later in the
 +            // file; keeping the last match read an 18-file stub instead of the real
 +            // archive. Maps (HM3W at 0) still resolve to their MPQ header at 512.
-+            return base;
++            //
++            // OpenWar3: ...but the first header whose TABLES ARE IN THE FILE. A protector may put
++            // a DECOY header at 512 — the signature followed by noise — and the real one on a
++            // later 512-byte boundary: W3Champions' Legion TD 11.4 has its decoy at 512 (hash
++            // table "at" 0xec2e8a9b in a 31 MB file) and the real header at 1024. Storm, which the
++            // game reads maps with, keeps scanning past a header like that (StormLib calls it a
++            // fake MPQ header). Positions wrap in 32 bits ("MoonLight", see archive.js), so this
++            // is asked after the wrap. With no plausible header at all, the first one stands.
++            if (offset === -1) offset = base;
++            if (base + 32 <= bytes.byteLength) {
++                const u32 = (at) => (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0;
++                const hashPos = (u32(base + 16) + base) >>> 0;
++                const blockPos = (u32(base + 20) + base) >>> 0;
++                if (hashPos < bytes.byteLength && blockPos < bytes.byteLength) return base;
++            }
          }
      }
      return offset;
 diff --git a/dist/cjs/parsers/w3x/doo/doodad.js b/dist/cjs/parsers/w3x/doo/doodad.js
-index 2824e03fc2040c5517bbb15f70f756d16616eb91..9ffb7ca442ca5ccc23f726d221006f6b83d4fa9e 100644
+index 7435b6be55735aa60518d539478035c52967c4d0..9ffb7ca442ca5ccc23f726d221006f6b83d4fa9e 100644
 --- a/dist/cjs/parsers/w3x/doo/doodad.js
 +++ b/dist/cjs/parsers/w3x/doo/doodad.js
 @@ -31,6 +31,17 @@ class Doodad {
@@ -680,7 +1146,7 @@ index 2824e03fc2040c5517bbb15f70f756d16616eb91..9ffb7ca442ca5ccc23f726d221006f6b
      save(stream, version, buildVersion) {
          stream.writeBinary(this.id);
 diff --git a/dist/cjs/parsers/w3x/map.js b/dist/cjs/parsers/w3x/map.js
-index 2e429462c9fe97126996684b8d998a3b7d2c3f21..f0de2e2350c99916185a20c1c3bf9f96152ee322 100644
+index 7fca6643eb47c6b44076ab9391eaaff2075b3857..7647d576ec1558edd81189c436666d837c9c7b22 100644
 --- a/dist/cjs/parsers/w3x/map.js
 +++ b/dist/cjs/parsers/w3x/map.js
 @@ -274,6 +274,21 @@ class War3Map {
@@ -706,7 +1172,7 @@ index 2e429462c9fe97126996684b8d998a3b7d2c3f21..f0de2e2350c99916185a20c1c3bf9f96
          return modifications;
      }
 diff --git a/dist/cjs/parsers/w3x/unitsdoo/unit.js b/dist/cjs/parsers/w3x/unitsdoo/unit.js
-index ea3d659ca37365abda4c31c310d49204e53a8a4e..fe4690d21241eb3fc2aac12b8db22fb37c6a60a0 100644
+index 8b049b2b27c462759682cd19bbe19983b47cf2fd..fe4690d21241eb3fc2aac12b8db22fb37c6a60a0 100644
 --- a/dist/cjs/parsers/w3x/unitsdoo/unit.js
 +++ b/dist/cjs/parsers/w3x/unitsdoo/unit.js
 @@ -64,6 +64,17 @@ class Unit {
@@ -743,7 +1209,7 @@ index ea3d659ca37365abda4c31c310d49204e53a8a4e..fe4690d21241eb3fc2aac12b8db22fb3
      save(stream, version, subversion, buildVersion) {
          stream.writeBinary(this.id);
 diff --git a/dist/cjs/parsers/w3x/w3d/file.d.ts b/dist/cjs/parsers/w3x/w3d/file.d.ts
-index c210e02c8002aed4e3ddc02e42ebe25f04d2a27e..af203a247a924c6a0a427b75735e919df367ffb9 100644
+index 5df6ca07a241fd569dbb42a9d7a7c3e42495e4ef..08e499edc59573c8d2a2652aa4590da775202d34 100644
 --- a/dist/cjs/parsers/w3x/w3d/file.d.ts
 +++ b/dist/cjs/parsers/w3x/w3d/file.d.ts
 @@ -9,6 +9,8 @@ export default class War3MapW3d {
@@ -756,7 +1222,7 @@ index c210e02c8002aed4e3ddc02e42ebe25f04d2a27e..af203a247a924c6a0a427b75735e919d
      save(): Uint8Array;
      getByteLength(): number;
 diff --git a/dist/cjs/parsers/w3x/w3d/file.js b/dist/cjs/parsers/w3x/w3d/file.js
-index 5c2629bdcf279decae84d9fddfc523d5548192e8..c86626b0bed35ec36dcfe3cecc535efed6f9f270 100644
+index 09bb823c881abfd614e685031addc29fe229c98b..276d18c22305fb19eb65a0e7a5a0132cfc85b3cb 100644
 --- a/dist/cjs/parsers/w3x/w3d/file.js
 +++ b/dist/cjs/parsers/w3x/w3d/file.js
 @@ -12,6 +12,8 @@ class War3MapW3d {
@@ -821,7 +1287,7 @@ index 5c2629bdcf279decae84d9fddfc523d5548192e8..c86626b0bed35ec36dcfe3cecc535efe
  }
  exports.default = War3MapW3d;
 diff --git a/dist/cjs/parsers/w3x/w3e/corner.js b/dist/cjs/parsers/w3x/w3e/corner.js
-index 22bc46919b2ae341d6139fd2f544bcbc04d816e9..f74b2c8697c5cf994565b3fbf16c0baa408932c3 100644
+index 973d272df1e8bd4e90c26f71be04d7aa35a5b47a..4957509b8e3b176559d946f20f99c19b942edeaf 100644
 --- a/dist/cjs/parsers/w3x/w3e/corner.js
 +++ b/dist/cjs/parsers/w3x/w3e/corner.js
 @@ -18,17 +18,36 @@ class Corner {
@@ -890,7 +1356,7 @@ index 22bc46919b2ae341d6139fd2f544bcbc04d816e9..f74b2c8697c5cf994565b3fbf16c0baa
          stream.writeUint8((this.cliffTexture << 4) + this.layerHeight);
      }
 diff --git a/dist/cjs/parsers/w3x/w3e/file.js b/dist/cjs/parsers/w3x/w3e/file.js
-index 49ce36b8bddb89496d1873b3200f85ff75c845bf..ee6d758757c8a8e1b25891e99c3f184b3b48557a 100644
+index 15e7eeee587669a6516523341a8fd29bd3c20171..fe328d3fbe9390b9d98afa0cb4227c22bce93a82 100644
 --- a/dist/cjs/parsers/w3x/w3e/file.js
 +++ b/dist/cjs/parsers/w3x/w3e/file.js
 @@ -36,7 +36,7 @@ class War3MapW3e {
@@ -920,7 +1386,7 @@ index 49ce36b8bddb89496d1873b3200f85ff75c845bf..ee6d758757c8a8e1b25891e99c3f184b
  }
  exports.default = War3MapW3e;
 diff --git a/dist/cjs/parsers/w3x/w3i/file.js b/dist/cjs/parsers/w3x/w3i/file.js
-index be984fa634f4f125fce57ba4a109f455ff8f39b1..afc0a59e58431851508c1aa4f2eb0bf229baa010 100644
+index 1eb0be04d0b541a7abfcb6499f7c832f1cba60d1..4b871e52bcd9e9810a4c762775a72d7aae47a2ea 100644
 --- a/dist/cjs/parsers/w3x/w3i/file.js
 +++ b/dist/cjs/parsers/w3x/w3i/file.js
 @@ -53,6 +53,10 @@ class War3MapW3i {
@@ -1025,7 +1491,7 @@ index be984fa634f4f125fce57ba4a109f455ff8f39b1..afc0a59e58431851508c1aa4f2eb0bf2
      }
      /**
 diff --git a/dist/cjs/parsers/w3x/w3i/player.js b/dist/cjs/parsers/w3x/w3i/player.js
-index f18dd64cfb9c06d4676f45446094036a06dcd8a2..a84d41ffc763f3880300627d816adea26392b49a 100644
+index 165b064e8b0b9b3973457b224621abf6af5f4f7b..3fcbf63d7d5427bb101533a0b1d1f1c4307bcc4a 100644
 --- a/dist/cjs/parsers/w3x/w3i/player.js
 +++ b/dist/cjs/parsers/w3x/w3i/player.js
 @@ -20,6 +20,11 @@ class Player {
@@ -1041,7 +1507,7 @@ index f18dd64cfb9c06d4676f45446094036a06dcd8a2..a84d41ffc763f3880300627d816adea2
          this.name = stream.readNull();
          stream.readFloat32Array(this.startLocation);
 diff --git a/dist/cjs/parsers/w3x/w3u/file.js b/dist/cjs/parsers/w3x/w3u/file.js
-index 6b5a2a2e41deee0595104564daf9fdb71fab4257..9113710fb1140299825d1fb27f90ab5ef891567f 100644
+index 733ddc1445d46319a1d5c058814005fa3a65b856..1acab5fc85627b3f93f89946953a17eb0d725408 100644
 --- a/dist/cjs/parsers/w3x/w3u/file.js
 +++ b/dist/cjs/parsers/w3x/w3u/file.js
 @@ -22,18 +22,19 @@ class War3MapW3u {
@@ -1070,7 +1536,7 @@ index 6b5a2a2e41deee0595104564daf9fdb71fab4257..9113710fb1140299825d1fb27f90ab5e
  }
  exports.default = War3MapW3u;
 diff --git a/dist/cjs/parsers/w3x/w3u/modificationtable.js b/dist/cjs/parsers/w3x/w3u/modificationtable.js
-index 509893d4076882fb2b2edb1780a203743b9c0af8..27f462f8b26f39d7ea1c5c4752b5f3804bd0a076 100644
+index 338ca70c9645392b486fcf2f95cd56f678485789..6fd437e2393a2ded8c309e692301aa09730cdfaa 100644
 --- a/dist/cjs/parsers/w3x/w3u/modificationtable.js
 +++ b/dist/cjs/parsers/w3x/w3u/modificationtable.js
 @@ -8,23 +8,23 @@ class ModificationTable {
@@ -1104,7 +1570,7 @@ index 509893d4076882fb2b2edb1780a203743b9c0af8..27f462f8b26f39d7ea1c5c4752b5f380
          return size;
      }
 diff --git a/dist/cjs/parsers/w3x/w3u/modifiedobject.js b/dist/cjs/parsers/w3x/w3u/modifiedobject.js
-index b602f3b841d5cab7679b90e7505b6b5b64be9278..c412b5465f68e67d0425cea0a14f50c026e5a8bd 100644
+index 31b87a71a874a8f0475a065e8266b7406d542174..24ac2edfba41c9b200668b9e536686b5c79f704a 100644
 --- a/dist/cjs/parsers/w3x/w3u/modifiedobject.js
 +++ b/dist/cjs/parsers/w3x/w3u/modifiedobject.js
 @@ -9,17 +9,33 @@ class ModifiedObject {
@@ -1169,8 +1635,46 @@ index b602f3b841d5cab7679b90e7505b6b5b64be9278..c412b5465f68e67d0425cea0a14f50c0
          for (const modification of this.modifications) {
              size += modification.getByteLength(useOptionalInts);
          }
+diff --git a/dist/cjs/viewer/gl/gl.js b/dist/cjs/viewer/gl/gl.js
+index 5138deafc531a034b82ce4daa4106ad2c2d3657d..afce5a42da919eef6c5f43f5b4c0bcd7c2640686 100644
+--- a/dist/cjs/viewer/gl/gl.js
++++ b/dist/cjs/viewer/gl/gl.js
+@@ -94,6 +94,7 @@ class WebGL {
+         if (shader && shader !== this.currentShader) {
+             let oldAttribs = 0;
+             const newAttribs = shader.attribsCount;
++            const previous = this.currentShader;
+             if (this.currentShader) {
+                 oldAttribs = this.currentShader.attribsCount;
+             }
+@@ -105,6 +106,25 @@ class WebGL {
+                 this.disableVertexAttribs(newAttribs, oldAttribs);
+             }
+             this.currentShader = shader;
++            // OpenWar3: …and what the PREVIOUS shader switched off of its own (below) is put back on
++            // for this one, where it falls inside this one's range: the ranges above assume every
++            // location under the count was left enabled.
++            if (previous && previous.ow3InstLocs) {
++                for (const loc of previous.ow3InstLocs) {
++                    if (loc < Math.min(newAttribs, oldAttribs)) {
++                        this.gl.enableVertexAttribArray(loc);
++                    }
++                }
++            }
++            // OpenWar3: a shader's per-INSTANCE attributes (a_i*, BatchGroup's instanced draw) are
++            // switched on only for that draw — enabled with no buffer behind them, every other
++            // draw with this shader would fail.
++            if (shader.ow3InstLocs === undefined) {
++                shader.ow3InstLocs = ['a_i0', 'a_i1', 'a_i2', 'a_i3', 'a_iColor'].map((n) => shader.attribs[n]).filter((l) => l !== undefined && l >= 0);
++            }
++            for (const loc of shader.ow3InstLocs) {
++                this.gl.disableVertexAttribArray(loc);
++            }
+         }
+     }
+     /**
 diff --git a/dist/cjs/viewer/grid.js b/dist/cjs/viewer/grid.js
-index f8f11b10761fef9f217186d917dc2582043a35b4..c1fd179cacf98132f4e3cac1ab0dca5af5c46415 100644
+index 4c0ce3c4c8e52d111c4e886c04d1683346f22649..116f67aacb69e987307b6badca50f2883bdb7c61 100644
 --- a/dist/cjs/viewer/grid.js
 +++ b/dist/cjs/viewer/grid.js
 @@ -7,8 +7,15 @@ const cell_1 = require("./cell");
@@ -1192,10 +1696,10 @@ index f8f11b10761fef9f217186d917dc2582043a35b4..c1fd179cacf98132f4e3cac1ab0dca5a
          this.y = y;
          this.width = width;
 diff --git a/dist/cjs/viewer/handlers/blp/texture.js b/dist/cjs/viewer/handlers/blp/texture.js
-index 26347d6d988194c95415c2a40597123e80bd61a2..3d28cc4165be8474ed4005abfe3ce7265f762b9c 100644
+index 2aa708d44cedafb61f0c33733181be7d0ad0549d..872f3d862d79311d4ccd873aa3b022b4c21e9fc9 100644
 --- a/dist/cjs/viewer/handlers/blp/texture.js
 +++ b/dist/cjs/viewer/handlers/blp/texture.js
-@@ -29,28 +29,58 @@ class BlpTexture extends texture_1.default {
+@@ -29,28 +29,93 @@ class BlpTexture extends texture_1.default {
              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
          }
          const mipmaps = image.mipmaps();
@@ -1218,6 +1722,41 @@ index 26347d6d988194c95415c2a40597123e80bd61a2..3d28cc4165be8474ed4005abfe3ce726
 +        const ow3 = globalThis.__OW3_VIDEO__;
 +        const atlas = image.width > image.height;
 +        const drop = atlas ? 0 : Math.max(0, Math.min(ow3 ? ow3.textureMipDrop | 0 : 0, mipmaps - 1));
++        // OpenWar3: a phone decodes a JPEG texture's chain OFF the page's thread (src/render/blpDecode.ts,
++        // installed as `__OW3_BLP_DECODE__`). The texture is made now from its SMALLEST mipmap -- a
++        // few pixels, decoded here -- and the whole chain is put in when the worker hands it back:
++        // a blurred skin for a frame or two instead of the page standing still while it decodes.
++        const decodeAsync = globalThis.__OW3_BLP_DECODE__;
++        if (decodeAsync && image.content === image_1.CONTENT_JPG && mipmaps > 2 && !image.fakeMipmaps() && isPOT) {
++            let width = image.width;
++            let height = image.height;
++            for (let i = 0; i < drop; i++) {
++                width = Math.ceil(width / 2);
++                height = Math.ceil(height / 2);
++            }
++            this.width = width;
++            this.height = height;
++            const small = image.getMipmap(mipmaps - 1);
++            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
++            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, small);
++            this.webglResource = id;
++            const levels = [];
++            for (let i = drop; i < mipmaps; i++)
++                levels.push(i);
++            decodeAsync(image.uint8array, levels).then((mips) => {
++                if (this.webglResource !== id || gl.isContextLost()) return;
++                gl.bindTexture(gl.TEXTURE_2D, id);
++                let w = width;
++                let h = height;
++                for (let k = 0; k < mips.length; k++) {
++                    gl.texImage2D(gl.TEXTURE_2D, k, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(mips[k].data.buffer));
++                    w = Math.ceil(w / 2);
++                    h = Math.ceil(h / 2);
++                }
++                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
++            }, () => undefined); // the smallest mip stays: a blurred skin, never a hole
++            return;
++        }
          // If there is one mipmap, or fake mipmaps, or it's an NPOT image, use just the first mipmap. Otherwise load all of them.
          if (mipmaps === 1 || image.fakeMipmaps() || !isPOT) {
 +            // Nothing to drop here: there is no chain to climb down, and re-sampling the single
@@ -1258,8 +1797,25 @@ index 26347d6d988194c95415c2a40597123e80bd61a2..3d28cc4165be8474ed4005abfe3ce726
          this.webglResource = id;
      }
  }
+diff --git a/dist/cjs/viewer/handlers/dds/texture.js b/dist/cjs/viewer/handlers/dds/texture.js
+index 6e2f6715265e50b1db92bd7d837473efb1d2d97f..f3486d7c91ecc47f68400ce1c0f7056b762aed07 100644
+--- a/dist/cjs/viewer/handlers/dds/texture.js
++++ b/dist/cjs/viewer/handlers/dds/texture.js
+@@ -22,7 +22,11 @@ class DdsTexture extends texture_1.default {
+         const compressedTextures = webgl.extensions['WEBGL_compressed_texture_s3tc'];
+         const format = image.format;
+         let internalFormat = 0;
+-        if (compressedTextures) {
++        // OpenWar3: S3TC wants a level-0 image whose sides are whole 4x4 blocks
++        // (WEBGL_compressed_texture_s3tc: INVALID_OPERATION otherwise, in WebGL 1 and 2 alike),
++        // where Direct3D takes any size. W3Champions' Legion TD loading screen is a 1672x941
++        // DXT5, which left the screen black; such an image goes to the client-side decoder below.
++        if (compressedTextures && image.width % 4 === 0 && image.height % 4 === 0) {
+             if (format === image_1.FOURCC_DXT1) {
+                 internalFormat = compressedTextures.COMPRESSED_RGB_S3TC_DXT1_EXT;
+             }
 diff --git a/dist/cjs/viewer/handlers/mdx/attachmentinstance.js b/dist/cjs/viewer/handlers/mdx/attachmentinstance.js
-index f888feec49e1eeb845ddc557ddd593e3e64d5293..674005e0797359a53659cd5ca377e3b7c2882e6b 100644
+index 34bce10d37aaea9f54de44385628a2639279daee..c5b331a148b3da5a9d041853eb9c4dd5a19618f1 100644
 --- a/dist/cjs/viewer/handlers/mdx/attachmentinstance.js
 +++ b/dist/cjs/viewer/handlers/mdx/attachmentinstance.js
 @@ -16,6 +16,9 @@ class AttachmentInstance {
@@ -1339,10 +1895,10 @@ index f888feec49e1eeb845ddc557ddd593e3e64d5293..674005e0797359a53659cd5ca377e3b7
  //# sourceMappingURL=attachmentinstance.js.map
 \ No newline at end of file
 diff --git a/dist/cjs/viewer/handlers/mdx/batchgroup.js b/dist/cjs/viewer/handlers/mdx/batchgroup.js
-index 7fe06bd7314e83b578dc8987e819b08cea287dfb..330af22af964299a405b0619307a4de8c2d1e51b 100644
+index e1a5eca7c01a620ad4145e20f322c030ddd40f43..8ac75c8a2863f7691b7b35d3529187307a647f2a 100644
 --- a/dist/cjs/viewer/handlers/mdx/batchgroup.js
 +++ b/dist/cjs/viewer/handlers/mdx/batchgroup.js
-@@ -2,6 +2,27 @@
+@@ -2,6 +2,73 @@
  Object.defineProperty(exports, "__esModule", { value: true });
  const handler_1 = require("./handler");
  const batch_1 = require("./batch");
@@ -1365,12 +1921,67 @@ index 7fe06bd7314e83b578dc8987e819b08cea287dfb..330af22af964299a405b0619307a4de8
 +    const depth = instance.depth;
 +    return depth > lod.far ? 2 : depth > lod.near ? 1 : 0;
 +}
++// OpenWar3: instanced drawing (BatchGroup.render with a list). The viewer's one instance buffer:
++// per instance its world matrix (16 floats) and tint (4), 80 bytes apart.
++const OW3_INST_FLOATS = 20;
++let ow3InstData = new Float32Array(OW3_INST_FLOATS * 64);
++function ow3Instancing(viewer) {
++    if (viewer.ow3InstExt === undefined) {
++        viewer.ow3InstExt = viewer.gl.getExtension('ANGLE_instanced_arrays') || null;
++    }
++    return viewer.ow3InstExt;
++}
++function ow3BindInstances(viewer, ext, shader, list) {
++    const gl = viewer.gl;
++    const n = list.length;
++    if (ow3InstData.length < n * OW3_INST_FLOATS) {
++        ow3InstData = new Float32Array(n * OW3_INST_FLOATS * 2);
++    }
++    const data = ow3InstData;
++    for (let i = 0; i < n; i++) {
++        const one = list[i];
++        const o = i * OW3_INST_FLOATS;
++        data.set(one.worldMatrix, o);
++        const c = one.vertexColor;
++        data[o + 16] = c[0];
++        data[o + 17] = c[1];
++        data[o + 18] = c[2];
++        data[o + 19] = c[3];
++    }
++    if (!viewer.ow3InstBuffer) {
++        viewer.ow3InstBuffer = gl.createBuffer();
++    }
++    gl.bindBuffer(gl.ARRAY_BUFFER, viewer.ow3InstBuffer);
++    gl.bufferData(gl.ARRAY_BUFFER, data.subarray(0, n * OW3_INST_FLOATS), gl.STREAM_DRAW);
++    const locs = shader.ow3InstLocs;
++    for (let k = 0; k < 5; k++) {
++        gl.enableVertexAttribArray(locs[k]);
++        gl.vertexAttribPointer(locs[k], 4, gl.FLOAT, false, OW3_INST_FLOATS * 4, k * 16);
++        ext.vertexAttribDivisorANGLE(locs[k], 1);
++    }
++}
++function ow3UnbindInstances(viewer, ext, shader) {
++    const gl = viewer.gl;
++    for (const loc of shader.ow3InstLocs) {
++        ext.vertexAttribDivisorANGLE(loc, 0);
++        gl.disableVertexAttribArray(loc);
++    }
++}
 +// OpenWar3 (issue #161): what `u_instance` says when the bones are already world space.
 +const OW3_IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
  /**
   * A group of batches that are going to be rendered together.
   */
-@@ -31,11 +52,119 @@ class BatchGroup {
+@@ -12,7 +79,7 @@ class BatchGroup {
+         this.skinningType = skinningType;
+         this.isHd = isHd;
+     }
+-    render(instance) {
++    render(instance, ow3List) {
+         const scene = instance.scene;
+         const camera = scene.camera;
+         const textureOverrides = instance.textureOverrides;
+@@ -31,11 +98,137 @@ class BatchGroup {
          const shader = handler_1.default.getBatchShader(viewer, skinningType, isHd);
          shader.use();
          const uniforms = shader.uniforms;
@@ -1476,7 +2087,25 @@ index 7fe06bd7314e83b578dc8987e819b08cea287dfb..330af22af964299a405b0619307a4de8
 +        // Those matrices are in the INSTANCE's own space, and `u_instance` is what puts them in
 +        // the world; an instance composing for itself sends the identity and is unchanged.
 +        const boneTexture = instance.ow3SharedTexture || instance.boneTexture;
-+        if (uniforms['u_instance']) {
++        // OpenWar3: an INSTANCED draw (Scene.renderOpaque's groups, a phone's lever): every
++        // instance of `ow3List` wears the same skeleton, textures and clip frame — only where it
++        // stands and its tint differ, and those go in per-instance attributes.
++        const ext = ow3List && !isHd ? ow3Instancing(viewer) : null;
++        const instanced = ext !== null && shader.ow3InstLocs !== undefined && shader.ow3InstLocs.length === 5;
++        if (ow3List && !instanced) {
++            // No instancing here (an HD model, no extension): one by one, as ever.
++            for (const one of ow3List) {
++                this.render(one);
++            }
++            return;
++        }
++        if (uniforms['u_instanced']) {
++            gl.uniform1f(uniforms['u_instanced'], instanced ? 1 : 0);
++        }
++        if (instanced) {
++            ow3BindInstances(viewer, ext, shader, ow3List);
++        }
++        else if (uniforms['u_instance']) {
 +            gl.uniformMatrix4fv(uniforms['u_instance'], false, instance.ow3LocalPose === true ? instance.worldMatrix : OW3_IDENTITY);
 +        }
          // Instances of models with no bones don't have a bone texture.
@@ -1491,7 +2120,7 @@ index 7fe06bd7314e83b578dc8987e819b08cea287dfb..330af22af964299a405b0619307a4de8
              gl.uniform1f(uniforms['u_hasBones'], 1);
              gl.uniform1i(uniforms['u_boneMap'], 15);
              gl.uniform1f(uniforms['u_vectorSize'], 1 / boneTexture.width);
-@@ -44,24 +173,14 @@ class BatchGroup {
+@@ -44,24 +237,14 @@ class BatchGroup {
          else {
              gl.uniform1f(uniforms['u_hasBones'], 0);
          }
@@ -1518,7 +2147,7 @@ index 7fe06bd7314e83b578dc8987e819b08cea287dfb..330af22af964299a405b0619307a4de8
              for (const index of this.objects) {
                  const batch = batches[index];
                  const geoset = batch.geoset;
-@@ -115,6 +234,16 @@ class BatchGroup {
+@@ -115,6 +298,19 @@ class BatchGroup {
              const uvAnims = instance.uvAnims;
              gl.uniform4fv(uniforms['u_vertexColor'], instance.vertexColor);
              gl.uniform1i(uniforms['u_texture'], 0);
@@ -1530,12 +2159,15 @@ index 7fe06bd7314e83b578dc8987e819b08cea287dfb..330af22af964299a405b0619307a4de8
 +            const lodLevel = ow3LodLevel(instance, model);
 +            gl.uniform1f(uniforms['u_instanceAlpha'], instanceAlpha);
 +            if (instanceAlpha < 0.01) {
++                if (instanced) {
++                    ow3UnbindInstances(viewer, ext, shader);
++                }
 +                return; // fully transparent — nothing to draw
 +            }
              for (const object of this.objects) {
                  const batch = batches[object];
                  const geoset = batch.geoset;
-@@ -123,6 +252,10 @@ class BatchGroup {
+@@ -123,6 +319,10 @@ class BatchGroup {
                  const layerIndex = layer.index;
                  const geosetColor = geosetColors[geosetIndex];
                  const layerAlpha = layerAlphas[layerIndex];
@@ -1546,7 +2178,7 @@ index 7fe06bd7314e83b578dc8987e819b08cea287dfb..330af22af964299a405b0619307a4de8
                  if (geosetColor[3] > 0.01 && layerAlpha > 0.01) {
                      const textureIndex = layerTextures[layerIndex];
                      const layerTexture = textures[textureIndex];
-@@ -133,7 +266,7 @@ class BatchGroup {
+@@ -133,7 +333,7 @@ class BatchGroup {
                      gl.uniform2f(uniforms['u_uvTrans'], uvAnim[0], uvAnim[1]);
                      gl.uniform2f(uniforms['u_uvRot'], uvAnim[2], uvAnim[3]);
                      gl.uniform1f(uniforms['u_uvScale'], uvAnim[4]);
@@ -1555,17 +2187,27 @@ index 7fe06bd7314e83b578dc8987e819b08cea287dfb..330af22af964299a405b0619307a4de8
                      let texture = textureOverrides.get(textureIndex);
                      if (!texture) {
                          const replaceable = layerTexture.replaceableId;
-@@ -158,7 +291,7 @@ class BatchGroup {
+@@ -158,9 +358,17 @@ class BatchGroup {
                      else {
                          geoset.bind(shader, layer.coordId);
                      }
 -                    geoset.render();
-+                    geoset.render(lodLevel);
++                    if (instanced) {
++                        geoset.ow3RenderInstanced(lodLevel, ow3List.length, ext);
++                    }
++                    else {
++                        geoset.render(lodLevel);
++                    }
                  }
              }
++            if (instanced) {
++                ow3UnbindInstances(viewer, ext, shader);
++            }
          }
+     }
+ }
 diff --git a/dist/cjs/viewer/handlers/mdx/geometryemitterfuncs.js b/dist/cjs/viewer/handlers/mdx/geometryemitterfuncs.js
-index f99a7bfa398290e89ccd13ed7e1490808a1d3185..5ba4c21bbfdfe55761dc2b418896da4d3f94adab 100644
+index 9e1d66dda9bc8433d57824b3b4d9556f8aa7c0fb..c9d778a902d32d77981b6a88c85d6538adc21205 100644
 --- a/dist/cjs/viewer/handlers/mdx/geometryemitterfuncs.js
 +++ b/dist/cjs/viewer/handlers/mdx/geometryemitterfuncs.js
 @@ -60,7 +60,11 @@ function bindParticleEmitter2Buffer(emitter, buffer) {
@@ -1610,7 +2252,7 @@ index f99a7bfa398290e89ccd13ed7e1490808a1d3185..5ba4c21bbfdfe55761dc2b418896da4d
          const p0Offset = floatOffset + exports.FLOAT_OFFSET_P0;
          const vertices = object.vertices;
 diff --git a/dist/cjs/viewer/handlers/mdx/geoset.js b/dist/cjs/viewer/handlers/mdx/geoset.js
-index 7e435006eacb86635a981fd1805011dfe1517d69..aaba86de5a4b0857281d5f0266cc8566596dd7ff 100644
+index 541e0e920d42c5ba8880383348292311ad3f1755..c15f50168d0a1a9dd081462a447d4bab7a178a9a 100644
 --- a/dist/cjs/viewer/handlers/mdx/geoset.js
 +++ b/dist/cjs/viewer/handlers/mdx/geoset.js
 @@ -18,6 +18,9 @@ class Geoset {
@@ -1623,7 +2265,7 @@ index 7e435006eacb86635a981fd1805011dfe1517d69..aaba86de5a4b0857281d5f0266cc8566
          for (const geosetAnimation of model.geosetAnimations) {
              if (geosetAnimation.geosetId === index) {
                  this.geosetAnimation = geosetAnimation;
-@@ -75,8 +78,18 @@ class Geoset {
+@@ -75,8 +78,28 @@ class Geoset {
              this.bindVertexGroups(gl, attribs);
          }
      }
@@ -1633,8 +2275,18 @@ index 7e435006eacb86635a981fd1805011dfe1517d69..aaba86de5a4b0857281d5f0266cc8566
 +     * (`ow3Lods`) — the same vertices, so the skinning, the UVs and the team colour are untouched;
 +     * only which triangles are drawn changes. 0 (and a geoset with no levels) is the authored mesh.
 +     */
-+    render(lod = 0) {
++    /** OpenWar3: `count` instances in one call (ANGLE_instanced_arrays; BatchGroup's list). */
++    ow3RenderInstanced(lod, count, ext) {
          const gl = this.model.viewer.gl;
++        const level = lod && this.ow3Lods ? this.ow3Lods[lod - 1] : null;
++        if (level) {
++            ext.drawElementsInstancedANGLE(this.faceType, level.count, gl.UNSIGNED_SHORT, level.offset, count);
++            return;
++        }
++        ext.drawElementsInstancedANGLE(this.faceType, this.elements, gl.UNSIGNED_SHORT, this.faceOffset, count);
++    }
++    render(lod = 0) {
++        const gl = this.model.viewer.gl;
 +        const level = lod && this.ow3Lods ? this.ow3Lods[lod - 1] : null;
 +        if (level) {
 +            gl.drawElements(this.faceType, level.count, gl.UNSIGNED_SHORT, level.offset);
@@ -1644,7 +2296,7 @@ index 7e435006eacb86635a981fd1805011dfe1517d69..aaba86de5a4b0857281d5f0266cc8566
      }
  }
 diff --git a/dist/cjs/viewer/handlers/mdx/handler.js b/dist/cjs/viewer/handlers/mdx/handler.js
-index 87e3bbdbf1377c888ac650cf23029492fc1a05f7..b92458b2d3645c0bcec2169797706a84d66ac9f1 100644
+index c2b2eb74c5631475f3a7ca1338b201d6f66c068f..4d9d0ed1d4c006d3c864c26ab1e6663c953bc90f 100644
 --- a/dist/cjs/viewer/handlers/mdx/handler.js
 +++ b/dist/cjs/viewer/handlers/mdx/handler.js
 @@ -153,7 +153,12 @@ exports.default = {
@@ -1662,7 +2314,7 @@ index 87e3bbdbf1377c888ac650cf23029492fc1a05f7..b92458b2d3645c0bcec2169797706a84
              const params = reforged ? { reforged: true } : undefined;
              for (let i = 0; i < teams; i++) {
 diff --git a/dist/cjs/viewer/handlers/mdx/layer.js b/dist/cjs/viewer/handlers/mdx/layer.js
-index 0d26837b8214841c35ccc52702bb9593a1cc18fc..77137433ad4e622c9a79972a71242b6ab9409cd0 100644
+index c957841b475c0582784838ebb60189975db000e4..7a1c682731017a3c17b2bbb98894770e63c9c41e 100644
 --- a/dist/cjs/viewer/handlers/mdx/layer.js
 +++ b/dist/cjs/viewer/handlers/mdx/layer.js
 @@ -48,14 +48,37 @@ class Layer extends animatedobject_1.default {
@@ -1715,7 +2367,7 @@ index 0d26837b8214841c35ccc52702bb9593a1cc18fc..77137433ad4e622c9a79972a71242b6a
          }
          else {
 diff --git a/dist/cjs/viewer/handlers/mdx/model.js b/dist/cjs/viewer/handlers/mdx/model.js
-index 5f2c0c2ffbfae107c42070fe99e41669814924ef..3101fe8514c3933b217efeeaa2f1397b99c5d7ea 100644
+index 1a81b7c2fbe07085f73f8c4c08e17c2267f3730d..bdc0844a8d022810ec8977cac5e74206172ff5cb 100644
 --- a/dist/cjs/viewer/handlers/mdx/model.js
 +++ b/dist/cjs/viewer/handlers/mdx/model.js
 @@ -86,7 +86,11 @@ class MdxModel extends model_2.default {
@@ -1745,13 +2397,18 @@ index 5f2c0c2ffbfae107c42070fe99e41669814924ef..3101fe8514c3933b217efeeaa2f1397b
              solverParams.hd = true;
              // mdxHandler.loadEnv(viewer);
 diff --git a/dist/cjs/viewer/handlers/mdx/modelinstance.js b/dist/cjs/viewer/handlers/mdx/modelinstance.js
-index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf461c94e2 100644
+index 35378492abf9aa4ec0d818eb86056417f15d3c7a..a5c921c0daee390e50013a8c048d42fcc90ec13c 100644
 --- a/dist/cjs/viewer/handlers/mdx/modelinstance.js
 +++ b/dist/cjs/viewer/handlers/mdx/modelinstance.js
-@@ -15,18 +15,669 @@ const eventobjectubremitter_1 = require("./eventobjectubremitter");
+@@ -15,18 +15,764 @@ const eventobjectubremitter_1 = require("./eventobjectubremitter");
  const eventobjectsndemitter_1 = require("./eventobjectsndemitter");
  const geometryemitterfuncs_1 = require("./geometryemitterfuncs");
  const visibilityHeap = new Float32Array(1);
++/** OpenWar3: a small stable id for any object (ow3BatchKey's parts). */
++let ow3NextId = 1;
++function ow3IdOf(o) {
++    return o.ow3Id || (o.ow3Id = ow3NextId++);
++}
 +/** OpenWar3: scratch for an event object's on/off value (ow3TickHidden). */
 +const ow3EventHeap = new Uint32Array(1);
 +/**
@@ -1823,10 +2480,22 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
 +    const ms = v === undefined ? 0 : v.poseBucket;
 +    return typeof ms === "number" && ms > 0 ? ms : OW3_POSE_BUCKET;
 +}
-+const OW3_POSE_CAP = 3000; // entries, across all models, before the cache is dropped whole
-+let ow3PoseCount = 0;
-+/** Every model holding a pose cache, so the cap can empty all of them. */
-+const ow3PoseModels = new Set();
++/**
++ * How much the poses of one viewer may hold, in bytes: their arrays, plus the bone texture that
++ * copies some of them to the GPU. `__OW3_VIDEO__.poseBudget` (bytes) overrides it, so what a
++ * different size costs can be MEASURED in a real match.
++ *
++ * It used to be a count — 3 000 poses, then everything dropped at once — and that cap stopped
++ * working after its first clear: a cleared model kept an EMPTY cache, and only a model with none
++ * at all was ever registered again, so nothing but the model that happened to trigger a clear was
++ * ever cleared after that. Twenty minutes of Test of Balance, whose every wave brings models
++ * nobody has seen yet, ended holding 270,773 poses, 2.4 GB of heap and 138,669 textures.
++ */
++const OW3_POSE_BUDGET = 128 * 1024 * 1024;
++/** A pose asked for within this many frames is never evicted, whatever the budget says: an
++ *  instance DRAWN this frame may be wearing its texture, and one may be drawn without being
++ *  re-posed for a few frames (Scene.update's `ow3StaticStride` / `ow3DynamicStride`). */
++const OW3_POSE_KEEP_FRAMES = 16;
 +/** Is Low Performance Mode asking for shared poses — and is this model drawn by a viewer that
 + *  wants them? The first half is read off the same global the texture and particle settings
 + *  travel on (src/render/videoQuality.ts `VideoBridge`). The second is the VIEWER's own opt-in
@@ -1999,17 +2668,12 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
 +    let cache = model.ow3PoseCache;
 +    if (cache === undefined) {
 +        cache = model.ow3PoseCache = new Map();
-+        ow3PoseModels.add(model);
 +    }
 +    const span = ow3Bucket();
 +    const bucket = Math.round(frame / span);
 +    const key = sequence * 1000000 + bucket;
 +    let pose = cache.get(key);
 +    if (pose === undefined) {
-+        if (ow3PoseCount >= OW3_POSE_CAP) {
-+            ow3ClearPoses(model);
-+            cache = model.ow3PoseCache;
-+        }
 +        const nodes = model.sortedGenericObjects.length;
 +        // `bones`/`rot`/`scl` are the COMPOSED skeleton in instance space — the second half of
 +        // this cache (issue #161). `bones` is what the bone texture is filled from and what the
@@ -2019,51 +2683,92 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
 +            trs: new Float32Array(nodes * 10), dirty: new Uint8Array(nodes),
 +            frame: bucket * span, filled: false,
 +            bones: null, rot: null, scl: null, texture: null, skeleton: false,
++            // The eviction list's half: whose it is, what it holds, when it was last asked for.
++            cache, key, bytes: 0, used: 0, dead: false, newer: null, older: null,
 +        };
 +        cache.set(key, pose);
-+        ow3PoseCount++;
++        ow3GrowPose(model.viewer, pose, nodes * 41);
 +    }
++    ow3TouchPose(model.viewer, pose);
 +    return pose;
 +}
 +/**
-+ * The bone textures of the generation of poses dropped at the LAST clear, still waiting to be
-+ * freed. A dropped pose's texture used to be left for the garbage collector — harmless when the
-+ * cache filled once a minute at 30 Hz, and not once every rung shares at its own rate: High's
-+ * 1/240 s buckets in a 300-unit fight drop the cache every few frames, and the textures piled up
-+ * at hundreds a second.
++ * The poses of one viewer, most recently asked for first — a doubly linked list through the
++ * poses themselves (`newer` / `older`), so asking for one is a handful of pointer writes.
 + *
-+ * Freed one clear LATE on purpose. A clear happens inside a frame's update, so an instance
-+ * updated earlier in that frame is still wearing a texture from the generation being dropped
-+ * and is about to be drawn with it. By the next clear every instance that is drawn has been
-+ * updated since (a drawn instance is updated before the draw, every frame), so nothing can be
-+ * holding the generation before.
++ * On the VIEWER and not in this module, so a match's poses go with the match: a list here would
++ * hold every model of the last map until the next one had filled the budget.
 + */
-+let ow3TexturesToFree = [];
-+/** Bumped by every clear. An instance may only go on wearing a pose it did not refresh this frame
-+ *  (`ow3LodSkip`) while the generation it was handed in is still the live one — the one-clear-late
-+ *  free above is only safe for an instance that is refreshed every frame. */
-+let ow3PoseGeneration = 0;
-+/** Drop every cached pose. Called when the cache has grown past its cap — the models whose
-+ *  poses are being asked for right now re-fill within a lap of their clips. */
-+function ow3ClearPoses(current) {
-+    ow3PoseGeneration++;
-+    for (const texture of ow3TexturesToFree) {
-+        texture.gl.deleteTexture(texture.texture);
++function ow3PosesOf(viewer) {
++    return viewer.ow3Poses || (viewer.ow3Poses = { newest: null, oldest: null, bytes: 0, count: 0, evicted: 0 });
++}
++function ow3UnlinkPose(list, pose) {
++    if (pose.newer !== null) {
++        pose.newer.older = pose.older;
 +    }
-+    ow3TexturesToFree = [];
-+    for (const model of ow3PoseModels) {
-+        for (const pose of model.ow3PoseCache.values()) {
-+            if (pose.texture !== null) {
-+                ow3TexturesToFree.push(pose.texture);
-+            }
++    else if (list.newest === pose) {
++        list.newest = pose.older;
++    }
++    if (pose.older !== null) {
++        pose.older.newer = pose.newer;
++    }
++    else if (list.oldest === pose) {
++        list.oldest = pose.newer;
++    }
++    pose.newer = pose.older = null;
++}
++/** This pose is worn this frame: first in the list, and safe from eviction for a while. */
++function ow3TouchPose(viewer, pose) {
++    pose.used = viewer.frame;
++    const list = ow3PosesOf(viewer);
++    if (list.newest === pose) {
++        return;
++    }
++    ow3UnlinkPose(list, pose);
++    pose.older = list.newest;
++    if (list.newest !== null) {
++        list.newest.newer = pose;
++    }
++    list.newest = pose;
++    if (list.oldest === null) {
++        list.oldest = pose;
++    }
++}
++/**
++ * Count what a pose has just taken, and make room for it: the poses nobody has asked for the
++ * longest go, texture and all, until the viewer is back inside its budget.
++ *
++ * Least recently used rather than everything at once, because a warm cache is worth having — the
++ * same scenes drew 15–24 % faster late in the match that found the leak, purely because it had
++ * every clip it needed. What goes first here is the last wave's models.
++ *
++ * A pose is only ever freed once it is OW3_POSE_KEEP_FRAMES old, so nothing on screen can be
++ * wearing it; an instance that comes back still holding one finds `dead` set and asks again.
++ */
++function ow3GrowPose(viewer, pose, bytes) {
++    const list = ow3PosesOf(viewer);
++    if (pose.bytes === 0) {
++        list.count++;
++    }
++    pose.bytes += bytes;
++    list.bytes += bytes;
++    const v = globalThis.__OW3_VIDEO__;
++    const budget = v !== undefined && v.poseBudget > 0 ? v.poseBudget : OW3_POSE_BUDGET;
++    while (list.bytes > budget) {
++        const old = list.oldest;
++        if (old === null || old === pose || viewer.frame - old.used < OW3_POSE_KEEP_FRAMES) {
++            break; // all that is left is on screen: a crowd bigger than the budget keeps its poses
 +        }
-+        model.ow3PoseCache = new Map();
-+    }
-+    ow3PoseModels.clear();
-+    ow3PoseCount = 0;
-+    if (current) {
-+        current.ow3PoseCache = new Map();
-+        ow3PoseModels.add(current);
++        ow3UnlinkPose(list, old);
++        old.cache.delete(old.key);
++        old.dead = true;
++        if (old.texture !== null) {
++            old.texture.gl.deleteTexture(old.texture.texture);
++            old.texture = null;
++        }
++        list.bytes -= old.bytes;
++        list.count--;
++        list.evicted++;
 +    }
 +}
 +/** OpenWar3 (issue #161): stand-in for a node's child list while the pose is in instance space. */
@@ -2083,6 +2788,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
 +        pose.bones = new Float32Array(nodes * 16);
 +        pose.rot = new Float32Array(nodes * 4);
 +        pose.scl = new Float32Array(nodes * 3);
++        ow3GrowPose(model.viewer, pose, nodes * 92);
 +    }
 +    pose.bones.set(instance.worldMatrices);
 +    const instNodes = instance.nodes; // node order, like `worldMatrices` — see ow3ObjectNodes
@@ -2103,6 +2809,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
 +    if (ow3Billboards(model) === null) {
 +        if (pose.texture === null && instance.boneTexture) {
 +            pose.texture = new datatexture_1.default(model.viewer.gl, 4, model.bones.length * 4, 1);
++            ow3GrowPose(model.viewer, pose, model.bones.length * 64);
 +        }
 +        if (pose.texture) {
 +            pose.texture.bindAndUpdate(pose.bones);
@@ -2184,8 +2891,8 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
 +    }
 +}
 +/**
-+ * OpenWar3: Animation Quality: Low's distance LOD — may this instance go on wearing the shared
-+ * pose it last refreshed instead of refreshing it this frame?
++ * OpenWar3: may this instance go on wearing the shared pose it last refreshed instead of
++ * refreshing it this frame?
 + *
 + * Only an instance on the SHARED-SKELETON path, because that is the one whose position does not
 + * live in its bone matrices: its body is placed by the instance matrix in the shader
@@ -2194,30 +2901,70 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
 + * What it still owes the world this frame — emitters, sounds, attached models, all placed off
 + * the instance's NEW matrix — `ow3Pose` pays through `ow3ComposeObjectNodes` as a replay does.
 + *
-+ * The app says where and how much through `__OW3_VIDEO__.poseLod` = { x, y, r, ms }: an instance
-+ * farther than `r` from the camera's focus (x, y) refreshes at most every `ms` of its own clock
-+ * (src/render/videoQuality.ts POSE_LOD_MS). Never while a clip is fading into another, never across
-+ * a change of clip or of pose space, and never once the cache has been cleared under the pose.
++ * Two things ask for it, and the slower rate wins:
++ *
++ *   · the CLIP (`ow3PoseMs`, set by the app beside `setSequence` and cleared by the next one): a
++ *     body rotting on the ground, an aura looping at somebody's feet — src/render/videoQuality.ts
++ *     `steadyPose`;
++ *   · the DISTANCE, on Animation Quality: Low: `__OW3_VIDEO__.poseLod` = { x, y, r, ms }, for an
++ *     instance farther than `r` from the camera's focus (x, y) (POSE_LOD_MS).
++ *
++ * The interval is the instance's own clock, and its FRAME too, which is not always the same
++ * thing: the app scrubs some clips by hand (a script's BlzSetSpecialEffectTime, a corpse's
++ * double-speed rot). Never while a clip is fading into another, never across a change of clip or
++ * of pose space, and never in a pose that has been evicted.
 + */
 +function ow3LodSkip(instance) {
++    const pose = instance.ow3LodPose;
++    if (pose === null || pose === undefined) {
++        return false;
++    }
 +    const v = globalThis.__OW3_VIDEO__;
 +    const lod = v === undefined ? undefined : v.poseLod;
-+    if (lod === undefined || lod === null || !(lod.ms > 0)) {
-+        return false;
++    const steady = instance.ow3PoseMs > 0 && !(v !== undefined && v.noSteadyPose);
++    let ms = steady ? instance.ow3PoseMs : 0;
++    if (lod !== undefined && lod !== null && lod.ms > ms) {
++        const p = instance.worldLocation;
++        const dx = p[0] - lod.x;
++        const dy = p[1] - lod.y;
++        if (dx * dx + dy * dy > lod.r * lod.r) {
++            ms = lod.ms;
++        }
 +    }
-+    const pose = instance.ow3LodPose;
-+    if (pose === null || pose === undefined || !instance.ow3LocalPose || instance.ow3PoseReset
++    if (!(ms > 0) || pose.dead || !instance.ow3LocalPose || instance.ow3PoseReset
 +        || instance.blendRemaining > 0 || instance.ow3LodSeq !== instance.sequence || instance.ow3LookAt
-+        || instance.ow3PoseGen !== ow3PoseGeneration || !ow3SharePoses(instance.model)) {
++        || !ow3SharePoses(instance.model)) {
 +        return false;
 +    }
-+    if (instance.counter - instance.ow3LodAt >= lod.ms || instance.counter < instance.ow3LodAt) {
++    const since = instance.counter - instance.ow3LodAt;
++    const moved = instance.frame - instance.ow3LodRaw;
++    if (since >= ms || since < 0 || moved >= ms || moved <= -ms) {
 +        return false;
 +    }
-+    const p = instance.worldLocation;
-+    const dx = p[0] - lod.x;
-+    const dy = p[1] - lod.y;
-+    return dx * dx + dy * dy > lod.r * lod.r;
++    // A clip that has just played out stops both clocks (ow3AdvanceClock), so its last pose has to
++    // be taken now: waited for, a body would lie for ever a step short of where it fell.
++    if (moved !== 0 && instance.frame >= instance.model.sequences[instance.sequence].interval[1]) {
++        return false;
++    }
++    ow3TouchPose(instance.model.viewer, pose); // still worn, so still not to be evicted
++    return true;
++}
++/**
++ * The frame a steady clip is posed at: the start of its `ow3PoseMs` step, so that every instance
++ * of the model asks for one of a few dozen poses rather than one of hundreds. An aura's whole
++ * loop is then cached within a lap or two, and thirty of them at thirty phases share it. Every
++ * rung's bucket divides both rates evenly, so the step is a bucket of that rung's own.
++ *
++ * The LAST frame is itself: a clip that has played out holds exactly the pose it ended on.
++ */
++function ow3SteadyFrame(instance, frame) {
++    const ms = instance.ow3PoseMs;
++    const v = globalThis.__OW3_VIDEO__;
++    if (!(ms > 0) || (v !== undefined && v.noSteadyPose)) {
++        return frame;
++    }
++    const interval = instance.model.sequences[instance.sequence].interval;
++    return frame >= interval[1] ? frame : Math.max(interval[0], Math.floor(frame / ms) * ms);
 +}
 +const ow3Quat = gl_matrix_1.quat.create();
 +const ow3Inverse = gl_matrix_1.mat4.create();
@@ -2418,7 +3165,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
          this.attachments = [];
          this.particleEmitters = [];
          this.particleEmitters2 = [];
-@@ -48,12 +699,60 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -48,12 +794,60 @@ class MdxModelInstance extends modelinstance_1.default {
          // Any later non-forced update can then use variancy to skip updating things.
          // It is set to true every time the sequence is set with setSequence().
          this.forced = true;
@@ -2479,7 +3226,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
          for (let i = 0, l = model.geosets.length; i < l; i++) {
              this.geosetColors[i] = new Float32Array(4);
          }
-@@ -216,45 +915,222 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -216,45 +1010,222 @@ class MdxModelInstance extends modelinstance_1.default {
       * Updates all of this instance internal nodes and objects.
       * Nodes that are determined to not be visible will not be updated, nor will any of their children down the hierarchy.
       */
@@ -2540,7 +3287,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
 +        // which is the one pass that must write every node whatever the tracks say.
 +        let pose = null;
 +        if (!this.ow3PoseReset && !blending && ow3LookNode < 0 && sequence !== -1 && ow3SharePoses(model) && ow3Shareable(model)) {
-+            pose = ow3PoseFor(model, sequence, frame);
++            pose = ow3PoseFor(model, sequence, ow3SteadyFrame(this, frame));
 +        }
 +        // OpenWar3 (issue #161): …and whether the COMPOSED skeleton is shared too, which is the
 +        // half that takes the per-instance node walk away entirely. It means this instance's node
@@ -2552,7 +3299,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
 +            this.forced = forced = true;
 +            this.ow3PoseReset = true;
 +            this.ow3BonesUploaded = false;
-+            pose = wantLocal ? ow3PoseFor(model, sequence, frame) : null;
++            pose = wantLocal ? ow3PoseFor(model, sequence, ow3SteadyFrame(this, frame)) : null;
 +        }
 +        const skeleton = wantLocal && pose !== null && !this.ow3PoseReset ? pose : null;
 +        const replaySkeleton = skeleton !== null && skeleton.skeleton;
@@ -2715,7 +3462,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
                  // If the attachment/emitter is visible, update it.
                  if (visibilityHeap[0] > 0) {
                      node.object.update(dt);
-@@ -262,13 +1138,60 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -262,13 +1233,60 @@ class MdxModelInstance extends modelinstance_1.default {
              }
              // Recalculate and update child nodes.
              // Note that this only affects normal nodes such as instances, and not skeletal nodes.
@@ -2761,7 +3508,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
 +            this.ow3LodSeq = sequence;
 +            this.ow3LodFrame = poseFrame;
 +            this.ow3LodAt = counter;
-+            this.ow3PoseGen = ow3PoseGeneration;
++            this.ow3LodRaw = frame;
 +        }
 +        else if (this.ow3SharedBones) {
 +            this.ow3SharedTexture = null;
@@ -2777,7 +3524,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
      }
      /**
       * If a model has no sequences or is running no sequence, it will only update once since it will never be forced to update.
-@@ -362,24 +1285,192 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -362,24 +1380,219 @@ class MdxModelInstance extends modelinstance_1.default {
              }
          }
      }
@@ -2803,22 +3550,22 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
 +        // to send — the texture was filled once, by whoever composed it (`ow3CaptureSkeleton`).
 +        if (this.ow3SharedTexture) {
 +            return;
-+        }
+         }
 +        if (this.boneTexture && (this.ow3BonesDirty || !this.ow3BonesUploaded)) {
 +            // …or from `ow3LocalBones` when this instance wears a shared pose with billboarded
 +            // subtrees of its own in it (ow3FixBillboards).
 +            this.boneTexture.bindAndUpdate(this.ow3LocalBones && this.ow3LocalPose ? this.ow3LocalBones : this.worldMatrices);
 +            this.ow3BonesUploaded = true;
 +            this.ow3BonesDirty = false;
-         }
-     }
++        }
++    }
 +    // OpenWar3 (issue #66): a faded instance (vertex-colour alpha < 1 — Wind Walk,
 +    // Banish, SetUnitVertexColor) has no opaque geometry left. Its "opaque" groups
 +    // move to the translucent pass so they blend over a finished depth buffer instead
 +    // of over whatever the opaque pass happened to have drawn so far.
 +    isFaded() {
 +        return this.vertexColor[3] * this.ow3Fade < 1;
-+    }
+     }
      renderOpaque() {
          const model = this.model;
 +        if (this.isFaded()) {
@@ -2828,6 +3575,33 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
              group.render(this);
          }
      }
++    /**
++     * OpenWar3: what this instance can be drawn TOGETHER with (Scene.renderOpaque's instanced
++     * groups, a phone's lever) — a key that is the same for instances that differ in nothing but
++     * where they stand and their tint: map furniture wearing the same shared skeleton (so the
++     * same model, clip and frame), with the same texture overrides and team colour, at the same
++     * detail level, not faded. Null for anything else, which is drawn on its own as ever.
++     */
++    ow3BatchKey() {
++        const model = this.model;
++        if (!this.ow3Static || !this.ow3SharedTexture || this.isFaded() || !model.opaqueGroups || model.opaqueGroups.length === 0) {
++            return null;
++        }
++        let key = ow3IdOf(model) + ':' + ow3IdOf(this.ow3SharedTexture) + ':' + this.teamColor;
++        const video = globalThis.__OW3_VIDEO__;
++        const lod = model.ow3HasLod && video && video.modelLod ? (this.depth > video.modelLod.far ? 2 : this.depth > video.modelLod.near ? 1 : 0) : 0;
++        key += ':' + lod;
++        for (const [index, texture] of this.textureOverrides) {
++            key += ':' + index + '=' + ow3IdOf(texture);
++        }
++        return key;
++    }
++    /** OpenWar3: draw `list` (this instance first; one `ow3BatchKey`) in one call per batch. */
++    ow3RenderOpaqueInstanced(list) {
++        for (const group of this.model.opaqueGroups) {
++            group.render(this, list);
++        }
++    }
      renderTranslucent() {
          const model = this.model;
 +        if (this.isFaded()) {
@@ -2972,7 +3746,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
          const model = this.model;
          const sequenceId = this.sequence;
          if (sequenceId !== -1) {
-@@ -405,7 +1496,20 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -405,7 +1618,21 @@ class MdxModelInstance extends modelinstance_1.default {
                  this.sequenceEnded = false;
              }
          }
@@ -2981,10 +3755,11 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
 +    ow3Pose(dt) {
 +        const sequenceId = this.sequence;
          const forced = this.forced;
-+        // OpenWar3: a far instance on Animation Quality: Low keeps last refresh's pose (see
-+        // ow3LodSkip). `forced` does not stop it: on the shared path a MOVE is the instance
-+        // matrix, which the shader and the object-node pass below already take fresh — the
-+        // sequence-change kind of forced is `ow3PoseReset`, and that one does.
++        // OpenWar3: a steady clip (a corpse, a looping aura) and a far instance on Animation
++        // Quality: Low keep last refresh's pose (see ow3LodSkip). `forced` does not stop
++        // it: on the shared path a MOVE is the instance matrix, which the shader and the
++        // object-node pass below already take fresh — the sequence-change kind of forced is
++        // `ow3PoseReset`, and that one does.
 +        if (sequenceId !== -1 && ow3LodSkip(this)) {
 +            ow3ComposeObjectNodes(this, this.ow3LodPose, dt, sequenceId, this.ow3LodFrame, this.counter, this.ow3LodPlan);
 +            this.forced = false;
@@ -2993,7 +3768,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
          if (sequenceId !== -1 || forced) {
              // Update the nodes
              this.updateNodes(dt, forced);
-@@ -421,6 +1525,12 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -421,6 +1648,12 @@ class MdxModelInstance extends modelinstance_1.default {
       */
      setTeamColor(id) {
          this.teamColor = id;
@@ -3006,15 +3781,20 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
          return this;
      }
      /**
-@@ -436,6 +1546,7 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -436,6 +1669,12 @@ class MdxModelInstance extends modelinstance_1.default {
      setSequence(id) {
          const model = this.model;
          const sequences = model.sequences;
++        // OpenWar3: furniture that plays anything but a Stand (a tree's death, a gate opening)
++        // keeps time again. (Not `nonLooping`: the trees' own Stand clips carry that flag.)
++        if (this.ow3Static && id >= 0 && id < sequences.length && !/^stand/i.test(sequences[id].name)) {
++            this.ow3Static = false;
++        }
 +        const previous = this.sequence; // captured before the switch, for cross-fade
          this.sequence = id;
          if (id < 0 || id > sequences.length - 1) {
              this.sequence = -1;
-@@ -445,11 +1556,86 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -445,11 +1684,87 @@ class MdxModelInstance extends modelinstance_1.default {
          else {
              this.frame = sequences[id].interval[0];
          }
@@ -3037,6 +3817,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
          this.resetAttachments();
          this.forced = true;
 +        this.ow3PoseReset = true; // OpenWar3 (issue #161): a new clip rewrites every local
++        this.ow3PoseMs = 0; // OpenWar3: a slower pose rate is asked for per CLIP (ow3LodSkip)
 +        return this;
 +    }
 +    /**
@@ -3102,7 +3883,7 @@ index 020a99b949ec1634579d439261027e00b6da23ac..55eedcd89808e42497f16f574d733cdf
          const model = this.model;
          if (this.sequence === -1) {
 diff --git a/dist/cjs/viewer/handlers/mdx/particleemitter.js b/dist/cjs/viewer/handlers/mdx/particleemitter.js
-index 3b05056e736a5a3e1eb0c2b5c6a2eca8d9525609..6cd2b5990eca69f9563a5733a06269b206c5c037 100644
+index ded98fab0ae6b43375dc138319be056c6a85350c..ef0946443f98b123879d65ba02c7afd8f84570bd 100644
 --- a/dist/cjs/viewer/handlers/mdx/particleemitter.js
 +++ b/dist/cjs/viewer/handlers/mdx/particleemitter.js
 @@ -8,6 +8,7 @@ const emissionRateHeap = new Float32Array(1);
@@ -3114,7 +3895,7 @@ index 3b05056e736a5a3e1eb0c2b5c6a2eca8d9525609..6cd2b5990eca69f9563a5733a06269b2
          if (instance.allowParticleSpawn) {
              const emitterObject = this.emitterObject;
 diff --git a/dist/cjs/viewer/handlers/mdx/particleemitter2.js b/dist/cjs/viewer/handlers/mdx/particleemitter2.js
-index 34686902ea449513570fad17cecbb6938ad9547a..a0967504951877f9c728ed97e4fb4560046d51f0 100644
+index 429e70667e6f2de8536fc7e5d85a1a289a616e29..b0368ea048d35cd313cb948671f00387a06515db 100644
 --- a/dist/cjs/viewer/handlers/mdx/particleemitter2.js
 +++ b/dist/cjs/viewer/handlers/mdx/particleemitter2.js
 @@ -3,6 +3,19 @@ Object.defineProperty(exports, "__esModule", { value: true });
@@ -3164,7 +3945,7 @@ index 34686902ea449513570fad17cecbb6938ad9547a..a0967504951877f9c728ed97e4fb4560
          }
      }
 diff --git a/dist/cjs/viewer/handlers/mdx/particleemitter2object.js b/dist/cjs/viewer/handlers/mdx/particleemitter2object.js
-index 86f9b942bde23d1f97252ef5b457b65aa6e1cbcf..41c7789da6b9e4fd661999ec627e9a7c964cc3c7 100644
+index 3b38adcf9c4c8931d6dfec276b27dee7622ff651..dadfe665704463284c9af6e321eb5820f0f8dd9d 100644
 --- a/dist/cjs/viewer/handlers/mdx/particleemitter2object.js
 +++ b/dist/cjs/viewer/handlers/mdx/particleemitter2object.js
 @@ -44,7 +44,7 @@ class ParticleEmitter2Object extends genericobject_1.default {
@@ -3177,7 +3958,7 @@ index 86f9b942bde23d1f97252ef5b457b65aa6e1cbcf..41c7789da6b9e4fd661999ec627e9a7c
              model.viewer.load(`ReplaceableTextures\\${replaceableids_1.default[replaceableId]}${texturesExt}`, model.pathSolver, model.solverParams)
                  .then((texture) => {
 diff --git a/dist/cjs/viewer/handlers/mdx/ribbonemitter.js b/dist/cjs/viewer/handlers/mdx/ribbonemitter.js
-index e4ddfd497245cdbeeb2b6261bbeeb8b78441dfd0..3da51f6302c056a1d17739c4cf85ce27dd6dd658 100644
+index 99ff70ae39262c5bf72d93fd5c1592b8afaaec9c..bdf2f633ca5bde3dac4db646ce4134dbe119a7bb 100644
 --- a/dist/cjs/viewer/handlers/mdx/ribbonemitter.js
 +++ b/dist/cjs/viewer/handlers/mdx/ribbonemitter.js
 @@ -12,6 +12,7 @@ class RibbonEmitter extends emitter_1.default {
@@ -3189,7 +3970,7 @@ index e4ddfd497245cdbeeb2b6261bbeeb8b78441dfd0..3da51f6302c056a1d17739c4cf85ce27
          if (instance.allowParticleSpawn) {
              const emitterObject = this.emitterObject;
 diff --git a/dist/cjs/viewer/handlers/mdx/setupgeosets.js b/dist/cjs/viewer/handlers/mdx/setupgeosets.js
-index 7b21ffd4312a826b6f31271ec9b9838eec3fc2ed..28f2c2c2510c0579d7fd28218e6726d103a9b512 100644
+index 23f9f6252773003c49c8360d34ca6eac16aa5370..91db147597472752652105f73dd0bceb0b7b71b6 100644
 --- a/dist/cjs/viewer/handlers/mdx/setupgeosets.js
 +++ b/dist/cjs/viewer/handlers/mdx/setupgeosets.js
 @@ -12,6 +12,57 @@ function setupGeosets(model, geosets) {
@@ -3271,7 +4052,7 @@ index 7b21ffd4312a826b6f31271ec9b9838eec3fc2ed..28f2c2c2510c0579d7fd28218e6726d1
          }
      }
 diff --git a/dist/cjs/viewer/handlers/mdx/shaders/hd.vert.js b/dist/cjs/viewer/handlers/mdx/shaders/hd.vert.js
-index 3e7460e457fec7d247ebcb2b8641ffb028f47736..6bca9cb85b2e627bb4b110d8f4cc065503f3561b 100644
+index 0b18b152c102facb26e3e2a85f0be557407157a1..ed1aae1aace9db30c040dbfbf111089af87641aa 100644
 --- a/dist/cjs/viewer/handlers/mdx/shaders/hd.vert.js
 +++ b/dist/cjs/viewer/handlers/mdx/shaders/hd.vert.js
 @@ -33,6 +33,10 @@ vec3 TBN(vec3 vector, vec3 tangent, vec3 binormal, vec3 normal) {
@@ -3301,7 +4082,7 @@ index 3e7460e457fec7d247ebcb2b8641ffb028f47736..6bca9cb85b2e627bb4b110d8f4cc0655
  
    mat3 mv = mat3(u_MV);
 diff --git a/dist/cjs/viewer/handlers/mdx/shaders/particles.frag.js b/dist/cjs/viewer/handlers/mdx/shaders/particles.frag.js
-index 02d85e9c496c09ed63c71e49e4d2e5abec3c4187..87a050c8aa2a5cceb0fb33287368957aea38713a 100644
+index 3969671cd1f0734f1da1042860ca5849103a931b..f0f5e133920c4568c2234633a048d8121a8343f3 100644
 --- a/dist/cjs/viewer/handlers/mdx/shaders/particles.frag.js
 +++ b/dist/cjs/viewer/handlers/mdx/shaders/particles.frag.js
 @@ -13,6 +13,11 @@ uniform float u_filterMode;
@@ -3330,7 +4111,7 @@ index 02d85e9c496c09ed63c71e49e4d2e5abec3c4187..87a050c8aa2a5cceb0fb33287368957a
  }
  `;
 diff --git a/dist/cjs/viewer/handlers/mdx/shaders/particles.vert.js b/dist/cjs/viewer/handlers/mdx/shaders/particles.vert.js
-index 394717c8138c40ad4b5222f6d54f32c8239771dc..6ad529ce22ea5de7cc02422ef7cd286437a75bfc 100644
+index ab40d4648bab08d3b1317e3e49f2cd58bbb7e0f1..12d7bfbd0a0301f663be9e25952990e86a3f17b5 100644
 --- a/dist/cjs/viewer/handlers/mdx/shaders/particles.vert.js
 +++ b/dist/cjs/viewer/handlers/mdx/shaders/particles.vert.js
 @@ -42,6 +42,7 @@ attribute vec3 a_leftRightTop;
@@ -3350,7 +4131,7 @@ index 394717c8138c40ad4b5222f6d54f32c8239771dc..6ad529ce22ea5de7cc02422ef7cd2864
  `;
  exports.default = shader;
 diff --git a/dist/cjs/viewer/handlers/mdx/shaders/sd.frag.js b/dist/cjs/viewer/handlers/mdx/shaders/sd.frag.js
-index 235f29101256617d34587316e8f40984a8f95685..d20085e0dbf2594fc97f4da377601cc11e8a4ff3 100644
+index c9a42eb58b8c65eef5effb9196da9dea61f8cdca..62cb9054108965f1a7e6c94e113dba6c6aba451b 100644
 --- a/dist/cjs/viewer/handlers/mdx/shaders/sd.frag.js
 +++ b/dist/cjs/viewer/handlers/mdx/shaders/sd.frag.js
 @@ -11,12 +11,138 @@ uniform sampler2D u_texture;
@@ -3549,10 +4330,10 @@ index 235f29101256617d34587316e8f40984a8f95685..d20085e0dbf2594fc97f4da377601cc1
  }
  
 diff --git a/dist/cjs/viewer/handlers/mdx/shaders/sd.vert.js b/dist/cjs/viewer/handlers/mdx/shaders/sd.vert.js
-index 49733805785c0ef269901d8928e47a953ada93a9..a775564649537a6fcf399023cf671c1872bf2ef7 100644
+index 07551006c528c306300e73651267dadb9c6ed66a..c19659e9a6ea842316496fd6ccd70f9a9f65b216 100644
 --- a/dist/cjs/viewer/handlers/mdx/shaders/sd.vert.js
 +++ b/dist/cjs/viewer/handlers/mdx/shaders/sd.vert.js
-@@ -12,6 +12,12 @@ uniform vec2 u_uvTrans;
+@@ -12,6 +12,20 @@ uniform vec2 u_uvTrans;
  uniform vec2 u_uvRot;
  uniform float u_uvScale;
  uniform bool u_hasBones;
@@ -3562,10 +4343,18 @@ index 49733805785c0ef269901d8928e47a953ada93a9..a775564649537a6fcf399023cf671c18
 +// can only be shared by a crowd if it carries no position, and this is what puts each body back
 +// where it stands. See mdx/modelinstance.js.
 +uniform mat4 u_instance;
++// OpenWar3: INSTANCED drawing (a phone's lever, BatchGroup.render with a list): the matrix and
++// the tint come per instance from these attributes instead of u_instance/u_vertexColor.
++uniform float u_instanced;
++attribute vec4 a_i0;
++attribute vec4 a_i1;
++attribute vec4 a_i2;
++attribute vec4 a_i3;
++attribute vec4 a_iColor;
  
  attribute vec3 a_position;
  attribute vec3 a_normal;
-@@ -23,6 +29,18 @@ varying vec4 v_color;
+@@ -23,6 +37,18 @@ varying vec4 v_color;
  varying vec4 v_uvTransRot;
  varying float v_uvScale;
  varying vec3 v_lightDir;
@@ -3584,13 +4373,15 @@ index 49733805785c0ef269901d8928e47a953ada93a9..a775564649537a6fcf399023cf671c18
  
  ${bonetexture_glsl_1.default}
  ${transforms_glsl_1.default}
-@@ -35,12 +53,36 @@ void main() {
+@@ -35,12 +61,38 @@ void main() {
      transformVertexGroups(position, normal);
    }
  
 +  // OpenWar3 (issue #161): identity unless this instance wears a shared skeleton.
-+  position = (u_instance * vec4(position, 1.0)).xyz;
-+  normal = normalize(mat3(u_instance) * normal);
++  mat4 instanceMatrix = u_instanced > 0.5 ? mat4(a_i0, a_i1, a_i2, a_i3) : u_instance;
++  vec4 vertexColor = u_instanced > 0.5 ? a_iColor : u_vertexColor;
++  position = (instanceMatrix * vec4(position, 1.0)).xyz;
++  normal = normalize(mat3(instanceMatrix) * normal);
 +
    v_uv = a_uv;
    v_normal = normal;
@@ -3600,7 +4391,7 @@ index 49733805785c0ef269901d8928e47a953ada93a9..a775564649537a6fcf399023cf671c18
 +  // applied in sd.frag as u_instanceAlpha, AFTER the 1-bit alpha test — folding it
 +  // in here would drag a filterMode-1 texel under the 0.75 cutoff and discard the
 +  // fragment, making a faded unit vanish instead of ghosting.
-+  v_color = vec4(u_vertexColor.rgb, 1.0) * u_geosetColor.bgra * vec4(1.0, 1.0, 1.0, u_layerAlpha);
++  v_color = vec4(vertexColor.rgb, 1.0) * u_geosetColor.bgra * vec4(1.0, 1.0, 1.0, u_layerAlpha);
    v_uvTransRot = vec4(u_uvTrans, u_uvRot);
    v_uvScale = u_uvScale;
    v_lightDir = normalize(u_lightPos - position);
@@ -3622,10 +4413,26 @@ index 49733805785c0ef269901d8928e47a953ada93a9..a775564649537a6fcf399023cf671c18
  
    gl_Position = u_VP * vec4(position, 1.0);
  }
+diff --git a/dist/cjs/viewer/handlers/w3x/doodad.js b/dist/cjs/viewer/handlers/w3x/doodad.js
+index 686c819cbb120292eed233af66bae7fe41cd1941..d1dda39b2f9e793b6edb049adbefc99b62b4274e 100644
+--- a/dist/cjs/viewer/handlers/w3x/doodad.js
++++ b/dist/cjs/viewer/handlers/w3x/doodad.js
+@@ -14,6 +14,10 @@ class Doodad extends widget_1.Widget {
+         instance.rotateLocal(gl_matrix_1.quat.setAxisAngle(gl_matrix_1.quat.create(), gl_matrix_addon_1.VEC3_UNIT_Z, doodad.angle));
+         instance.scale(doodad.scale);
+         instance.setScene(map.worldScene);
++        // OpenWar3: map furniture. Off camera it keeps no clock (Scene.update's hidden pass skips
++        // it), since an idle sway nobody watched needs no catching up — until a clip that ENDS is
++        // set on it (a tree felled: ModelInstance.setSequence), which makes it an ordinary instance.
++        instance.ow3Static = true;
+         this.instance = instance;
+         this.row = row;
+     }
 diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/map.js
+index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b7ed84f60 100644
 --- a/dist/cjs/viewer/handlers/w3x/map.js
 +++ b/dist/cjs/viewer/handlers/w3x/map.js
-@@ -11,17 +11,54 @@
+@@ -11,17 +11,54 @@ const variations_1 = require("./variations");
  const terrainmodel_1 = require("./terrainmodel");
  const unit_1 = require("./unit");
  const doodad_1 = require("./doodad");
@@ -3682,7 +4489,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
          this.waterHeightOffset = 0;
          this.waterTextures = [];
          this.maxDeepColor = new Float32Array(4);
-@@ -44,6 +81,13 @@
+@@ -44,6 +81,13 @@ class War3MapViewerMap {
          this.mapSize = new Int32Array(2);
          this.tilesets = [];
          this.blightTextureIndex = -1;
@@ -3696,7 +4503,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
          this.cliffTilesets = [];
          this.columns = 0;
          this.rows = 0;
-@@ -53,6 +97,10 @@
+@@ -53,6 +97,10 @@ class War3MapViewerMap {
          this.textureBuffer = null;
          this.variationBuffer = null;
          this.waterBuffer = null;
@@ -3707,7 +4514,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
          this.heightMap = null;
          this.waterHeightMap = null;
          this.cliffHeightMap = null;
-@@ -78,13 +126,23 @@
+@@ -78,13 +126,23 @@ class War3MapViewerMap {
              }
              return src;
          };
@@ -3732,7 +4539,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
          this.loadDoodadsAndDestructibles();
          this.loadUnitsAndItems();
      }
-@@ -109,23 +167,27 @@
+@@ -109,23 +167,27 @@ class War3MapViewerMap {
          }
          this.solverParams.tileset = parser.tileset.toLowerCase();
          this.buildVersion = parser.getBuildVersion();
@@ -3767,9 +4574,15 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
          }
          const viewer = this.viewer;
          const centerOffset = parser.centerOffset;
-@@ -136,12 +198,32 @@
+@@ -134,14 +196,37 @@ class War3MapViewerMap {
+         this.centerOffset.set(centerOffset);
+         this.mapSize.set(mapSize);
          // Override the grid based on the map.
-         this.worldScene.grid = new grid_1.default(centerOffset[0], centerOffset[1], mapSize[0] * 128 - 128, mapSize[1] * 128 - 128, 16 * 128, 16 * 128);
+-        this.worldScene.grid = new grid_1.default(centerOffset[0], centerOffset[1], mapSize[0] * 128 - 128, mapSize[1] * 128 - 128, 16 * 128, 16 * 128);
++        // OpenWar3: the cell size is the host's to choose (`ow3GridCell`, render/mobilePerf.ts): a
++        // phone culls with finer cells, so a frame touches the instances near the view, not 8× that.
++        const ow3Cell = globalThis.ow3GridCell || 16 * 128;
++        this.worldScene.grid = new grid_1.default(centerOffset[0], centerOffset[1], mapSize[0] * 128 - 128, mapSize[1] * 128 - 128, ow3Cell, ow3Cell);
          const texturesExt = this.solverParams.reforged ? '.dds' : '.blp';
 -        const tileset = parser.tileset;
 +        // OpenWar3 fix: the rest of this function is keyed on the tileset LETTER -- the
@@ -3802,7 +4615,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
              this.tilesets.push(row);
              tilesetTextures.push(this.load(`${row.string('dir')}\\${row.string('file')}${texturesExt}`));
          }
-@@ -165,16 +247,33 @@
+@@ -165,16 +250,33 @@ class War3MapViewerMap {
              Y: 'Village',
              Z: 'Ruins',
          };
@@ -3839,7 +4652,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
          this.waterTextures.length = 0;
          this.maxDeepColor.set([waterRow.number('Dmax_R'), waterRow.number('Dmax_G'), waterRow.number('Dmax_B'), waterRow.number('Dmax_A')]);
          this.minDeepColor.set([waterRow.number('Dmin_R'), waterRow.number('Dmin_G'), waterRow.number('Dmin_B'), waterRow.number('Dmin_A')]);
-@@ -199,6 +298,102 @@
+@@ -199,6 +301,102 @@ class War3MapViewerMap {
          const cliffs = {};
          this.columns = columns - 1;
          this.rows = rows - 1;
@@ -3942,7 +4755,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
          for (let y = 0; y < rows; y++) {
              for (let x = 0; x < columns; x++) {
                  const bottomLeft = corners[y][x];
-@@ -209,8 +404,15 @@
+@@ -209,8 +407,15 @@ class War3MapViewerMap {
                  if (y < rows - 1 && x < columns - 1) {
                      // Water can be used with cliffs and normal corners, so store water state regardless.
                      waterFlags[instance] = this.isWater(x, y);
@@ -3960,7 +4773,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
                          const bottomLeftLayer = bottomLeft.layerHeight;
                          const bottomRightLayer = corners[y][x + 1].layerHeight;
                          const topLeftLayer = corners[y + 1][x].layerHeight;
-@@ -234,38 +436,30 @@
+@@ -234,38 +439,30 @@ class War3MapViewerMap {
                          }
                      }
                      else {
@@ -4018,7 +4831,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
          const gl = this.viewer.gl;
          const webgl = this.viewer.webgl;
          this.vertexBuffer = gl.createBuffer();
-@@ -278,10 +472,25 @@
+@@ -278,10 +475,25 @@ class War3MapViewerMap {
          gl.bindTexture(gl.TEXTURE_2D, this.cliffHeightMap);
          webgl.setTextureMode(gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE, gl.NEAREST, gl.NEAREST);
          gl.texImage2D(gl.TEXTURE_2D, 0, gl.ALPHA, columns, rows, 0, gl.ALPHA, gl.FLOAT, cliffHeights);
@@ -4045,7 +4858,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
          this.waterHeightMap = gl.createTexture();
          gl.bindTexture(gl.TEXTURE_2D, this.waterHeightMap);
          webgl.setTextureMode(gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE, gl.NEAREST, gl.NEAREST);
-@@ -291,10 +500,17 @@
+@@ -291,10 +503,17 @@ class War3MapViewerMap {
          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(instanceCount).map((currentValue, index) => index), gl.STATIC_DRAW);
          this.textureBuffer = gl.createBuffer();
          gl.bindBuffer(gl.ARRAY_BUFFER, this.textureBuffer);
@@ -4065,7 +4878,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
          this.waterBuffer = gl.createBuffer();
          gl.bindBuffer(gl.ARRAY_BUFFER, this.waterBuffer);
          gl.bufferData(gl.ARRAY_BUFFER, waterFlags, gl.STATIC_DRAW);
-@@ -315,6 +531,165 @@
+@@ -315,6 +534,165 @@ class War3MapViewerMap {
          this.cliffModels = await Promise.all(cliffPromisesForReal);
          this.cliffsReady = true;
      }
@@ -4231,7 +5044,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
      loadDoodadsAndDestructibles() {
          const mpqFile = this.map.get('war3map.doo');
          if (!mpqFile) {
-@@ -354,11 +729,34 @@
+@@ -354,11 +732,34 @@ class War3MapViewerMap {
                              promise = this.load(mpqFile.name);
                          }
                          else {
@@ -4268,7 +5081,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
                              }
                          });
                      }
-@@ -371,32 +769,8 @@
+@@ -371,32 +772,8 @@ class War3MapViewerMap {
                  console.warn(`Failed to load doodad/destructible ID ${doodad.id}: ${e}`);
              }
          }
@@ -4303,7 +5116,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
          this.doodadsReady = true;
          this.anyReady = true;
      }
-@@ -459,10 +833,6 @@
+@@ -459,10 +836,6 @@ class War3MapViewerMap {
       */
      update() {
          if (this.anyReady) {
@@ -4314,10 +5127,11 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
              for (const doodad of this.doodads) {
                  doodad.update();
              }
-@@ -472,6 +842,14 @@
+@@ -471,6 +844,14 @@ class War3MapViewerMap {
+             }
          }
      }
-     /**
++    /**
 +     * OpenWar3: roll the water texture on by real elapsed time, in seconds.
 +     */
 +    advanceWater(dt) {
@@ -4325,11 +5139,10 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
 +            this.waterIndex = (this.waterIndex + dt * this.waterRate) % this.waterTextures.length;
 +        }
 +    }
-+    /**
+     /**
       * Render the map.
       */
-     render() {
-@@ -485,6 +863,31 @@
+@@ -485,6 +866,31 @@ class War3MapViewerMap {
              worldScene.renderTranslucent();
          }
      }
@@ -4361,7 +5174,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
      renderGround() {
          if (this.terrainReady) {
              const gl = this.viewer.gl;
-@@ -503,6 +906,8 @@
+@@ -503,6 +909,8 @@ class War3MapViewerMap {
              gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
              webgl.useShader(shader);
              gl.uniformMatrix4fv(uniforms['u_VP'], false, this.worldScene.camera.viewProjectionMatrix);
@@ -4370,7 +5183,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
              gl.uniform2fv(uniforms['u_offset'], this.centerOffset);
              gl.uniform2f(uniforms['u_size'], this.columns, this.rows);
              gl.uniform1i(uniforms['u_heightMap'], 15);
-@@ -527,15 +932,32 @@
+@@ -527,15 +935,32 @@ class War3MapViewerMap {
                  gl.uniform1i(uniforms[`u_tilesets[${i}]`], i);
                  webgl.bindTexture(tilesetTextures[i], i);
              }
@@ -4410,7 +5223,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
              }
              instancedArrays.vertexAttribDivisorANGLE(texturesAttrib, 0);
              instancedArrays.vertexAttribDivisorANGLE(variationsAttrib, 0);
-@@ -558,11 +980,19 @@
+@@ -558,11 +983,19 @@ class War3MapViewerMap {
              gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
              webgl.useShader(shader);
              gl.uniformMatrix4fv(uniforms['u_VP'], false, this.worldScene.camera.viewProjectionMatrix);
@@ -4430,7 +5243,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
              gl.uniform1f(uniforms['u_offsetHeight'], this.waterHeightOffset);
              gl.uniform4fv(uniforms['u_maxDeepColor'], this.maxDeepColor);
              gl.uniform4fv(uniforms['u_minDeepColor'], this.minDeepColor);
-@@ -582,7 +1012,14 @@
+@@ -582,7 +1015,14 @@ class War3MapViewerMap {
              gl.vertexAttribPointer(isWaterAttrib, 1, gl.UNSIGNED_BYTE, false, 1, 0);
              instancedArrays.vertexAttribDivisorANGLE(isWaterAttrib, 1);
              gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.faceBuffer);
@@ -4446,7 +5259,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
              instancedArrays.vertexAttribDivisorANGLE(isWaterAttrib, 0);
              instancedArrays.vertexAttribDivisorANGLE(instanceAttrib, 0);
          }
-@@ -599,6 +1036,8 @@
+@@ -599,6 +1039,8 @@ class War3MapViewerMap {
              gl.disable(gl.BLEND);
              shader.use();
              gl.uniformMatrix4fv(uniforms['u_VP'], false, this.worldScene.camera.viewProjectionMatrix);
@@ -4455,7 +5268,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
              gl.uniform1i(uniforms['u_heightMap'], 0);
              gl.uniform2f(uniforms['u_pixel'], 1 / (this.columns + 1), 1 / (this.rows + 1));
              gl.uniform2fv(uniforms['u_centerOffset'], this.centerOffset);
-@@ -612,6 +1051,23 @@
+@@ -612,6 +1054,23 @@ class War3MapViewerMap {
                  gl.activeTexture(gl.TEXTURE2);
                  gl.bindTexture(gl.TEXTURE_2D, this.cliffTextures[1].webglResource);
              }
@@ -4479,10 +5292,11 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
              // Set instanced attributes.
              if (!vertexArrayObject) {
                  instancedArrays.vertexAttribDivisorANGLE(attribs['a_instancePosition'], 1);
-@@ -672,6 +1128,86 @@
+@@ -671,6 +1130,86 @@ class War3MapViewerMap {
+         const topRight = corners[row + 1][column + 1].layerHeight;
          return bottomLeft !== bottomRight || bottomLeft !== topLeft || bottomLeft !== topRight;
      }
-     /**
++    /**
 +     * OpenWar3: feed the ground/cliff/water shaders the scene's day/night light,
 +     * sampled from the tileset's Environment\DNC\*Terrain.mdx (src/render/dayNight.ts).
 +     * All three passes take the TERRAIN light; models take the unit one (mdx/batchgroup).
@@ -4562,14 +5376,14 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
 +        return !!(bl.ramp && br.ramp && tl.ramp && tr.ramp)
 +            && !(bl.layerHeight === tr.layerHeight && tl.layerHeight === br.layerHeight);
 +    }
-+    /**
+     /**
       * Is the tile at the given column and row water?
       */
-     isWater(column, row) {
-@@ -693,6 +1229,108 @@
+@@ -692,6 +1231,108 @@ class War3MapViewerMap {
+         }
          return 0;
      }
-     /**
++    /**
 +     * OpenWar3 (blight): write the four texture/variation slots of one ground tile.
 +     *
 +     * Lifted verbatim out of the terrain-load loop so that runtime blight can re-run it.
@@ -4671,11 +5485,10 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
 +        }
 +        this.blightDirty.clear();
 +    }
-+    /**
+     /**
       * Get the ground texture of a corner, whether it's normal ground, a cliff, or a blighted corner.
       */
-     cornerTexture(column, row) {
-@@ -730,17 +1368,37 @@
+@@ -730,17 +1371,37 @@ class War3MapViewerMap {
      applyModificationTable(dataMap, metadataMap, modificationTable) {
          for (const modificationObject of modificationTable.objects) {
              let row;
@@ -4718,7 +5531,7 @@ diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/
                  const metadata = metadataMap.getRow(modification.id);
                  if (metadata) {
 diff --git a/dist/cjs/viewer/handlers/w3x/shaders/cliffs.frag.js b/dist/cjs/viewer/handlers/w3x/shaders/cliffs.frag.js
-index c2a27060799ff26b5c86ccedd0bedda2d6a54746..0ace06f50aa5d46f61bd8644d9af7eba81b35bb2 100644
+index a6f54eb0d0f30a39bbe42a959e072cf6c0f664d5..f67b5d69ef088a653c5cdaaa702057ce5153b117 100644
 --- a/dist/cjs/viewer/handlers/w3x/shaders/cliffs.frag.js
 +++ b/dist/cjs/viewer/handlers/w3x/shaders/cliffs.frag.js
 @@ -9,6 +9,45 @@ ${precision_glsl_1.default}
@@ -4811,7 +5624,7 @@ index c2a27060799ff26b5c86ccedd0bedda2d6a54746..0ace06f50aa5d46f61bd8644d9af7eba
  }
  `;
 diff --git a/dist/cjs/viewer/handlers/w3x/shaders/cliffs.vert.js b/dist/cjs/viewer/handlers/w3x/shaders/cliffs.vert.js
-index 797d91b4335ebc7297fff0e109c98443bd35487c..66ee7f84ff8738975cd9397a03854f1807f834a6 100644
+index 6007c18a505e37583bbbbeddb33fa8f6ddd125cf..40c8e7ab6c2d1567636aba1e2bfc455723135aac 100644
 --- a/dist/cjs/viewer/handlers/w3x/shaders/cliffs.vert.js
 +++ b/dist/cjs/viewer/handlers/w3x/shaders/cliffs.vert.js
 @@ -17,25 +17,55 @@ varying vec2 v_uv;
@@ -4888,7 +5701,7 @@ index 797d91b4335ebc7297fff0e109c98443bd35487c..66ee7f84ff8738975cd9397a03854f18
    v_texture = a_instanceTexture;
    v_position = a_position + vec3(a_instancePosition.xy, a_instancePosition.z + height * 128.0);
 diff --git a/dist/cjs/viewer/handlers/w3x/shaders/ground.frag.js b/dist/cjs/viewer/handlers/w3x/shaders/ground.frag.js
-index 70449d8d52f46ac83662d302c94dcee8e29147e7..1d52176a424a55e65c036f4a2d24cc67f3e89954 100644
+index 44c42cba99df4322b854100706ec1132462b494c..fc8d5d6b31f3fff445a610eb9138c4e01093fd0c 100644
 --- a/dist/cjs/viewer/handlers/w3x/shaders/ground.frag.js
 +++ b/dist/cjs/viewer/handlers/w3x/shaders/ground.frag.js
 @@ -6,11 +6,36 @@ ${precision_glsl_1.default}
@@ -5003,7 +5816,7 @@ index 70449d8d52f46ac83662d302c94dcee8e29147e7..1d52176a424a55e65c036f4a2d24cc67
  `;
  exports.default = shader;
 diff --git a/dist/cjs/viewer/handlers/w3x/shaders/ground.vert.js b/dist/cjs/viewer/handlers/w3x/shaders/ground.vert.js
-index 26a5b4c8758bfb80c62f458fbc4a85293c18060b..9730aacef01488b6ae521e889addc11d39e01831 100644
+index d83aa68ffa110e53ecfb0362fe71a877b14295f8..3eb05a67c12a441db1d71b73aa5ff38bf6a3ae92 100644
 --- a/dist/cjs/viewer/handlers/w3x/shaders/ground.vert.js
 +++ b/dist/cjs/viewer/handlers/w3x/shaders/ground.vert.js
 @@ -5,7 +5,12 @@ uniform mat4 u_VP;
@@ -5083,7 +5896,7 @@ index 26a5b4c8758bfb80c62f458fbc4a85293c18060b..9730aacef01488b6ae521e889addc11d
      v_uv[0] = vec2(0.0);
      v_uv[1] = vec2(0.0);
 diff --git a/dist/cjs/viewer/handlers/w3x/shaders/water.frag.js b/dist/cjs/viewer/handlers/w3x/shaders/water.frag.js
-index 6f31791753b2bf146060b8adfb44767cc468be55..b1bb5154a032f74d93e0b7fe4e876a7d63f9495f 100644
+index 2bbd6cf15137003a836ecdfc47f78f2c8f1509bd..a9389d5eb08a632e5e3738fbd4548fc818802203 100644
 --- a/dist/cjs/viewer/handlers/w3x/shaders/water.frag.js
 +++ b/dist/cjs/viewer/handlers/w3x/shaders/water.frag.js
 @@ -6,11 +6,58 @@ ${precision_glsl_1.default}
@@ -5147,7 +5960,7 @@ index 6f31791753b2bf146060b8adfb44767cc468be55..b1bb5154a032f74d93e0b7fe4e876a7d
  `;
  exports.default = shader;
 diff --git a/dist/cjs/viewer/handlers/w3x/shaders/water.vert.js b/dist/cjs/viewer/handlers/w3x/shaders/water.vert.js
-index 3839c8af5d3f624640e87bec6d447483f9d706bf..5f1ae14a98b5bf0791333865a04bf3021aa6393e 100644
+index 280e92364a37cce4e4b4c2faf4c2e9cf41d6e20e..b902028f617d8dc0446a7bbf2038ab55f86a320d 100644
 --- a/dist/cjs/viewer/handlers/w3x/shaders/water.vert.js
 +++ b/dist/cjs/viewer/handlers/w3x/shaders/water.vert.js
 @@ -7,6 +7,7 @@ uniform sampler2D u_waterHeightMap;
@@ -5191,15 +6004,52 @@ index 3839c8af5d3f624640e87bec6d447483f9d706bf..5f1ae14a98b5bf0791333865a04bf302
  
      gl_Position = vec4(0.0);
    }
+diff --git a/dist/cjs/viewer/handlers/w3x/terrainmodel.js b/dist/cjs/viewer/handlers/w3x/terrainmodel.js
+index dd37526adf9681c5fb613317fa809529b3375891..2f866f133324da1e3dbddbbd03cb606daa63cd95 100644
+--- a/dist/cjs/viewer/handlers/w3x/terrainmodel.js
++++ b/dist/cjs/viewer/handlers/w3x/terrainmodel.js
+@@ -69,8 +69,16 @@ class TerrainModel {
+         this.texturesOffset = texturesOffset;
+         this.instances = locations.length / 3;
+         this.vao = vao;
++        // OpenWar3: where every piece of this model stands, for a phone's cull (render).
++        this.ow3Locations = locations;
+     }
+     render(shader) {
++        // OpenWar3: a phone skips a cliff model none of whose pieces stands in terrain the camera
++        // can see (`ow3CliffVisible`, the host's — render/terrainCull.ts): a map has dozens of these
++        // models, each a draw call every frame, and a view shows a few of them.
++        if (this.map.ow3CliffVisible && !this.map.ow3CliffVisible(this)) {
++            return;
++        }
+         const viewer = this.map.viewer;
+         const gl = viewer.gl;
+         const webgl = viewer.webgl;
+diff --git a/dist/cjs/viewer/handlers/w3x/viewer.js b/dist/cjs/viewer/handlers/w3x/viewer.js
+index af184f81fa3edac90adecbdf033f6afb1efe6874..5ccbccb37d3eb85208c7f4d90a80a93f0ef9d0a2 100644
+--- a/dist/cjs/viewer/handlers/w3x/viewer.js
++++ b/dist/cjs/viewer/handlers/w3x/viewer.js
+@@ -45,7 +45,10 @@ class War3MapViewer extends viewer_1.default {
+         this.groundShader = this.webgl.createShader(ground_vert_1.default, ground_frag_1.default);
+         this.waterShader = this.webgl.createShader(water_vert_1.default, water_frag_1.default);
+         this.cliffShader = this.webgl.createShader(cliffs_vert_1.default, cliffs_frag_1.default);
+-        this.loadBaseFiles();
++        // OpenWar3: retain the rejecting operation, not only its success event. The host
++        // attaches its loading gate after construction; handle early rejection meanwhile.
++        this.baseFilesPromise = this.loadBaseFiles();
++        this.baseFilesPromise.catch(() => {});
+     }
+     async loadBaseFiles() {
+         const promises = [
 diff --git a/dist/cjs/viewer/modelinstance.js b/dist/cjs/viewer/modelinstance.js
-index 95256d9c030a86e6254af29d858b2e848d6ef19a..084a089ba5304f7a0c90f0f6c472402601e4cfe7 100644
+index b7e6793a58d29c7f948d29f2e2b5afb1d0b8c247..136412fc5a83071f1fbf6b1f2fdde2dc476b118f 100644
 --- a/dist/cjs/viewer/modelinstance.js
 +++ b/dist/cjs/viewer/modelinstance.js
 @@ -108,6 +108,10 @@ class ModelInstance extends node_1.Node {
              // Update child nodes if there are any, such as instances parented to instances.
              super.update(dt);
          }
-+        else if (scene && this.rendered && this.ow3TickHidden) {
++        else if (scene && this.rendered && this.ow3TickHidden && !this.ow3Static) {
 +            // OpenWar3: off camera, the clock still runs (see Scene.update's second pass).
 +            this.ow3TickHidden(dt * this.timeScale);
 +        }
@@ -5207,19 +6057,32 @@ index 95256d9c030a86e6254af29d858b2e848d6ef19a..084a089ba5304f7a0c90f0f6c4724026
      updateAnimations(_dt) {
      }
 diff --git a/dist/cjs/viewer/scene.js b/dist/cjs/viewer/scene.js
-index afd956b8a078be77190d840a7fe5cb4d2c76797a..e5be08a165678cce92965ab9a0e08fa39c123db2 100644
+index a0afb42d37e29fad5cc54a9067fd96c37e314b4f..13e9a46d278380d89e69169b525e32df741c3a35 100644
 --- a/dist/cjs/viewer/scene.js
 +++ b/dist/cjs/viewer/scene.js
-@@ -13,6 +13,8 @@ const emittedobjectupdater_1 = require("./emittedobjectupdater");
+@@ -13,6 +13,21 @@ const emittedobjectupdater_1 = require("./emittedobjectupdater");
   * If audio is enabled, the AudioContext's listener's location will be updated automatically.
   * Note that due to browser policies, this may be done only after user interaction with the web page.
   */
 +/** OpenWar3: scratch list of the cells a frame's camera cannot see (Scene.update). */
 +const ow3HiddenCells = [];
++/** OpenWar3: scratch map of Scene.renderOpaque's instanced groups. */
++const ow3Groups = new Map();
++/**
++ * OpenWar3: how much time an instance is owed on this update — the scene clock since it was last
++ * ticked, when that was within the hidden pass's stride (a skipped cell), else just this frame's
++ * `dt`: an instance that was not rendered, or not in the scene, stood still and must not jump.
++ */
++function ow3Owed(instance, frame, clock, dt, stride) {
++    const owed = instance.ow3Frame !== undefined && frame - instance.ow3Frame <= stride && instance.ow3Clock !== undefined ? clock - instance.ow3Clock : dt;
++    instance.ow3Frame = frame;
++    instance.ow3Clock = clock;
++    return owed > 0 ? owed : dt;
++}
  class Scene {
      constructor(viewer) {
          this.camera = new camera_1.default();
-@@ -52,6 +54,16 @@ class Scene {
+@@ -52,6 +67,16 @@ class Scene {
           * Affects HD MDX and M3 models.
           */
          this.lightPosition = gl_matrix_1.vec3.fromValues(0, 0, 10000);
@@ -5236,13 +6099,16 @@ index afd956b8a078be77190d840a7fe5cb4d2c76797a..e5be08a165678cce92965ab9a0e08fa3
          this.viewer = viewer;
          const canvas = viewer.canvas;
          const width = canvas.width;
-@@ -169,9 +181,15 @@ class Scene {
+@@ -169,9 +194,18 @@ class Scene {
          const instances = this.instances;
          this.visibleCells = 0;
          this.visibleInstances = 0;
 +        // OpenWar3: the cells the camera cannot see, kept for the second pass below.
 +        const ow3Hidden = ow3HiddenCells;
 +        ow3Hidden.length = 0;
++        // OpenWar3: the scene's own clock, so an instance that was skipped for a frame or two (the
++        // staggered hidden pass below) is handed every millisecond it is owed when next reached.
++        const ow3Clock = (this.ow3Clock = (this.ow3Clock ?? 0) + dt);
          // Update and collect all of the visible instances.
          for (const cell of this.grid.cells) {
 -            if (cell.isVisible(camera)) {
@@ -5253,10 +6119,34 @@ index afd956b8a078be77190d840a7fe5cb4d2c76797a..e5be08a165678cce92965ab9a0e08fa3
                  this.visibleCells += 1;
                  for (const instance of cell.instances) {
                      // If an instance is rendered, wasn't updated on this frame, and has no parent, update it.
-@@ -184,6 +202,26 @@ class Scene {
-                 }
-             }
-         }
+@@ -179,11 +213,63 @@ class Scene {
+                     // Note that the update frame is needed because instances can exist in any number of cells at the same time.
+                     if (instance.rendered && instance.updateFrame < frame && !instance.parent) {
+                         instance.updateFrame = frame;
+-                        instance.update(dt);
++                        // OpenWar3: furniture in view is re-posed on every `ow3StaticStride`th frame
++                        // (a phone's lever, render/mobilePerf.ts) and drawn on every one: a tree's
++                        // sway sampled at 30 Hz reads the same, and most of what is in view is trees.
++                        const sStride = this.ow3StaticStride ?? 1;
++                        // …and so is a body wearing a SHARED skeleton with nothing hung on it, every
++                        // `ow3DynamicStride`th frame: its skeleton is in its own space and its matrix
++                        // follows it every frame (u_instance), so only the clip steps at 30 Hz.
++                        const dStride = this.ow3DynamicStride ?? 1;
++                        const stride = instance.ow3Static ? sStride : dStride > 1 && instance.ow3LocalPose === true && instance.ow3SharedTexture && instance.children.length === 0 ? dStride : 1;
++                        if (stride > 1 && (frame + (instance.ow3Phase ?? (instance.ow3Phase = (Math.random() * 4) | 0))) % stride !== 0 && instance.ow3Frame !== undefined
++                            // …but never in a pose evicted while the camera was away (ow3GrowPose).
++                            && !(instance.ow3LodPose && instance.ow3LodPose.dead)) {
++                            if (instance.isVisible(camera)) {
++                                this.renderInstance(instance);
++                            }
++                            continue;
++                        }
++                        const owed = ow3Owed(instance, frame, ow3Clock, dt, this.ow3HiddenStride ?? 1);
++                        instance.update(owed);
++                    }
++                }
++            }
++        }
 +        // OpenWar3: …and everything the camera cannot see still KEEPS TIME. Stock, an instance
 +        // outside the frustum was simply not updated: its clip stood still, `sequenceEnded`
 +        // never came, and an animation EVENT (a spawned model, a splat, an ubersplat) keyed
@@ -5266,22 +6156,76 @@ index afd956b8a078be77190d840a7fe5cb4d2c76797a..e5be08a165678cce92965ab9a0e08fa3
 +        // has to land somewhere (handlers/mdx/modelinstance.js). A SECOND pass, so an instance
 +        // that straddles a visible cell and a hidden one is drawn, never merely ticked: the
 +        // first pass stamped `updateFrame` on everything it reached.
-+        for (const cell of ow3Hidden) {
++        //
++        // …and STAGGERED: a hidden cell is reached on one frame in `ow3HiddenStride` (the cells
++        // take turns), and its instances are then handed all the time they are owed. Nobody sees
++        // a hidden clock, so what this changes is only how late an off-screen animation event
++        // lands — by a few frames at most — while thousands of trees and doodads off screen
++        // stop costing a call each, every frame. A cell that comes into view is updated that
++        // frame by the first pass, with everything it is owed.
++        const stride = this.ow3HiddenStride ?? 1;
++        const turn = frame % stride;
++        for (let c = 0; c < ow3Hidden.length; c++) {
++            const cell = ow3Hidden[c];
++            if (stride > 1 && (cell.ow3Index ?? (cell.ow3Index = this.grid.cells.indexOf(cell))) % stride !== turn) continue;
 +            for (const instance of cell.instances) {
++                // Furniture keeps no clock off camera (Doodad's `ow3Static`).
++                if (instance.ow3Static) continue;
 +                if (instance.rendered && instance.updateFrame < frame && !instance.parent) {
 +                    instance.updateFrame = frame;
++                    const owed = ow3Owed(instance, frame, ow3Clock, dt, stride);
 +                    if (instance.ow3TickHidden) {
-+                        instance.ow3TickHidden(dt * instance.timeScale);
-+                    }
-+                }
-+            }
-+        }
++                        instance.ow3TickHidden(owed * instance.timeScale);
+                     }
+                 }
+             }
+         }
 +        ow3Hidden.length = 0;
          // Sort the visible instances based on depth.
          instances.length = this.visibleInstances;
          instances.sort((a, b) => a.depth - b.depth);
+@@ -222,6 +308,39 @@ class Scene {
+      */
+     renderOpaque() {
+         const instances = this.instances;
++        // OpenWar3: a phone draws the instances that differ only in where they stand (mostly the
++        // trees: ~150 in a frame, in ~30 groups) together, one call per batch (`ow3Instancing`,
++        // ModelInstance.ow3BatchKey). Opaque, so the order between groups is free: the depth
++        // test decides what shows.
++        if (this.ow3Instancing) {
++            const groups = ow3Groups;
++            groups.clear();
++            for (let i = 0, l = instances.length; i < l; i++) {
++                const instance = instances[i];
++                const key = instance.ow3BatchKey ? instance.ow3BatchKey() : null;
++                if (key === null) {
++                    instance.renderOpaque();
++                    continue;
++                }
++                const list = groups.get(key);
++                if (list) {
++                    list.push(instance);
++                }
++                else {
++                    groups.set(key, [instance]);
++                }
++            }
++            for (const list of groups.values()) {
++                if (list.length === 1) {
++                    list[0].renderOpaque();
++                }
++                else {
++                    list[0].ow3RenderOpaqueInstanced(list);
++                }
++            }
++            groups.clear();
++            return;
++        }
+         for (let i = 0, l = instances.length; i < l; i++) {
+             instances[i].renderOpaque();
+         }
 diff --git a/dist/cjs/viewer/skeletalnode.js b/dist/cjs/viewer/skeletalnode.js
-index 2ae99b7f8f6167035bd01cf13339de280c3f402c..64281c010591f82e43696323f024f66ed5bfa6e7 100644
+index 3823095cd2cae93445276b4147c67c5250c17837..eb527980310e2e8e731aa5848cb4e4335187e1e1 100644
 --- a/dist/cjs/viewer/skeletalnode.js
 +++ b/dist/cjs/viewer/skeletalnode.js
 @@ -3,6 +3,17 @@ Object.defineProperty(exports, "__esModule", { value: true });
@@ -5326,18 +6270,3 @@ index 2ae99b7f8f6167035bd01cf13339de280c3f402c..64281c010591f82e43696323f024f66e
          let computedLocation;
          let computedRotation;
          let computedScaling;
-diff --git a/dist/cjs/viewer/handlers/w3x/viewer.js b/dist/cjs/viewer/handlers/w3x/viewer.js
---- a/dist/cjs/viewer/handlers/w3x/viewer.js
-+++ b/dist/cjs/viewer/handlers/w3x/viewer.js
-@@ -45,7 +45,10 @@
-         this.groundShader = this.webgl.createShader(ground_vert_1.default, ground_frag_1.default);
-         this.waterShader = this.webgl.createShader(water_vert_1.default, water_frag_1.default);
-         this.cliffShader = this.webgl.createShader(cliffs_vert_1.default, cliffs_frag_1.default);
--        this.loadBaseFiles();
-+        // OpenWar3: retain the rejecting operation, not only its success event. The host
-+        // attaches its loading gate after construction; handle early rejection meanwhile.
-+        this.baseFilesPromise = this.loadBaseFiles();
-+        this.baseFilesPromise.catch(() => {});
-     }
-     async loadBaseFiles() {
-         const promises = [

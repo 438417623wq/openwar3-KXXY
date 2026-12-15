@@ -1,6 +1,7 @@
 import type { DataSource } from "../../vfs/types";
 import { modalOver } from "../modal";
 import { blpToCanvas } from "../../render/blputil";
+import { imageBytes } from "../../render/assetSolver";
 import { wc3StripMarkup, wc3ToHtml } from "../wc3Text";
 import { gameFontStack, gameFontsReady, onGameFontsReady } from "../gameFont";
 import type { FdfFrame } from "./parser";
@@ -162,6 +163,13 @@ export interface FdfScreenOptions {
   /** BUTTON frames that behave as dropdowns (PlayerSlot's TeamButton / ColorButton are
    *  declared as plain BUTTONs in the FDF; the engine gives them a menu). */
   dropdownButtons?: string[];
+  /**
+   * The BUTTON frames whose click makes NO sound — a predicate on the frame name, because the
+   * frames that need it are stamped at runtime under names of their own (`QuestListItemButton7`).
+   * Every other FDF button answers with the UI's click (`setFdfClickSound`); the Quest Log's
+   * rows are the exception the real client shows: selecting a quest is silent.
+   */
+  silentButton?: (frameName: string) => boolean;
   /** Called after every build — including the rebuilds a resize triggers — so the screen
    *  can (re)fill its widgets from its own model. Widgets are DOM, and a rebuild throws
    *  the old DOM away; this is the hook that puts the contents back. */
@@ -175,6 +183,14 @@ export interface FdfScreenOptions {
    * add/remove edits are applied to the frame tree on every build.
    */
   overrides?: readonly FdfOverride[];
+  /** The decoded art, kept by the CALLER across mounts — for a screen that is mounted again
+   *  and again out of the same files. A mount otherwise decodes for itself and forgets, which
+   *  is right for a glue screen opened once and was most of a frame for the map's own panels
+   *  (ui/scriptFrames.ts): Gaias Retaliation's HUD changes several times a second, and every
+   *  rebuild decoded each of its TGAs afresh and encoded each back into a PNG — 43% of all
+   *  CPU in a profiled minute, and 5 frames a second. The same canvas build after build is
+   *  also what lets the encoders below (`artUrl`, `glowUrl`) answer from memory. */
+  artCache?: Map<string, HTMLCanvasElement | null>;
 }
 
 /** A mounted FDF screen: a full-viewport overlay that relayouts on resize. */
@@ -241,14 +257,15 @@ export async function mountFdfScreen(opts: FdfScreenOptions): Promise<FdfScreen>
   };
   let root = makeRoot();
 
-  const blpCache = new Map<string, HTMLCanvasElement | null>();
+  const blpCache = opts.artCache ?? new Map<string, HTMLCanvasElement | null>();
   const blpCanvas = (path: string): HTMLCanvasElement | null => {
     if (!path) return null;
     if (blpCache.has(path)) return blpCache.get(path)!;
     // The skin table is inconsistent about the extension — `GoldIcon` ends in `.blp` and
     // `ConsoleTexture01` does not (`UI\Console\Human\HumanUITile01`). The engine does not
     // care; neither should we, or the entire console strip resolves to nothing.
-    const bytes = opts.vfs.rawBytes(path) ?? (/\.\w{3,4}$/.test(path) ? null : opts.vfs.rawBytes(`${path}.blp`));
+    // A map's own skin may name the twin of what it ships (imageBytes).
+    const bytes = imageBytes(path, (p) => opts.vfs.rawBytes(p));
     // `reviveDeadAlpha` is the UI chrome's own quirk: the night elf and undead button faces
     // are painted textures shipped with an all-zero alpha channel, and the game draws them
     // (see render/blputil.ts). It has to be asked for at DECODE time — a canvas premultiplies,
@@ -345,6 +362,7 @@ export async function mountFdfScreen(opts: FdfScreenOptions): Promise<FdfScreen>
       sprites: opts.sprites ?? {},
       hidden: new Set(opts.hidden ?? []),
       dropdownButtons: new Set(opts.dropdownButtons ?? []),
+      silentButton: opts.silentButton,
       scrollAt, shortcuts, elements, controls, disposers, backdrops,
     });
     if (opts.oneLineLabels) fitRowLabels(elements, ROW_LABEL_GAP * fit.scale);
@@ -394,6 +412,10 @@ export async function mountFdfScreen(opts: FdfScreenOptions): Promise<FdfScreen>
     setText(name, text): void {
       const el = elements.get(name);
       if (!el) return;
+      // A TEXTAREA's words are its lines, not a label. ONE line, whatever breaks are in it: a
+      // colour left open runs on across them.
+      const area = controls.get(name) as Partial<TextAreaControl> | undefined;
+      if (area?.setLines) return area.setLines([text]);
       const span = el.querySelector("span");
       if (span) span.innerHTML = wc3ToHtml(text);
     },
@@ -495,6 +517,8 @@ interface RenderCtx {
   hidden: Set<string>;
   /** BUTTON frames the screen wants treated as dropdowns (PlayerSlot's Team/Colour). */
   dropdownButtons: Set<string>;
+  /** `FdfScreenOptions.silentButton`. */
+  silentButton?: (frameName: string) => boolean;
   /** Where each scrolling FRAME (`renderScrollFrame`) stood before this rebuild, by frame
    *  name — a relayout must not throw the player back to the top of a list they had scrolled. */
   scrollAt: Map<string, number>;
@@ -555,7 +579,7 @@ function renderFrame(
     paintHighlight(el, f, ctx);
   } else if ((f.type === "SPRITE" || f.type === "MODEL") && ctx.sprites[f.name]) {
     const canvas = ctx.blpCanvas(ctx.sprites[f.name]);
-    if (canvas) el.style.background = `url(${canvas.toDataURL()}) center/contain no-repeat`;
+    if (canvas) el.style.background = `url(${artUrl(canvas)}) center/contain no-repeat`;
   }
 
   parentEl.appendChild(el);
@@ -565,6 +589,10 @@ function renderFrame(
   if (kind) {
     renderWidget(kind, el, node, f, px, ctx, abs);
   } else if (f.type === "SIMPLEBUTTON") {
+    // A SIMPLEBUTTON may carry its picture as an INLINE `Texture` block instead of naming four
+    // face templates — a custom UI's button whose art the script sets on that child
+    // (Gaias Retaliation's `GaiasHideableButton`). Under the faces, so the highlight adds over it.
+    for (const child of node.children) if (child.frame.type === "TEXTURE" || child.frame.type === "STRING") renderFrame(child, el, ctx, abs);
     renderSimpleButtonLayers(el, f, ctx);
   } else if (isButton) {
     renderButtonLayers(el, node, f, px, ctx, abs);
@@ -715,7 +743,10 @@ function renderWidget(
   } else if (kind === "edit") {
     ctx.controls.set(f.name, buildEditBox(el, f, scale));
   } else if (kind === "textarea") {
-    ctx.controls.set(f.name, buildTextArea(el, f, scale, scrollBarStyle(node, ctx)));
+    const area = buildTextArea(el, f, scale, scrollBarStyle(node, ctx));
+    ctx.controls.set(f.name, area);
+    const text = ctx.textOverrides[f.name];
+    if (text) area.setLines([text]);
   } else if (kind === "popup") {
     // A POPUPMENU names its label frame outright (PopupTitleFrame). A BUTTON pressed into
     // service as a dropdown (PlayerSlot's TeamButton / ColorButton) doesn't, and names its
@@ -826,7 +857,7 @@ function paintHighlight(el: HTMLElement, f: FdfFrame, ctx: RenderCtx): void {
   const type = (strProp(f, "HighlightType") ?? "SHADE").toUpperCase();
   if (type === "FILETEXTURE") {
     const art = texture(f, "HighlightAlphaFile", ctx);
-    if (art) el.style.background = `url(${art.toDataURL()}) center/100% 100% no-repeat`;
+    if (art) el.style.background = `url(${artUrl(art)}) center/100% 100% no-repeat`;
     return;
   }
   const c = firstProp(f, "HighlightColor")?.args ?? [];
@@ -868,7 +899,11 @@ function stretched(canvas: HTMLCanvasElement, cls: string): HTMLCanvasElement {
  */
 function scrollBarStyle(node: LaidOutFrame, ctx: RenderCtx): ScrollBarStyle | null {
   const bar = node.children.find((c) => c.frame.type === "SCROLLBAR")?.frame;
-  if (!bar) return null;
+  return bar ? barStyle(bar, ctx) : null;
+}
+
+/** …from the SCROLLBAR frame itself. */
+function barStyle(bar: FdfFrame, ctx: RenderCtx): ScrollBarStyle {
   const scale = ctx.fit.scale;
   /** A named sub-frame's ControlBackdrop, composited at a pixel size. */
   const face = (name: string | undefined) => {
@@ -932,6 +967,11 @@ function popupMenuStyle(f: FdfFrame, node: LaidOutFrame, ctx: RenderCtx): PopupM
     border: (numProp(menu, "MenuBorder") ?? 0.009) * scale,
     fontSize: Math.max(8, (firstProp(menu, "FrameFont")?.args[1]?.n ?? 0.011) * scale * POPUP_LABEL_SCALE),
     highlight: highlight && highlight.length >= 3 ? rgba(highlight) : "rgb(252, 211, 18)",
+    // The glue's bar, or — a screen built from the in-game templates alone — the in-game one.
+    bar: () => {
+      const bar = ctx.lib.resolveRoot("StandardScrollBarTemplate") ?? ctx.lib.resolveRoot("EscMenuScrollBarTemplate");
+      return bar ? barStyle(bar, ctx) : null;
+    },
   };
 }
 
@@ -989,6 +1029,10 @@ function renderButtonLayers(
     const canvas = compositeBackdrop(pushedChild.frame, Math.round(px.width), Math.round(px.height), ctx);
     if (canvas) {
       canvas.className = "fdf-pushed";
+      // Only a button WITH a Down face trades its normal one for it while held: one with none
+      // (the Quest Log's rows, ui/questDialog.ts) keeps the face it has, as the engine's single
+      // backdrop-per-state does, instead of going blank under the cursor.
+      el.classList.add("fdf-has-pushed");
       canvas.style.position = "absolute";
       canvas.style.inset = "0";
       canvas.style.width = "100%";
@@ -1252,8 +1296,13 @@ function textureImage(f: FdfFrame, ctx: RenderCtx): string | null {
   // SIMPLEBUTTON's `UseHighlight` row did under the cursor.)
   const additive = strProp(f, "AlphaMode") === "ADD";
   const uv = firstProp(f, "TexCoord")?.args;
-  if (!uv || uv.length < 4) return (additive ? intensityAsAlpha(src) : src).toDataURL();
+  if (!uv || uv.length < 4) return artUrl(src, additive ? "add" : "", () => (additive ? intensityAsAlpha(src) : src));
   const [l, r, t, b] = [uv[0].n ?? 0, uv[1].n ?? 1, uv[2].n ?? 0, uv[3].n ?? 1];
+  return artUrl(src, `${additive ? "add" : ""}:${l},${r},${t},${b}`, () => cutTexture(src, l, r, t, b, additive));
+}
+
+/** `textureImage`'s UV sub-rect, cut out of the decoded file. */
+function cutTexture(src: HTMLCanvasElement, l: number, r: number, t: number, b: number, additive: boolean): HTMLCanvasElement {
   const sx = Math.round(l * src.width);
   const sy = Math.round(t * src.height);
   const sw = Math.max(1, Math.round((r - l) * src.width));
@@ -1262,7 +1311,22 @@ function textureImage(f: FdfFrame, ctx: RenderCtx): string | null {
   out.width = sw;
   out.height = sh;
   out.getContext("2d")?.drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
-  return (additive ? intensityAsAlpha(out) : out).toDataURL();
+  return additive ? intensityAsAlpha(out) : out;
+}
+
+/**
+ * A decoded texture as a data URL, ONCE per (texture, treatment) — `glowUrl`'s rule for every
+ * other image a frame wears. Encoding a canvas to a PNG is the dear half of painting one, and
+ * a screen rebuilt out of a kept `artCache` asks for the same few images every time. Keyed on
+ * the decoded canvas, which is never drawn on again once it is in a cache.
+ */
+const artUrls = new WeakMap<HTMLCanvasElement, Map<string, string>>();
+function artUrl(src: HTMLCanvasElement, treatment = "", make: () => HTMLCanvasElement = () => src): string {
+  let urls = artUrls.get(src);
+  if (!urls) artUrls.set(src, (urls = new Map()));
+  let url = urls.get(treatment);
+  if (url === undefined) urls.set(treatment, (url = make().toDataURL()));
+  return url;
 }
 
 /** Paint a `Texture` frame — an image element in its own right (the console's tiles, the
@@ -1347,6 +1411,7 @@ function wireButton(el: HTMLElement, f: FdfFrame, ctx: RenderCtx): void {
   el.classList.add("fdf-button");
 
   const handler: (() => void) | undefined = ctx.handlers[f.name];
+  const silent = ctx.silentButton?.(f.name) ?? false;
   // A disabled button eats its click rather than firing — as does a button on a screen that
   // is mid-transition, which is what stops a second menu button being pressed while the
   // panels are already on their way out (issue #61). CSS kills the pointer events, but a
@@ -1354,7 +1419,7 @@ function wireButton(el: HTMLElement, f: FdfFrame, ctx: RenderCtx): void {
   const fire = (): void => {
     if (el.classList.contains("fdf-disabled")) return;
     if (el.closest(".fdf-screen-disabled, .fdf-screen-inert")) return;
-    clickSound?.(); // the button answers before its handler runs — the screen may leave
+    if (!silent) clickSound?.(); // the button answers before its handler runs — the screen may leave
     handler?.();
   };
   if (handler) {
@@ -1509,7 +1574,37 @@ function measureTextFrame(
   // that carries the stretch. A hair of slack first: a box measured to the exact advance width
   // clips the last glyph's right side bearing on some faces, and `overflow: hidden` on a TEXT
   // frame is unforgiving.
-  return (measureCtx.measureText(text).width * 1.04) / (fit.scale * fit.xScale);
+  return (widestLine(measureCtx, raw ?? "", text) * 1.04) / (fit.scale * fit.xScale);
+}
+
+/** The advance of the WIDEST line of a string. A text with breaks in it is as wide as its
+ *  longest line, not as all of them laid end to end — `wc3StripMarkup` flattens a `|n` to a
+ *  space, so the breaks are put back first. `plain` is the stripped text (a reserve of digits
+ *  has no `raw`). */
+function widestLine(ctx: CanvasRenderingContext2D, raw: string, plain: string): number {
+  const text = /\|n|[\r\n]/i.test(raw) ? wc3StripMarkup(raw.replace(/\|[nN]/g, "\n")) : plain;
+  let w = 0;
+  for (const line of text.split(/\r\n|[\r\n]/)) w = Math.max(w, ctx.measureText(line).width);
+  return w;
+}
+
+/**
+ * The size a string takes, in world units, outside any build — what a map's script reads back
+ * off a TEXT frame it never sized (`BlzFrameGetWidth` / `Height`, compat/frames.ts). The same
+ * arithmetic the layout uses, so the box the script lays out by is the box that is drawn.
+ * `widthWorld` 0 = not wrapped.
+ */
+export function measureUiText(raw: string, sizeWorld: number, widthWorld: number, scale: number): { width: number; lines: number } {
+  const text = raw ? wc3StripMarkup(raw.replace(/\|[nN]/g, "\n")) : "";
+  if (!text || !(scale > 0)) return { width: 0, lines: 1 };
+  measureCtx ??= document.createElement("canvas").getContext("2d");
+  if (!measureCtx) return { width: 0, lines: 1 };
+  measureCtx.font = `${Math.max(8, sizeWorld * scale)}px ${uiFont()}`;
+  const paras = text.split(/\r\n|[\r\n]/);
+  const width = (widestLine(measureCtx, raw, text) * 1.04) / scale;
+  let lines = 0;
+  for (const para of paras) lines += widthWorld > 0 ? wrappedLines(measureCtx, para, widthWorld * scale) : 1;
+  return { width, lines: Math.max(1, lines) };
 }
 
 /**

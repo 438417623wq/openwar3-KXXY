@@ -361,6 +361,9 @@ export class Frame {
   readonly reals = new Set<string>();
   /** Locals declared with no initialiser and not yet `set`: reading one kills the thread. */
   readonly unset = new Set<string>();
+  /** The ones that hold something else on another player's machine (Runtime.seatVars); null while
+   *  there is none, which is nearly always. */
+  seats: Map<string, Map<number, JassValue>> | null = null;
 }
 
 const MAX_CALL_DEPTH = 3000; // deep enough for blizzard.j; a backstop against runaway recursion
@@ -395,6 +398,13 @@ type ThreadGen = Generator<number, JassValue, void>;
  *  up on it (see the native). Two seconds at 60 Hz — well past any archive read, and short
  *  enough that a clip which never arrives costs a beat rather than the whole cinematic. */
 const WAIT_FOR_SOUND_SPINS = 120;
+
+/** The calls that write the map's boards, its countdown windows, its frames and its message area, natives and
+ *  blizzard.j's thin wrappers alike (see Interpreter.perSeat). */
+const DRAWS = /^(?:(?:Multiboard|Leaderboard|TimerDialog)(?!Get|Has)|Display(?:Timed)?Text|BlzFrame(?:Set|Clear|Add|Cage)|BlzHideOriginFrames)/;
+/** The natives that only answer (see Interpreter.onlyReads): asked again they change nothing, which
+ *  `GetRandomInt` cannot say. */
+const READS = /^(?:Get(?!Random)|Is|Load(?!TOC|Zep)|Have|I2|R2|S2|SubString|StringLength|StringCase|StringHash|Player$|Blz(?:Get|Is|FrameGet|FrameIs))/;
 
 const THREAD_NATIVES = new Set(["TriggerSleepAction", "TriggerWaitForSound", "TriggerExecute", "ConditionalTriggerExecute", "ExecuteFunc"]);
 /** …and the two `common.ai` adds, which only an AI script's VM knows (`Interpreter.aiScript`):
@@ -445,7 +455,7 @@ export type TraceRec =
   | { k: "set"; ph: 0 | 1; value: JassValue }
   /** An `if`: conditions (0, `bi` the branch being asked), the taken body (1, `bi` = -1 for
    *  else, -2 for none), and the audience fan-out (2) — see `exec`. */
-  | { k: "if"; ph: 0 | 1 | 2; bi: number; before: number; dep: boolean; ps: number[]; pi: number; pt: number; prevAudience: number | null; prevGuard: boolean }
+  | { k: "if"; ph: 0 | 1 | 2; bi: number; before: number; dep: boolean; ps: number[]; pi: number; pt: number }
   | { k: "loop"; iters: number; j: number; mid: boolean }
   | { k: "ecall"; args: JassValue[]; ph: 0 | 1 }
   | { k: "bin"; ph: 0 | 1; l: JassValue }
@@ -547,6 +557,7 @@ export class Interpreter {
       rt,
       call: (name, args) => this.callFunction(name, args),
       fireEvent: (kind, responses, matches) => this.fireEvent(kind, responses, matches),
+      enterRegionsNow: (u) => this.enterRegionsNow(u),
       flushHeroEvents: () => {
         const events = this.rt.hooks?.drainHeroEvents?.();
         if (events?.length) this.pumpHeroEvents(events as HeroEvent[]);
@@ -604,8 +615,11 @@ export class Interpreter {
    *  wait in any of these places either.
    *
    *  Resolution order: native impl → user function → declared-but-unimplemented native
-   *  (typed default) → unknown (null). Never throws for a missing target. */
-  callFunction(name: string, args: JassValue[], adoptWaits = false): JassValue {
+   *  (typed default) → unknown (null). Never throws for a missing target.
+   *
+   *  `engineOnly` skips the map's own replacement of the name: it is how a Lua map that put its
+   *  own function over a blizzard.j one still reaches the original it wrapped (compat/lua). */
+  callFunction(name: string, args: JassValue[], adoptWaits = false, engineOnly = false): JassValue {
     // The three that START a thread keep their thread rule from here too: run the actions
     // inline, and if they wait, the rest detaches and the caller carries on (execThreadNative,
     // hiveworkshop 275707). A JASS statement reaches that rule by its call site; this door is
@@ -626,7 +640,7 @@ export class Interpreter {
     // A HOST function (a Lua map's own — src/compat/lua/) is the map's code and outranks
     // blizzard.j's, exactly as a JASS map's own definition of a BJ would. It is looked up
     // before `functions` for that reason and after the natives, which are the engine's.
-    const host = this.rt.hostFunctions.get(name);
+    const host = engineOnly ? undefined : this.rt.hostFunctions.get(name);
     if (host) return this.callHost(name, host, args);
     const fn = this.rt.functions.get(name);
     if (fn) {
@@ -813,7 +827,7 @@ export class Interpreter {
     throw new ThreadCrash(why);
   }
 
-  private *callUserG(fn: FunctionDecl, args: JassValue[], ts: Trace): ThreadGen {
+  private *callUserG(fn: FunctionDecl, args: JassValue[], ts: Trace, seats?: (Map<number, JassValue> | undefined)[]): ThreadGen {
     // On a RESUME the frame comes back from the saved trace, so `args` are not looked at; the
     // depth and the record-only scope are re-entered exactly as the first time (a restored
     // thread's own depth starts at zero for that reason — see restoreThreads).
@@ -836,6 +850,8 @@ export class Interpreter {
         const p = fn.params[i];
         if (p.type === "real") frame.reals.add(p.name);
         frame.vars.set(p.name, args[i] ? coerceTo(p.type, args[i]) : defaultForType(p.type));
+        const theirs = seats?.[i];
+        if (theirs) (frame.seats ??= new Map()).set(p.name, theirs);
       }
       r = { k: "user", fn: fn.name, frame, ph: 0, li: 0 };
     }
@@ -849,7 +865,10 @@ export class Interpreter {
           else {
             if (loc.type === "real") frame.reals.add(loc.name);
             if (!loc.init) frame.unset.add(loc.name);
+            const reads = this.rt.localViewerReads;
             frame.vars.set(loc.name, loc.init ? coerceTo(loc.type, yield* this.evalG(loc.init, frame, ts)) : defaultForType(loc.type));
+            const theirs = loc.init && this.seatsOf(loc.init, reads, frame);
+            if (theirs) (frame.seats ??= new Map()).set(loc.name, theirs);
           }
         }
         r.ph = 1;
@@ -890,15 +909,24 @@ export class Interpreter {
         // A plain native over arguments that cannot wait never suspends, so it keeps no record
         // (nearly every statement there is — see TraceRec on which levels keep one).
         if (nat && !this.argsMayWait(s)) {
-          this.callNative(s.name, nat, s.args.map((a) => this.eval(a, frame)));
+          const reads = this.rt.localViewerReads;
+          const args = s.args.map((a) => this.eval(a, frame));
+          if (this.perSeat(s, reads)) this.callPerSeat(s, args, frame);
+          else this.callNative(s.name, nat, args);
           return JNULL;
         }
+        let seats: (Map<number, JassValue> | undefined)[] | undefined;
         const r = ts.take("call") ?? { k: "call" as const, args: [] as JassValue[], ph: 0 as 0 | 1 };
+        const fresh = r.ph === 0 && r.args.length === 0; // not a wait being resumed from a save
+        const reads = this.rt.localViewerReads;
         ts.recs.push(r);
         try {
           if (r.ph === 0) {
             while (r.args.length < s.args.length) {
-              const v = yield* this.evalG(s.args[r.args.length], frame, ts);
+              const arg = s.args[r.args.length], before = this.rt.localViewerReads;
+              const v = yield* this.evalG(arg, frame, ts);
+              const theirs = this.seatsOf(arg, before, frame);
+              if (theirs) (seats ??= [])[r.args.length] = theirs;
               r.args.push(v);
             }
             r.ph = 1;
@@ -908,13 +936,17 @@ export class Interpreter {
             yield* this.execThreadNative(s.name, args, ts);
             return JNULL;
           }
+          if (fresh && this.perSeat(s, reads)) {
+            this.callPerSeat(s, args, frame);
+            return JNULL;
+          }
           if (nat) {
             this.callNative(s.name, nat, args);
             return JNULL;
           }
           const fn = this.rt.functions.get(s.name);
           if (fn) {
-            yield* this.callUserG(fn, args, ts); // a user function may wait (PolledWait, a spawn loop, …)
+            yield* this.callUserG(fn, args, ts, seats); // a user function may wait (PolledWait, a spawn loop, …)
             return JNULL;
           }
           this.missing(s.name);
@@ -925,7 +957,10 @@ export class Interpreter {
       }
       case "set": {
         if (!this.mayWait(s.value) && !(s.index !== undefined && this.mayWait(s.index))) {
-          this.assign(s, this.eval(s.value, frame), s.index !== undefined ? asInt(this.eval(s.index, frame)) : 0, frame);
+          const reads = this.rt.localViewerReads;
+          const value = this.eval(s.value, frame);
+          const theirs = this.seatsOf(s.value, reads, frame);
+          this.assign(s, value, s.index !== undefined ? asInt(this.eval(s.index, frame)) : 0, frame, theirs);
           return JNULL;
         }
         const r = ts.take("set") ?? { k: "set" as const, ph: 0 as 0 | 1, value: JNULL as JassValue };
@@ -948,8 +983,8 @@ export class Interpreter {
       case "if": {
         const resumed = ts.take("if");
         const r = resumed ?? {
-          k: "if" as const, ph: 0 as 0 | 1 | 2, bi: 0, before: this.rt.localViewerReads, dep: false,
-          ps: [] as number[], pi: 0, pt: -2, prevAudience: null as number | null, prevGuard: false,
+          k: "if" as const, ph: 0 as 0 | 1 | 2, bi: 0, before: this.rt.localViewerReads, dep: false as boolean,
+          ps: [] as number[], pi: 0, pt: -2,
         };
         ts.recs.push(r);
         try {
@@ -957,6 +992,7 @@ export class Interpreter {
           // SLEEP — `if not PrepSuicideOnPlayer(seconds) then` is common.ai's own wave loop.
           // The map's own pass below is the same statement, plus the audience fan-out.
           if (r.ph === 0) {
+            const stores = this.mapStores;
             // evalG: a condition that calls a script function may WAIT, and the thread waits
             // with it (`if not Buy(hero, item) then` — see evalG).
             for (; r.bi < s.branches.length; r.bi++) {
@@ -968,12 +1004,32 @@ export class Interpreter {
             // or through a BJ wrapper. It sees only the CONDITIONS — reads inside the body are the
             // body's business, and a later branch's condition that was never reached is genuinely
             // unknown rather than assumed (stated because it is the honest limit of the probe).
-            r.dep = this.rt.localViewerReads !== r.before;
+            //
+            // A condition that STORES in the map's own variables is doing work, not asking who is
+            // there, and the work must not be done again for every seat. A compiled map (Wurst, and
+            // anything that calls its start-up through TriggerEvaluate) runs whole packages this
+            // way: Survival Chaos Reborn's entire start-up was run four times over, and the game
+            // went on in the last seat's copy — its mode vote never shown, everybody's race panel
+            // player 3's. blizzard.j's predicates count in their own `bj_` globals, which is not that.
+            r.dep = this.rt.localViewerReads !== r.before && this.mapStores === stores;
             r.ph = 1;
           }
           if (r.ph === 1) {
-            const left = r.bi >= 0 ? yield* this.execBlockG(s.branches[r.bi].body, frame, ts)
-              : r.bi === -1 ? yield* this.execBlockG(s.elseBody!, frame, ts) : JNULL;
+            const body = r.bi >= 0 ? s.branches[r.bi].body : r.bi === -1 ? s.elseBody! : null;
+            // …as THIS machine's player, when it is one of those: what the block puts on screen is
+            // theirs, and the others have a pass each coming (Runtime.ownPass). Stepped by hand
+            // for the same reason those are — a block that sleeps gives the machine back.
+            const own = r.dep && !this.aiScript && this.rt.audience === null && !this.rt.ownPass;
+            let left: JassValue = JNULL;
+            if (body && own) {
+              const pass = this.execBlockG(body, frame, ts);
+              let step = this.asOwn(() => pass.next());
+              while (!step.done) {
+                yield step.value as number;
+                step = this.asOwn(() => pass.next());
+              }
+              left = step.value as JassValue;
+            } else if (body) left = yield* this.execBlockG(body, frame, ts);
             if (left === RETURN_MARK || left === EXIT_MARK) return left;
             if (this.aiScript) return JNULL;
             // (The HOST's own pass above is the statement exactly as it has always run —
@@ -981,7 +1037,9 @@ export class Interpreter {
             // Only the OUTERMOST such statement fans out. Inside a `forAudience` the runtime has
             // already resolved who is watching, so `GetLocalPlayer` is answering correctly and a
             // second fan-out would be N² passes of the same block for the same person.
-            if (!r.dep || this.rt.audience !== null) return JNULL;
+            // Nor inside OUR pass of one: the others' passes of the outer block reach this one
+            // themselves, and a block meant for us alone must not run as them from in here.
+            if (!own) return JNULL;
             r.ps = [...this.rt.viewers()].filter((p) => p !== this.rt.localPlayer); // the local one already ran, as itself, with writes allowed
             r.pi = 0;
             r.pt = -2;
@@ -989,28 +1047,24 @@ export class Interpreter {
           }
           for (; r.pi < r.ps.length; r.pi++) {
             const p = r.ps[r.pi];
-            if (!(resumed && r.pt !== -2)) {
-              r.prevAudience = this.rt.audience;
-              r.prevGuard = this.rt.presentationOnly;
+            if (r.pt === -2) {
+              r.pt = this.asSeat(p, () => {
+                for (let i = 0; i < s.branches.length; i++) if (truthy(this.eval(s.branches[i].cond, frame))) return i;
+                return s.elseBody ? -1 : -3;
+              });
             }
-            this.rt.audience = p;
-            this.rt.presentationOnly = true; // world writes refused for the extra passes only
-            try {
-              if (r.pt === -2) {
-                let t = -3;
-                for (let i = 0; i < s.branches.length; i++) {
-                  if (truthy(this.eval(s.branches[i].cond, frame))) { t = i; break; }
-                }
-                r.pt = t >= 0 ? t : s.elseBody ? -1 : -3;
+            const body = r.pt >= 0 ? s.branches[r.pt].body : r.pt === -1 ? s.elseBody! : null;
+            if (body) {
+              // Stepped by hand: a block that SLEEPS hands the machine back to every other thread,
+              // and none of those is running as `p`.
+              const pass = this.execBlockG(body, frame, ts);
+              let step = this.asSeat(p, () => pass.next());
+              while (!step.done) {
+                yield step.value as number;
+                step = this.asSeat(p, () => pass.next());
               }
-              const left = r.pt >= 0 ? yield* this.execBlockG(s.branches[r.pt].body, frame, ts)
-                : r.pt === -1 ? yield* this.execBlockG(s.elseBody!, frame, ts) : JNULL;
-              if (left === RETURN_MARK || left === EXIT_MARK) return left;
-            } finally {
-              // Restored even if the block throws, or the runtime answers `GetLocalPlayer` as
-              // somebody else for the rest of the match — the same care `forAudience` takes.
-              this.rt.audience = r.prevAudience;
-              this.rt.presentationOnly = r.prevGuard;
+              // However p's block ended, OURS is the one that says where this thread goes next:
+              // `if GetLocalPlayer() != p then return` sends the others home, not us.
             }
             r.pt = -2;
           }
@@ -1047,14 +1101,175 @@ export class Interpreter {
   }
 
   /** The write of a `set` statement, once its value (and index) are known. */
-  private assign(s: Extract<Stmt, { kind: "set" }>, value: JassValue, idx: number, frame: Frame): void {
+  private assign(s: Extract<Stmt, { kind: "set" }>, value: JassValue, idx: number, frame: Frame, seats?: Map<number, JassValue>): void {
+    if (this.passUndo) this.noteForUndo(this.passUndo, s, idx, frame);
+    this.keepSeats(s, value, idx, frame, seats);
     if (s.index !== undefined) {
-      this.arrayFor(s.name, frame).set(idx, value);
+      const arr = this.arrayFor(s.name, frame);
+      if (arr === this.rt.globalArrays.get(s.name) && !s.name.startsWith("bj_")) this.mapStores++;
+      arr.set(idx, value);
     } else if (frame.vars.has(s.name)) {
       frame.unset.delete(s.name);
       frame.vars.set(s.name, frame.reals.has(s.name) ? coerceTo("real", value) : value);
     } else {
+      if (!s.name.startsWith("bj_")) this.mapStores++;
       this.rt.assignGlobal(s.name, value); // may raise a variable event, synchronously
+    }
+  }
+
+  /**
+   * What the other players' machines hold in a variable being written (Runtime.seatVars).
+   *
+   * Written outside any `GetLocalPlayer` block it is the same for everybody, unless the value was
+   * itself worked out from who is watching (`theirs`); in one player's pass it is theirs alone, and
+   * goes back to ours when the pass ends; and in OUR pass the others are left with what it held.
+   */
+  private keepSeats(s: Extract<Stmt, { kind: "set" }>, value: JassValue, idx: number, frame: Frame, theirs?: Map<number, JassValue>): void {
+    const { rt } = this;
+    const mine = frame.vars.has(s.name) || frame.arrays.has(s.name);
+    const held = mine ? frame.seats : rt.seatVars;
+    const key = s.index !== undefined ? `${s.name}[${idx}]` : s.name;
+    const seat = rt.presentationOnly ? rt.audience : null;
+    if (seat === null && !rt.ownPass) {
+      if (theirs) (mine ? (frame.seats ??= new Map()) : rt.seatVars).set(key, theirs);
+      else if (held?.size) held.delete(key);
+      return;
+    }
+    if (this.aiScript) return;
+    const others = seat === null ? rt.viewers().filter((p) => p !== rt.localPlayer) : [];
+    if (seat === null && others.length === 0) return; // nobody else is watching anything
+    let at = held?.get(key);
+    if (!at) (mine ? (frame.seats ??= new Map()) : rt.seatVars).set(key, (at = new Map()));
+    if (seat !== null) {
+      at.set(seat, !mine || s.index !== undefined || !frame.reals.has(s.name) ? value : coerceTo("real", value));
+      return;
+    }
+    const was = s.index !== undefined ? this.arrayFor(s.name, frame).get(idx) : mine ? frame.vars.get(s.name)! : rt.globals.get(s.name) ?? JNULL;
+    for (const p of others) if (!at.has(p)) at.set(p, was);
+  }
+
+  /** What each other player's machine makes of an expression that just read who is watching, or
+   *  nothing where it did not. One that DOES something is not worked out again for them: theirs is
+   *  then an empty value, which no player, no number and no test will match. */
+  private seatsOf(e: Expr, readsBefore: number, frame: Frame): Map<number, JassValue> | undefined {
+    const { rt } = this;
+    if (rt.localViewerReads === readsBefore || this.aiScript || rt.audience !== null || rt.ownPass) return undefined;
+    const others = rt.viewers().filter((p) => p !== rt.localPlayer);
+    if (others.length === 0) return undefined;
+    const pure = this.onlyReads(e);
+    return new Map(others.map((p) => [p, pure ? this.asSeat(p, () => this.eval(e, frame)) : JNULL]));
+  }
+
+  /** A variable that differs by machine is read: asking who is watching by another name, so it
+   *  counts as that (`exec`), and in another player's pass it is what THEY hold. */
+  private theirs(at: Map<number, JassValue> | undefined): JassValue | undefined {
+    if (!at) return undefined;
+    this.rt.localViewerReads++;
+    return this.rt.presentationOnly && this.rt.audience !== null ? at.get(this.rt.audience) : undefined;
+  }
+
+  /** Can this be worked out again with nothing to show for it? */
+  private onlyReads(e: Expr): boolean {
+    switch (e.kind) {
+      case "index": return this.onlyReads(e.index);
+      case "unary": return this.onlyReads(e.expr);
+      case "binary": return this.onlyReads(e.left) && this.onlyReads(e.right);
+      case "call": {
+        if (!e.args.every((a) => this.onlyReads(a))) return false;
+        const fn = this.rt.functions.get(e.name);
+        if (!fn) return READS.test(e.name);
+        let known = this.readers.get(fn);
+        if (known === undefined) {
+          this.readers.set(fn, false); // one that calls itself is not worth the question
+          const only = fn.locals.length === 0 && fn.body.length === 1 ? fn.body[0] : null;
+          known = only?.kind === "return" && !!only.value && this.onlyReads(only.value);
+          this.readers.set(fn, known);
+        }
+        return known;
+      }
+      default: return true;
+    }
+  }
+  private readonly readers = new WeakMap<FunctionDecl, boolean>();
+
+  /** Writes to the map's own globals so far — what an `if` watches its condition by (`exec`). */
+  private mapStores = 0;
+
+  /**
+   * The variables a pass run for ANOTHER seat has written, each with the way back — null outside
+   * one. Every machine in a WC3 game has its own copy of the script's variables, so what
+   * `if GetLocalPlayer() == p` stores on p's machine is never seen on ours; we run p's pass here,
+   * on the one copy we keep, and put it back when the pass ends.
+   */
+  private passUndo: Array<() => void> | null = null;
+
+  /** Run `fn` as our own pass of a `GetLocalPlayer` block (Runtime.ownPass). */
+  private asOwn<T>(fn: () => T): T {
+    this.rt.ownPass = true;
+    try {
+      return fn();
+    } finally {
+      this.rt.ownPass = false;
+    }
+  }
+
+  /**
+   * Does this call draw something, with arguments that depended on WHO IS WATCHING?
+   *
+   * The other way a script says "this player's screen" is in the call itself, with no block round
+   * it: `DisplayTimedTextToPlayer(GetLocalPlayer(), 0, 0, 10, s)` is a line for everybody, and
+   * `MultiboardDisplay(mb, GetLocalPlayer() == p)` one board for one player. Asked of the calls
+   * that write the map's boards and its message area alone — whatever else reads the local player
+   * on its way into a call keeps the one answer it always had.
+   */
+  private perSeat(s: Extract<Stmt, { kind: "call" }>, readsBefore: number): boolean {
+    return this.rt.localViewerReads !== readsBefore && DRAWS.test(s.name) && !this.aiScript
+      && this.rt.audience === null && !this.rt.ownPass;
+  }
+
+  /** Make such a call for us and then for each other player, its arguments worked out as them. */
+  private callPerSeat(s: Extract<Stmt, { kind: "call" }>, args: JassValue[], frame: Frame): void {
+    const others = this.rt.viewers().filter((p) => p !== this.rt.localPlayer);
+    this.asOwn(() => this.callFunction(s.name, args));
+    for (const p of others) this.asSeat(p, () => this.callFunction(s.name, s.args.map((a) => this.eval(a, frame))));
+  }
+
+  /** Run `fn` as the player watching at seat `p`: `GetLocalPlayer` is p, the world is not written
+   *  to, and the variables are as they were once it is over — even if it throws, or the runtime
+   *  answers as somebody else for the rest of the match (the care `forAudience` takes). */
+  private asSeat<T>(p: number, fn: () => T): T {
+    const { audience, presentationOnly } = this.rt;
+    const outer = this.passUndo;
+    const undo: Array<() => void> = (this.passUndo = []);
+    this.rt.audience = p;
+    this.rt.presentationOnly = true; // world writes refused for the extra passes only
+    try {
+      return fn();
+    } finally {
+      this.rt.audience = audience;
+      this.rt.presentationOnly = presentationOnly;
+      this.passUndo = outer;
+      for (let i = undo.length - 1; i >= 0; i--) undo[i]();
+    }
+  }
+
+  private noteForUndo(undo: Array<() => void>, s: Extract<Stmt, { kind: "set" }>, idx: number, frame: Frame): void {
+    const { name } = s;
+    if (s.index !== undefined) {
+      const arr = this.arrayFor(name, frame);
+      const was = arr.written(idx);
+      undo.push(() => arr.restore(idx, was));
+    } else if (frame.vars.has(name)) {
+      const was = frame.vars.get(name)!;
+      const unset = frame.unset.has(name);
+      undo.push(() => {
+        frame.vars.set(name, was);
+        if (unset) frame.unset.add(name);
+      });
+    } else {
+      const { globals } = this.rt;
+      const was = globals.get(name);
+      undo.push(() => (was === undefined ? globals.delete(name) : globals.set(name, was)));
     }
   }
 
@@ -1306,6 +1521,11 @@ export class Interpreter {
       case "var": {
         // One lookup a scope: a stored value is never `undefined`, so a miss is the answer.
         const l = frame?.vars.get(e.name);
+        const held = l !== undefined ? frame!.seats : this.rt.seatVars;
+        if (held !== null && held.size) {
+          const theirs = this.theirs(held.get(e.name));
+          if (theirs) return theirs;
+        }
         if (l !== undefined) {
           // A local that was declared and never given a value: the game kills the thread that
           // reads it (it does not hand back a default), so nothing after this line runs.
@@ -1319,6 +1539,11 @@ export class Interpreter {
       }
       case "index": {
         const idx = asInt(this.eval(e.index, frame));
+        const held = frame?.arrays.has(e.name) ? frame.seats : this.rt.seatVars;
+        if (held !== null && held.size) {
+          const theirs = this.theirs(held.get(`${e.name}[${idx}]`));
+          if (theirs) return theirs;
+        }
         return this.arrayFor(e.name, frame).get(idx);
       }
       case "call":
@@ -1988,6 +2213,7 @@ export class Interpreter {
    * differs is how membership is computed — the baseline, the filter and the responses
    * are the rect event's. See `inRangeMembers`. */
   pumpRegions(units: ReadonlyArray<UnitSnapshot>): void {
+    this.fireBirthCrossings();
     const gen = ++this.regionGen;
     // Which units MOVED since the last pump (a unit new to the pump counts as moved), and which
     // are GONE. A rect registration whose rects are as they were, and which was pumped last
@@ -2102,6 +2328,84 @@ export class Interpreter {
     }
   }
 
+  /** A unit the script has just CREATED enters every watched region it stands in as it is
+   *  made — but only the registration's FILTER runs inside `CreateUnit`. The trigger's own
+   *  conditions and actions wait until the thread that made the unit has let go
+   *  (`fireBirthCrossings`), and two maps between them pin both halves:
+   *
+   *   * W3Champions' Castle Fight: its unit indexer IS the filter
+   *     (`TriggerRegisterEnterRegion(t, r, Filter(f))`, no action — how every indexer is
+   *     written), and a unit ordered on the line after it is made must already be indexed
+   *     ("error - E40" otherwise). It also creates its builder and hides it on the very next
+   *     line, and an enter trigger hands the builder its buildings: so the CROSSING belongs to
+   *     the birth, whatever the script has done to the unit by the time the actions run.
+   *   * Test of Balance: `wave_units_spawn` makes a monster and only THEN marks it a giant
+   *     (`SetUnitUserData(GetLastCreatedUnit(), 16 / 32 / 64)`), and `Creeps_Enter_Map`'s
+   *     ACTIONS read the mark to size it. Its day-7 boss likewise gets `BlzSetUnitMaxHP(+1000)`
+   *     after the create, and is filled by the enter trigger's `SetUnitLifePercentBJ(u, 100)`.
+   *     Run inside `CreateUnit`, no giant ever grew and every boss walked in 1000 life short.
+   *
+   *  Only a registration that has its baseline already (the pump's `regionMembers`) is asked:
+   *  one registered after this unit was made would seed it silently, exactly as the pump does.
+   *  The unit's position is written into the pump's own bookkeeping, so the next pump sees it
+   *  as standing where it was made (and, if hidden by then, frozen as a member) and does not
+   *  fire the crossing a second time. Circles (`unitInRange`) are left to the pump. */
+  /** The engine's own newborns (a building the moment it is founded, a unit as it leaves the
+   *  queue, a summon) enter their regions FIRST, ahead of everything else this tick says about
+   *  them — called at the top of the script pump, before the order, construction, training and
+   *  summon events. The game raises the region event as the unit comes into being, so by its
+   *  first order or its construct-start an indexer has already seen it; pumped at the END of
+   *  the tick, Castle Fight's order handler met a building the computer had just founded with
+   *  no index ("error - E40"). A unit the pump already knows is skipped (`regionPos`), and a
+   *  hidden one is left to the pump, which freezes it as ever. */
+  /** Whether the region pump has met this unit (enterNewUnits' cheap pre-filter). */
+  regionKnows(id: number): boolean {
+    return this.regionPos.has(id);
+  }
+
+  enterNewUnits(units: Iterable<UnitSnapshot>): void {
+    this.fireBirthCrossings(); // what the script made while the timers ran came first
+    for (const u of units) if (!u.hidden && !this.regionPos.has(u.id)) this.enterRegionsNow(u);
+    this.fireBirthCrossings(); // …and nothing is on the stack here, so these wait for nobody
+  }
+
+  /** Enter triggers whose crossing has happened and whose filter has passed, waiting for the
+   *  creating thread to let go. Saved with the VM: a unit made by one of the tick's last events
+   *  is still in here when a save is taken. */
+  private readonly birthCrossings: { trigId: number; responses: Map<string, JassValue> }[] = [];
+
+  /** Run the waiting enter triggers, oldest first. Called where no script thread is on the
+   *  stack: at the top of the script pump (after the timers and resumed threads) and again as
+   *  the region pump opens. One made BY these actions waits for the next call, so a trigger
+   *  that creates a unit in its own region cannot hold the tick for ever. */
+  private fireBirthCrossings(): void {
+    if (!this.birthCrossings.length) return;
+    for (const c of this.birthCrossings.splice(0)) {
+      const trig = this.rt.handles.get(c.trigId) as TriggerObj | undefined;
+      if (trig?.enabled) this.fireTrigger(trig, c.responses);
+    }
+  }
+
+  private enterRegionsNow(u: UnitSnapshot): void {
+    const regs = this.rt.regsFor("enterRegion", "leaveRegion");
+    if (!regs.length) return;
+    const entered: TriggerReg[] = [];
+    for (const reg of regs) {
+      const members = this.regionMembers.get(reg);
+      const shape = members && this.regionShape(reg);
+      if (!members || !shape || members.has(u.id) || !inShape(shape, u.x, u.y)) continue;
+      members.add(u.id); // a leave registration counts it a member too, or its first move "left"
+      if (reg.kind === "enterRegion") entered.push(reg);
+    }
+    this.regionPos.set(u.id, [u.x, u.y, this.regionGen]);
+    for (const reg of entered) {
+      const trig = this.rt.handles.get(reg.trigId) as TriggerObj | undefined;
+      if (!trig?.enabled) continue; // off at the birth: no event, even if switched on since
+      const responses = this.regionCrossing(reg, trig, u, "EnteringUnit");
+      if (responses) this.birthCrossings.push({ trigId: reg.trigId, responses });
+    }
+  }
+
   /** Fire the crossings between two whole memberships of one registration: entering in the
    *  snapshot's order, and so is leaving — a unit no longer in the world left nothing, and one
    *  just shown again (`woke`) crossed nothing either. */
@@ -2199,13 +2503,20 @@ export class Interpreter {
    * already holds that one in the global it registered with. The filter's index does differ:
    * the rect event's is its 3rd argument, the circle's its 4th. */
   private fireRegionCrossing(reg: TriggerReg, trig: TriggerObj, u: UnitSnapshot, respKey: string): void {
+    const responses = this.regionCrossing(reg, trig, u, respKey);
+    if (responses) this.fireTrigger(trig, responses);
+  }
+
+  /** The half of a crossing that happens AS it happens: ask the filter, and answer the event
+   *  responses the trigger will run with — null when the filter refuses the unit. */
+  private regionCrossing(reg: TriggerReg, trig: TriggerObj, u: UnitSnapshot, respKey: string): Map<string, JassValue> | null {
     const handle = this.rt.unitForSim(u);
-    if (!this.eventFilterPasses(reg.params[reg.kind === "unitInRange" ? 2 : 1], handle)) return;
+    if (!this.eventFilterPasses(reg.params[reg.kind === "unitInRange" ? 2 : 1], handle)) return null;
     const responses = new Map<string, JassValue>([["TriggerUnit", handle], [respKey, handle]]);
     // GetTriggeringRegion — the region the registration was made on (not the circle of a
     // unit-in-range event, which has none).
     if (reg.kind !== "unitInRange" && reg.params[0]) responses.set("TriggeringRegion", reg.params[0]);
-    this.fireTrigger(trig, this.withTrigger(responses, trig, reg));
+    return this.withTrigger(responses, trig, reg);
   }
 
   /** Evaluate an event registration's boolexpr filter (enter-region's 3rd arg, a

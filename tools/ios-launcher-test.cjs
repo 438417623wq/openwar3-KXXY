@@ -32,7 +32,7 @@ class Node {
   get firstChild() { return this.childNodes[0] ?? null; }
   replaceChildren(...nodes) { for (const node of this.childNodes) node.parent = null; this.childNodes = []; for (const node of nodes) this.append(node); }
   remove() { if (!this.parent) return; this.parent.childNodes = this.parent.childNodes.filter(node => node !== this); this.parent = null; }
-  append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.childNodes.push(node); } }
+  append(...nodes) { for (let node of nodes) { if (typeof node === 'string') node = new Text(node); node.remove(); node.parent = this; this.childNodes.push(node); } }
 }
 class Text extends Node {
   constructor(text) { super(); this.text = text; }
@@ -71,7 +71,7 @@ function dom() {
         : `<${node.tag}${[...node.attrs].map(([name, value]) => name === 'hidden' ? ' hidden' : ` ${name}="${encode(value)}"`).join('')}>${VOID.has(node.tag) ? '' : `${node.innerHTML}</${node.tag}>`}`).join('');
     }
     set innerHTML(html) { this.replaceChildren(); for (const node of parse(html)) this.append(node); }
-    prepend(...nodes) { for (const node of [...nodes].reverse()) { node.remove(); node.parent = this; this.childNodes.unshift(node); } }
+    prepend(...nodes) { for (let node of [...nodes].reverse()) { if (typeof node === 'string') node = new Text(node); node.remove(); node.parent = this; this.childNodes.unshift(node); } }
     appendChild(node) { this.append(node); return node; }
     click() { assert.equal(this.tag, 'input'); assert.equal(this.type, 'file'); assert.equal(this.multiple, true); this.clicked = true; }
     setAttribute(name, value) { this.attrs.set(name, String(value)); }
@@ -250,6 +250,8 @@ function page(options = {}) {
     './mpqEra': { isMpqEraInstall: () => true },
     '../vfs/mpqEra': { isMpqEraInstall: () => true, MPQ_ERA_ORDER: ['war3.mpq', 'war3x.mpq'] },
     './androidInstall': {},
+    // Upstream's on-demand archive reader; iOS still uses iosMpqFile.
+    './syncRange': { syncRangeFile: () => ({ byteLength: 0, ow3ReadSync: () => new Uint8Array() }) },
     // The archives are read by slices off disk (assets/iosInstall.ts): the mount never gets them whole.
     './iosInstall': { iosMpqFile: (_fileUrl, name, size) => { log.archives.push({ name, size }); return { name, size }; } },
     './remoteInstall': { lazyMapFile: (_fileUrl, path) => ({ path }), fetchCasc: () => assert.fail('an MPQ-era folder reads no content store'), fetchInstallGameText: () => assert.fail('no CustomKeys.txt in this manifest') },
@@ -774,6 +776,7 @@ const idle = p => {
         },
         '../platform/kxxy': { isIOSApp: () => ios },
         './iosLauncher': { mountIOSLauncher: rootElement => { mounted.push(rootElement); return { dispose() {} }; } },
+        './openwar3-logo.webp': { default: 'openwar3-logo.webp' },
       })[name] ?? assert.fail(`gate.ts: unexpected import ${name}`));
     const target = new Element('ui');
     const result = gateExports.mountLoadGate(target, () => {});

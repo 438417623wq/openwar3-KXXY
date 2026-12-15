@@ -105,7 +105,7 @@ export function writeUnitSnapshot(u: SimUnit, s: UnitSnapshot): void {
   u.prevY = u.y;
   u.x = s.x;
   u.y = s.y;
-  u.facing = s.facing;
+  u.facing = u.bodyFacing = s.facing;
   u.flyHeight = s.flyHeight;
   u.speed = s.speed;
   u.radius = s.radius;
@@ -139,6 +139,7 @@ export function writeUnitSnapshot(u: SimUnit, s: UnitSnapshot): void {
   u.devouredBy = s.devouredBy;
   u.vanished = s.vanished;
   u.hidden = s.hidden;
+  u.hideOnMinimap = s.hideOnMinimap;
   u.invisible = s.invisible;
   u.ethereal = s.ethereal;
 
@@ -153,6 +154,7 @@ export function writeUnitSnapshot(u: SimUnit, s: UnitSnapshot): void {
   u.invulnerable = s.invulnerable;
   u.attackUpgrade = s.attackUpgrade;
   u.armorUpgrade = s.armorUpgrade;
+  u.casterUpgrade = s.casterUpgrade;
   u.armorType = s.armorType;
   u.weapon = mergeWeapon(u.weapon, s.weapon);
   u.swingWeapon = mergeWeapon(u.swingWeapon, s.swingWeapon);

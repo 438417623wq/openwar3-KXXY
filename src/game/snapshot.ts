@@ -380,6 +380,8 @@ export interface UnitSnapshot {
   devouredBy: number;
   vanished: boolean;
   hidden: boolean;
+  /** SimUnit.hideOnMinimap — a client draws its dots from the payload. Present only when set. */
+  hideOnMinimap?: boolean;
   invisible: boolean;
   ethereal: boolean;
 
@@ -398,6 +400,7 @@ export interface UnitSnapshot {
    *  recipient's own ledger, above) this one travels with whatever units you can see. */
   attackUpgrade: number;
   armorUpgrade: number;
+  casterUpgrade: number; // …and the Rank card's (SimUnit.casterUpgrade)
   /** The armour CLASS the damage table reads off this unit NOW — not the type's: Reinforced
    *  Burrows / Reinforced Defenses (`rart`) make a Burrow Fortified, and an uprooted Ancient is
    *  Heavy on the walk. The info panel's armour icon and its "Armor Type:" line follow it. */
@@ -815,7 +818,7 @@ export function rememberedUnit(u: SimUnit): UnitSnapshot {
 
     x: u.x,
     y: u.y,
-    facing: u.facing,
+    facing: u.bodyFacing,
     flyHeight: u.flyHeight,
     speed: 0,
     radius: u.radius,
@@ -862,6 +865,7 @@ export function rememberedUnit(u: SimUnit): UnitSnapshot {
     invulnerable: false,
     attackUpgrade: 0,
     armorUpgrade: 0,
+    casterUpgrade: 0,
     armorType: ArmorType.Unknown,
     weapon: null,
     swingWeapon: null,
@@ -985,7 +989,7 @@ export function snapshotFor(
 
       x: u.x,
       y: u.y,
-      facing: u.facing,
+      facing: u.bodyFacing,
       flyHeight: u.flyHeight,
       speed: u.speed,
       radius: u.radius,
@@ -1022,6 +1026,7 @@ export function snapshotFor(
       devouredBy: u.devouredBy,
       vanished: u.vanished,
       hidden: u.hidden,
+      ...(u.hideOnMinimap ? { hideOnMinimap: true } : {}),
       invisible: u.invisible,
       ethereal: u.ethereal,
 
@@ -1035,6 +1040,7 @@ export function snapshotFor(
       invulnerable: u.invulnerable,
       attackUpgrade: u.attackUpgrade,
       armorUpgrade: u.armorUpgrade,
+      casterUpgrade: u.casterUpgrade,
       armorType: u.armorType,
       weapon: weaponOf(u.weapon),
       swingWeapon: weaponOf(u.swingWeapon),

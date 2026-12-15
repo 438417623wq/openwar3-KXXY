@@ -5,12 +5,14 @@ import { nativeMapImport, nativeMapSource, refreshNativeMaps } from "../assets/n
 import { invalidateLazyMapFile } from "../assets/remoteInstall";
 import { blpToCanvas, tgaToCanvas } from "../render/blputil";
 import { mapSizeLabel } from "../data/gameplayConstants";
-import { parseMapInfo, type MapInfo } from "../world/mapInfo";
+import type { MapInfo } from "../world/mapInfo";
+import { decodeMinimap, readMapInfoOf, readMapPreviewOf, type Pixels } from "../world/mapRead";
 import { unsupportedReason } from "../compat/mapFormat";
 import { readMapPreview, type MapPreview } from "../world/mapPreview";
+import type { MapMaker } from "../world/mapSignature";
 import { loadUnitRegistry, type UnitRegistry } from "../data/units";
 import { MAPS_PREFIX } from "../assets/opfs";
-import { PLAYER_COLORS } from "./hud";
+import { SEAT_COLORS } from "./hud";
 import type { FdfFrame } from "./fdf/parser";
 import type { FdfLibrary } from "./fdf/library";
 import { uiFont, type FdfScreen } from "./fdf/render";
@@ -22,6 +24,11 @@ import { gameFontsReady, onGameFontsReady } from "./gameFont";
 import type { ListItem } from "./fdf/widgets";
 import { mountWorking } from "./workingIndicator";
 import { modalOver } from "./modal";
+import { closeContextMenu, openContextMenu, type ContextMenuItem } from "./contextMenu";
+import { showGlueDialog } from "./glueDialog";
+import { mapFileOps, shellErrorText } from "../assets/mapFiles";
+import { stripMarkup } from "../game/chat";
+import { clearPlusBadge, markPlusMap } from "./plusBadge";
 
 // The map browser: the folder-browsing map list (MapListBox.fdf) and the map summary pane
 // (MapInfoPane.fdf), which are the SAME two widgets on every screen that picks a map.
@@ -62,6 +69,25 @@ let registry: UnitRegistry | null = null;
 // …and it is the EDITION's unit table (src/vfs/edition.ts), so a switch drops it.
 onEditionChange(() => { registry = null; });
 
+/**
+ * The last map the player STARTED or HOSTED, remembered across sessions so that the next visit to
+ * Custom Game or Create Game opens on it: its folder walked into and the map picked, as though
+ * they had clicked their way back there. ONE value for both screens (the developer's call):
+ * a game made from either is "the map I play", and a host does not want to walk to the same
+ * folder again in two places. Written when a game actually starts (`rememberHostedMap`), never
+ * when a map is merely clicked: browsing is not a choice.
+ */
+const LAST_HOSTED_KEY = "openwar3.lastHostedMap";
+
+/** Remember `path` (a key into the maps table) as the map to open on next time. */
+export function rememberHostedMap(path: string): void {
+  try { localStorage.setItem(LAST_HOSTED_KEY, path); } catch { /* no storage: no memory */ }
+}
+
+function lastHostedMap(): string | null {
+  try { return localStorage.getItem(LAST_HOSTED_KEY); } catch { return null; }
+}
+
 /** A map the player has settled on: the file, and what is inside it. */
 export interface ChosenMap {
   path: string;
@@ -76,7 +102,7 @@ export async function readMapInfo(maps: Map<string, File>, path: string): Promis
   const cached = mapCache.get(file);
   if (cached) return cached;
   try {
-    const info = parseMapInfo(new Uint8Array(await file.arrayBuffer()), baseName(path));
+    const info = await readMapInfoOf(file, baseName(path)); // in a worker: the menu keeps drawing
     mapCache.set(file, info);
     return info;
   } catch (err) { invalidateLazyMapFile(file); throw err; }
@@ -100,8 +126,7 @@ export async function readMapPreviewFor(
   if (!file) return null;
   const cached = previewCache.get(file);
   if (cached !== undefined) return cached;
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const read = readMapPreviewBytes(vfs, bytes);
+  const read = await readMapPreviewOf(file, minimapIcons(vfs));
   previewCache.set(file, read);
   return read;
 }
@@ -110,8 +135,24 @@ export async function readMapPreviewFor(
  *  it is about to play, not a path to browse for (ui/loadingScreen.ts). Which neutral buildings
  *  earn a glyph is the unit table's `nbmmIcon`, so the registry is loaded once and kept. */
 export function readMapPreviewBytes(vfs: DataSource, bytes: Uint8Array): MapPreview | null {
-  registry ??= loadUnitRegistry(vfs);
-  return readMapPreview(bytes, (id) => registry?.get(id)?.minimapIcon ?? false);
+  return readMapPreview(bytes, minimapIcons(vfs));
+}
+
+/** Which neutral buildings earn a glyph. The unit table behind it is loaded on the first question,
+ *  and only a map without a `war3map.mmp` ever asks one: loaded for every map picked, it was
+ *  ~120 ms of the Custom Game screen's opening for an answer nobody wanted. */
+const minimapIcons = (vfs: DataSource) => (id: string): boolean =>
+  (registry ??= loadUnitRegistry(vfs)).get(id)?.minimapIcon ?? false;
+
+/** A minimap's decoded pixels, by the map it is of — see `readMinimapPixels`. */
+const minimapPixels = new WeakMap<MapInfo, Pixels>();
+
+/** Decode a map's minimap ahead of showing it, off the page's thread. Whoever shows a map without
+ *  asking first still gets the picture; it is then decoded on the spot (`minimapPicture`). */
+async function readMinimapPixels(info: MapInfo): Promise<void> {
+  if (!info.minimap || info.previewImage || minimapPixels.has(info)) return;
+  const pixels = await decodeMinimap(info.minimap);
+  if (pixels) minimapPixels.set(info, pixels);
 }
 
 /**
@@ -122,7 +163,6 @@ export function readMapPreviewBytes(vfs: DataSource, bytes: Uint8Array): MapPrev
  * DOM, is where "which folder, which map" lives.
  */
 export class MapBrowser {
-  private readonly readFolders = new Set<string>();
   private generation = 0;
   private choice = 0;
   private navigation = 0;
@@ -162,14 +202,21 @@ export class MapBrowser {
   private cursor: string | null = null;
   /** The screen this browser last filled — the list only takes keys while it is up. */
   private screen: FdfScreen | null = null;
-  private indexing = false; // the background read of every folder is running
+  /** The folders whose maps have all been read — the only ones the list may show. This browser's
+   *  own and not the module's, because what a read fills in is `entries`: kept across screens, it
+   *  called a folder read whose fresh entries still wore their file names. (The parse itself IS
+   *  kept, in `mapCache`, so reading a folder again costs nothing.) */
+  private readonly readFolders = new Set<string>();
+  /** The read of every folder, while it is running — see `indexAll`. */
+  private indexing: Promise<void> | null = null;
   /** The search box is working (ui/mapFind.ts): the list is EMPTY under its ring until the
    *  answer is all in, exactly as it is while a folder is read. */
   private searching = false;
   /** Whether the list last filled had its rows — a folder still being read has none. */
   private listReady = false;
-  /** The selected map's preview read, for a search to wait out before it calls itself done. */
-  private previewRead: Promise<void> = Promise.resolve();
+  /** Counts the picks, so a map that takes longer to read than the one clicked after it does not
+   *  come back over it. */
+  private picks = 0;
   private strings: FdfLibrary | null = null; // for "(up one level)" — GlobalStrings
   private offFontReady: () => void = () => {}; // unsubscribe from the font-ready relayout (issue #82)
 
@@ -181,10 +228,15 @@ export class MapBrowser {
    *  `onNavKey`.) */
   onActivate: () => void = () => {};
 
+  /** Where a message box over the screen goes — the screen's own container. */
+  private readonly container: HTMLElement;
+
   constructor(
     private readonly vfs: DataSource,
     private readonly maps: Map<string, File>,
+    container?: HTMLElement,
   ) {
+    this.container = container ?? document.body;
     this.entries = mapEntries(maps);
     this.icons = loadIcons(vfs);
     this.minimapIcons = loadMinimapIcons(vfs);
@@ -229,7 +281,7 @@ export class MapBrowser {
         if (this.screen) this.fillList(this.screen);
         else this.onChange();
       },
-      warm: () => void this.indexAll(),
+      warm: () => this.indexAll(),
       // The ring goes up over an EMPTY list, and the answer comes down all at once: rows put up
       // while the search was still picking a map are rows that move under the player's cursor
       // (the developer's call — the same reason a folder is read before it is shown).
@@ -275,9 +327,13 @@ export class MapBrowser {
     // here: its old maps are cached, so this is the one new file.
     if (e.folder === this.cwd) {
       this.onChange(); // the ring, while the new map is read
-      await this.readFolder(e.folder);
-      if (!this.alive) return;
     }
+    await this.readFolder(e.folder);
+    if (!this.alive) return;
+    // A list the search box has narrowed was narrowed before this map existed: ask it again, so
+    // the map the player went and got for that search is among its answers — now that it has been
+    // read, and answers by its own name.
+    if (this.filter && this.finder.query) this.filter = this.search(this.finder.query).map((x) => x.path);
     await this.jumpTo(e);
   }
 
@@ -348,30 +404,69 @@ export class MapBrowser {
     this.strings = lib;
   }
 
-  /** Pick only the latest requested File. A slow previous choice must not win later. */
+  /** Pick a map: its w3i, its minimap and the markers on it are all read before it is shown, so
+   *  the screen is rebuilt ONCE for it, with everything in place. Only the latest requested
+   *  File is picked: a slow previous choice must not win later. */
   async choose(path: string): Promise<void> {
     const choice = ++this.choice;
+    const pick = ++this.picks;
     const file = this.maps.get(path);
     this.selected = null;
     this.preview = null;
+    this.cursor = path; // now, or an arrow key held down steps from the row before
     this.onChange();
     try {
       const info = await readMapInfo(this.maps, path);
-      if (!file || !info || !this.alive || choice !== this.choice || this.maps.get(path) !== file) return;
-      this.cursor = path;
+      if (!file || !info || !this.alive || choice !== this.choice || pick !== this.picks || this.maps.get(path) !== file) return;
+      const [preview] = await Promise.all([
+        readMapPreviewFor(this.vfs, this.maps, path).catch(() => null), // a map whose terrain will not read still plays
+        readMinimapPixels(info),
+      ]);
+      if (!this.alive || choice !== this.choice || pick !== this.picks || this.maps.get(path) !== file) return;
       this.selected = { path, file, info };
+      this.preview = preview;
       this.rememberedPath = path;
       this.refreshError = "";
       const entry = this.entries.find(e => e.path === path);
       if (entry) { entry.readError = undefined; entry.label = info.name || entry.label; }
       this.remember();
-      this.readPreview(path, file);
       this.onChange();
     } catch (err) {
       if (!this.alive || choice !== this.choice) return;
       this.refreshError = `Could not read ${baseName(path)}. Select it again to retry. ${err instanceof Error ? err.message : err}`;
       this.onChange();
     }
+  }
+
+  /** A double-click PLAYS the map under it, and its first click's read may still be going: wait
+   *  for that map, or the one picked before it would be the one started. */
+  private async activate(path: string): Promise<void> {
+    if (this.selected?.path !== path) await this.choose(path);
+    if (this.alive && this.selected?.path === path) this.onActivate();
+  }
+
+  /**
+   * Open the screen's list: on the last map the player started or hosted (`rememberHostedMap`)
+   * when it is still in the install and playable, its folder walked into and the row scrolled
+   * to, as `jumpTo` does for a search; otherwise on the folder WC3 opens on.
+   */
+  async openInitial(): Promise<void> {
+    // KXXY: refresh the native map listing first, and restore the last navigation/import.
+    await this.refresh();
+    if (!this.alive || this.selected) return;
+    const last = lastHostedMap();
+    const e = last ? this.entries.find((x) => x.path === last) : undefined;
+    if (!e) return;
+    if (e.folder !== this.cwd) {
+      await this.openFolder(e.folder);
+      if (!this.alive || this.cwd !== e.folder) return; // the player moved on
+    }
+    // The folder's read says whether the map still reads and plays here (an edition switch, a
+    // format this engine cannot play): such a row is not one to start the screen on.
+    const read = this.entries.find((x) => x.path === e.path);
+    if (!read || read.invalid || read.unsupported || this.selected) return;
+    this.revealPath = e.path;
+    await this.choose(e.path);
   }
 
   /**
@@ -452,8 +547,67 @@ export class MapBrowser {
     };
     list.onActivate = (value) => {
       if (value.startsWith("folder:")) void this.openFolder(value.slice("folder:".length));
-      else this.onActivate();
+      else void this.activate(value);
     };
+    list.onContext = (value, x, y) => {
+      const e = this.entries.find((m) => m.path === value);
+      if (e) this.mapMenu(e, x, y);
+    };
+  }
+
+  /** Right click on a map: where its file is, and Delete. Each row is there only where the way the
+   *  install was opened can do it (assets/mapFiles.ts), and with neither there is no menu. */
+  private mapMenu(e: MapEntry, x: number, y: number): void {
+    const { reveal, remove } = mapFileOps();
+    const items: ContextMenuItem[] = [];
+    if (reveal) items.push({ label: this.str("OPEN_FILE_LOCATION", "Open file location"), onPick: () => void reveal(e.path).catch((err) => this.say(err)) });
+    if (remove) items.push({ label: this.str("DELETE", "Delete"), danger: true, onPick: () => this.askDelete(e, remove) });
+    if (items.length) openContextMenu(x, y, { title: stripMarkup(e.label), items });
+  }
+
+  /** The menus' own Yes/No box, as a replay and a profile are asked about. Under the question, the
+   *  FILE: two versions of one map carry the same name and only their files tell them apart. */
+  private askDelete(e: MapEntry, remove: (path: string) => Promise<void>): void {
+    void showGlueDialog({
+      container: this.container,
+      vfs: this.vfs,
+      buttons: "yesno",
+      dimmed: true,
+      text: `${this.str("DELETE_MAP_MESSAGE", "Are you sure you want to delete the map '%s'?").replace("%s", () => stripMarkup(e.label))}|n|n|cff808080${fileName(e.path)}|r`,
+      onConfirm: () => void remove(e.path).then(() => this.dropMap(e.path), (err) => this.say(err)),
+    });
+  }
+
+  private say(err: unknown): void {
+    void showGlueDialog({ container: this.container, vfs: this.vfs, buttons: "ok", dimmed: true, text: shellErrorText(err) });
+  }
+
+  /** A map's file is gone: off the list, out of the `maps` the other screens share, and out of the
+   *  summary pane if it was the one picked. */
+  private dropMap(path: string): void {
+    const file = this.maps.get(path);
+    this.maps.delete(path);
+    if (file) { mapCache.delete(file); previewCache.delete(file); }
+    if (this.rememberedPath === path) { this.rememberedPath = null; this.remember(); }
+    if (lastHostedMap() === path) {
+      try { localStorage.removeItem(LAST_HOSTED_KEY); } catch { /* no storage: no memory */ }
+    }
+    if (!this.alive) return;
+    this.entries = this.entries.filter((x) => x.path !== path);
+    if (this.filter) this.filter = this.filter.filter((p) => p !== path);
+    if (this.cursor === path) this.cursor = null;
+    this.listScroll = this.screen?.list("MapListBox")?.scrollTop ?? this.listScroll;
+    if (this.selected?.path === path) {
+      this.selected = null;
+      this.preview = null;
+      this.onChange();
+    } else if (this.screen) this.fillList(this.screen); // the picked map, and the seats set up on it, stand
+  }
+
+  /** A string out of the screen's library, or its English when it has none. */
+  private str(key: string, fallback: string): string {
+    const v = this.strings?.string(key);
+    return v && v !== key ? v : fallback;
   }
 
   /** The list's working ring: up while its folder is being read or the search box is answering
@@ -477,23 +631,6 @@ export class MapBrowser {
   /** Paint the chosen map into the summary pane. */
   private fillInfo(s: FdfScreen): void {
     if (this.selected) fillMapInfo(s, this.selected.info, this.preview, this.minimapIcons);
-  }
-
-  /**
-   * The chosen map's preview markers (gold mines, shops, start locations). Reading them
-   * means unpacking the map's terrain header and its placed units, so it happens for the
-   * ONE map the player picked — never for the whole folder the list is showing.
-   */
-  private readPreview(path: string, file: File): void {
-    const cached = previewCache.get(file);
-    if (cached !== undefined) { this.preview = cached; this.previewRead = Promise.resolve(); return; }
-    this.preview = null;
-    this.previewRead = (async () => {
-      const read = await readMapPreviewFor(this.vfs, this.maps, path);
-      if (!this.alive || this.selected?.file !== file || this.maps.get(path) !== file) return;
-      this.preview = read;
-      this.onChange();
-    })().catch(err => { console.warn(`[OpenWar3] couldn't read preview ${path}:`, err); });
   }
 
   /**
@@ -658,34 +795,33 @@ export class MapBrowser {
       if (!this.alive || this.cwd !== e.folder) return; // the player moved on
     }
     await this.choose(e.path);
-    await this.previewRead;
   }
 
   /**
-   * Read every folder's maps in the background, once the player has gone to the search box.
+   * Read every folder's maps, once the player has gone to the search box.
    *
-   * A map's OWN name ("Turtle Rock") lives inside the file; until its folder has been read all
-   * a search has to go on is the file name ("(4)TurtleRock"), which is close enough to find it
-   * and not close enough for every map. So focusing the box starts the read. A folder that lands
-   * re-fills the list (`readFolder` → nothing here) but does not re-run the search: the box
-   * answers its next keystroke with the names that are in by then, and a selection never moves
-   * under a player who has stopped typing.
+   * A map's OWN name ("Turtle Rock"), its colours, its player count and whether it is melee all
+   * live inside the file; until its folder has been read a search has only the file name
+   * ("(4)TurtleRock") to match and to show. So focusing the box starts the read, and the search
+   * WAITS for it (ui/mapFind.ts): the answer goes up once, whole, and never re-sorts itself under
+   * the player. Measured on an install of 303 maps (1.1 GB): about six seconds, once — what is
+   * read is kept for the session (`mapCache`), so the next screen's is instant.
    */
-  private async indexAll(): Promise<void> {
-    if (this.indexing) return;
-    this.indexing = true;
-    const folders = [...new Set(this.entries.map((e) => e.folder))];
-    for (const folder of folders) {
-      if (this.readFolders.has(folder)) continue;
-      await this.readFolder(folder);
-      if (!this.alive) return;
-    }
+  private indexAll(): Promise<void> {
+    return (this.indexing ??= (async () => {
+      for (const folder of new Set(this.entries.map((e) => e.folder))) {
+        if (this.readFolders.has(folder)) continue;
+        await this.readFolder(folder);
+        if (!this.alive) return;
+      }
+    })().finally(() => { this.indexing = null; }));
   }
 
   dispose(): void {
     this.alive = false;
     this.generation++;
     this.choice++;
+    closeContextMenu();
     document.removeEventListener("visibilitychange", this.onResume);
     window.removeEventListener("pageshow", this.onResume);
     window.removeEventListener("ow3:resume", this.onResume);
@@ -703,10 +839,17 @@ export class MapBrowser {
  *  pane is only its frame and its labels. */
 const NAME_ROW = ["MaxPlayersIcon", "MapNameValue"];
 
-/** The FDF's author badge — MapInfoPane's `AuthIcon`, the Blizzard emblem beside the name.
- *  Taken OUT — the developer's call, not the game's. Hidden rather than removed from the tree,
- *  so the FDF's chain off it still resolves. */
+/** The FDF's author badge — MapInfoPane's `AuthIcon`, the scroll beside the map's name. */
 const AUTHOR_BADGE = "AuthIcon";
+/** What the scroll is drawn with, by who made the map (world/mapSignature.ts). The FDF names
+ *  `bnet-blizzard.blp`, the bare lettering, and the engine swaps it: 1.30.4's exe names a family
+ *  of `Icon-Map-*` scrolls beside the frame. The real client shows the Blizzard one on its own
+ *  maps and the plain one ("Authenticated") on a player's. */
+const AUTHOR_BADGE_ART: Record<MapMaker, string> = {
+  blizzard: "ui\\widgets\\glues\\Icon-Map-Blizzard.blp",
+  community: "ui\\widgets\\glues\\Icon-Map-Blizzard-Community.blp",
+  player: "ui\\widgets\\glues\\Icon-Map-Authenticated.blp",
+};
 const VALUES = ["SuggestedPlayersValue", "MapSizeValue", "MapTilesetValue"];
 
 /** Write the blurb. On a pane that made it scrollable (`makeBlurbScrollable`) it is a TEXTAREA
@@ -731,6 +874,7 @@ export function clearMapInfo(s: FdfScreen): void {
   const minimap = s.frame("MinimapImage");
   if (minimap) {
     minimap.querySelector(":scope > .ow3-minimap")?.remove();
+    clearPlusBadge(minimap);
     minimap.style.background = "none"; // the cover frame's empty box, not a black one
   }
 }
@@ -750,7 +894,11 @@ export function fillMapInfo(
     if (el) el.style.display = ""; // back from the empty state — and before centreNameRow measures them
   }
   const author = s.frame(AUTHOR_BADGE);
-  if (author) author.style.display = "none";
+  const scroll = icons.makers[info.maker];
+  if (author) {
+    author.style.display = scroll ? "" : "none";
+    author.replaceChildren(...(scroll ? [scroll] : []));
+  }
   s.setText("MaxPlayersValue", String(info.maxPlayers));
   s.setText("MapNameValue", info.name);
   s.setText("SuggestedPlayersValue", info.recommendedPlayers || `${info.maxPlayers} players`);
@@ -769,6 +917,7 @@ export function fillMapInfo(
   const picture = minimapPicture(info, preview, icons, colorOf);
   if (picture) el.prepend(picture); // a rebuild's fresh frame takes it from the old one
   el.style.background = picture ? "none" : "#000";
+  markPlusMap(el, info);
 }
 
 /**
@@ -795,19 +944,26 @@ function minimapPicture(
   // The map's own PREVIEW picture (`war3mapPreview.tga`) wins over its minimap here exactly as
   // on the loading screen: a poster, so no markers go on it.
   const poster = info.previewImage ? tgaToCanvas(info.previewImage) : null;
-  const canvas = poster ?? (info.minimap ? blpToCanvas(info.minimap) : null);
+  const canvas = poster ?? pixelsToCanvas(minimapPixels.get(info)) ?? (info.minimap ? blpToCanvas(info.minimap) : null);
   if (canvas && !poster && preview) drawPreviewMarkers(canvas, info, preview, icons, colorOf);
   canvas?.classList.add("ow3-minimap");
   minimapPictures.set(info, { preview, icons, colors, canvas });
   return canvas;
 }
 
+/** A fresh canvas every time: the markers are drawn onto it. */
+function pixelsToCanvas(p: Pixels | undefined): HTMLCanvasElement | null {
+  if (!p) return null;
+  const canvas = Object.assign(document.createElement("canvas"), { width: p.width, height: p.height });
+  canvas.getContext("2d")!.putImageData(new ImageData(p.data as Uint8ClampedArray<ArrayBuffer>, p.width, p.height), 0, 0);
+  return canvas;
+}
+
 /**
- * Centre the name row — the player-count badge and the map's name (the author badge is gone,
- * `AUTHOR_BADGE`) — as one
- * group over the pane. The engine sizes a TEXT frame to its TEXT and then anchors it, so the
- * three sit shoulder to shoulder whatever the name's length; our layout solver gives a text
- * frame a fixed box instead, so the row has to be measured once the name is in.
+ * Centre the name row — the player-count badge, the map's name and the author scroll
+ * (`AUTHOR_BADGE`) — as one group over the pane. The engine sizes a TEXT frame to its TEXT and
+ * then anchors it, so the three sit shoulder to shoulder whatever the name's length; our layout
+ * solver gives a text frame a fixed box instead, so the row has to be measured once the name is in.
  *
  * A name too long for the pane WRAPS ("Funny Bunny's Egg Hunt" wants two lines) and the row
  * grows UPWARDS to hold it — its bottom stays where it was, so the minimap below never moves.
@@ -840,6 +996,8 @@ function centreNameRow(s: FdfScreen): void {
   }
 
   const gap = badge.offsetWidth * 0.13; // the FDF's 0.0025 against the badge's own 0.01875
+  const emblem = s.frame(AUTHOR_BADGE);
+  const author = emblem && emblem.style.display !== "none" ? emblem : null;
   const room = Math.floor(pane.clientWidth - 2 * (badge.offsetWidth + gap));
   // Two lines of the FDF's own type (paintText's line-height 1.2), plus the 2 px of slack below.
   const maxH = Math.max(baseH, Math.ceil(2 * 1.2 * baseFont) + 2);
@@ -867,15 +1025,18 @@ function centreNameRow(s: FdfScreen): void {
   name.style.height = `${height}px`;
   name.style.top = `${baseTop + baseH - height}px`; // grow up: the row's BOTTOM is the anchor
 
-  const left = Math.round((pane.clientWidth - (badge.offsetWidth + gap + width)) / 2);
+  const authorW = author ? gap + author.offsetWidth : 0;
+  const left = Math.round((pane.clientWidth - (badge.offsetWidth + gap + width + authorW)) / 2);
   badge.style.left = `${left}px`;
   name.style.left = `${left + badge.offsetWidth + gap}px`;
+  if (author) author.style.left = `${left + badge.offsetWidth + gap + width + gap}px`;
   // The badge sits on the middle of the name's TEXT, however many lines it runs to — not of
   // its frame: the frame keeps a little slack under the line for the descenders, so its middle
   // is below the text's and a badge centred on it read low beside the name.
   const top = baseTop + baseH - height;
   const middle = top + span.offsetTop + span.offsetHeight / 2;
   badge.style.top = `${middle - badge.offsetHeight / 2}px`;
+  if (author) author.style.top = `${middle - author.offsetHeight / 2}px`;
 }
 
 /** Stamp the lobby's markers onto a copy of the map's own minimap picture. */
@@ -884,7 +1045,7 @@ export function drawPreviewMarkers(
   info: MapInfo,
   preview: MapPreview,
   icons: MinimapIcons,
-  colorOf: (slotId: number) => string = (id) => PLAYER_COLORS[id % PLAYER_COLORS.length],
+  colorOf: (slotId: number) => string = (id) => SEAT_COLORS[id % SEAT_COLORS.length],
 ): void {
   const g = canvas.getContext("2d");
   if (!g) return;
@@ -921,11 +1082,13 @@ function tinted(art: HTMLCanvasElement, colour: string): HTMLCanvasElement {
   return out;
 }
 
-/** The lobby preview's glyphs — the RoC icon set the engine keeps for this screen. */
+/** The lobby preview's glyphs — the RoC icon set the engine keeps for this screen — and the
+ *  scroll beside the map's name, one per kind of author. */
 export interface MinimapIcons {
   gold: HTMLCanvasElement | null;
   building: HTMLCanvasElement | null;
   start: HTMLCanvasElement | null;
+  makers: Record<MapMaker, HTMLCanvasElement | null>;
 }
 
 export function loadMinimapIcons(vfs: DataSource): MinimapIcons {
@@ -933,7 +1096,13 @@ export function loadMinimapIcons(vfs: DataSource): MinimapIcons {
     const bytes = vfs.rawBytes(path);
     return bytes ? blpToCanvas(bytes) : null;
   };
+  const scroll = (maker: MapMaker): HTMLCanvasElement | null => {
+    const canvas = icon(AUTHOR_BADGE_ART[maker]);
+    canvas?.classList.add("ow3-map-maker");
+    return canvas;
+  };
   return {
+    makers: { blizzard: scroll("blizzard"), community: scroll("community"), player: scroll("player") },
     gold: icon("UI\\MiniMap\\MiniMapIcon\\MinimapIconGold.blp"),
     building: icon("UI\\MiniMap\\MiniMapIcon\\MinimapIconNeutralBuilding.blp"),
     start: icon("UI\\MiniMap\\MiniMapIcon\\MinimapIconStartLoc.blp"),
@@ -1105,6 +1274,12 @@ function countBadge(art: HTMLCanvasElement, players: number): HTMLCanvasElement 
   return canvas;
 }
 
+/** A map's file name, its folders dropped. */
+function fileName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
+/** …and without its extension. */
 export function baseName(path: string): string {
   const file = path.split("\\").pop() ?? path;
   return file.replace(/\.(w3m|w3x)$/i, "");
@@ -1171,12 +1346,14 @@ export function layoutInfoPane(pane: FdfFrame, box: PaneBox): FdfFrame {
   // zero box rather than clipping it, so the LAN summary wore Echo Isles' description across
   // its map name.)
 
-  // The name row: the player-count badge, then the map's name, then the author badge (hidden,
-  // AUTHOR_BADGE) — the FDF chains all three to each other, so only the badge needs placing,
+  // The name row: the player-count badge, then the map's name, then the author badge
+  // (AUTHOR_BADGE) — the FDF chains all three to each other, so only the badge needs placing,
   // and the row is re-centred on the name's real width once it is in (centreNameRow).
   // NAME_ROW_TOP sits it high enough that a descender clears the minimap's border.
   setProp(findFrame(pane, "MaxPlayersIcon"), "SetPoint", [arg("TOPLEFT"), str("MapInfoPane"), arg("TOPLEFT"), num(0.03), num(-NAME_ROW_TOP)]);
   size(findFrame(pane, "MapNameValue"), 0.14, 0.019);
+  // The scroll is the MAP's (AUTHOR_BADGE_ART), so `fillMapInfo` puts it in: no art of its own.
+  setProp(findFrame(pane, AUTHOR_BADGE), "BackdropBackground", [str("")]);
   // The count sits INSIDE its badge: the engine sizes the TEXT frame to its digit and then
   // centres it on the icon, which for a frame we size to the icon is the same as centring
   // the text in it. (Left as it comes off StandardSmallTextTemplate, the digit lands on the

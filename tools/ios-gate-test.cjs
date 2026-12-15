@@ -30,7 +30,7 @@ function page(local = false, ios = false) {
       this.classList = { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name) };
       elements.push(this);
     }
-    append(...children) { for (const el of children) { this.children.push(el); el.parent = this; } }
+    append(...children) { for (const el of children) { this.children.push(el); if (typeof el === 'object' && el !== null) el.parent = this; } }
     appendChild(el) { this.append(el); }
     setAttribute(name, value) { this.attrs[name] = value; }
     remove() { this.parent.children = this.parent.children.filter(el => el !== this); }
@@ -68,6 +68,8 @@ function page(local = false, ios = false) {
   const modules = {
     '../assets/nativeInstall': native,
     '../assets/opfs': {},
+    // The load gate's logo (upstream: a WebP asset import).
+    './openwar3-logo.webp': { default: 'openwar3-logo.webp' },
     '../vfs/loader': { loadProfile: (install, defaultProfile, report) => {
       assert.equal(install, 'picked install'); assert.equal(defaultProfile, 'default profile');
       profileCalls++; progress = report; return profile.promise;

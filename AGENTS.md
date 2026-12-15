@@ -211,13 +211,23 @@ already played jumps to a keyframe the same way, and only one seek runs at a tim
   touching [`src/net/wordFilter.ts`](src/net/wordFilter.ts), `src/net/words/*.txt`, or a new door a
   player's name or a typed line comes in by. A bad name is replaced whole ("WarmTheory"), a bad
   word in a message by `@#%!`; the map's script, the AIs and a replay always hear the RAW line.
+- **The map's screen:** read [`docs/multiplayer.md`](docs/multiplayer.md) "The map's screen" before
+  touching [`src/jass/seatScreens.ts`](src/jass/seatScreens.ts),
+  [`src/game/mapScreen.ts`](src/game/mapScreen.ts), [`src/compat/frameWire.ts`](src/compat/frameWire.ts)
+  or a multiboard, leaderboard, timer-dialog, frame or text native. Only the host pumps a map's script, so it keeps each other player's copy of the
+  boards and custom frames, sends them the picture and takes their clicks back. A new setter writes
+  through `rt.screens.writes`, never onto the handle's object directly, or the other players never
+  see it. A LUA map runs once, as the host: what it draws because of who is watching
+  (`src/compat/lua/localFlow.ts`) is withheld, since another player's panel is worse than none.
 - **Dropped players:** read [`docs/multiplayer.md`](docs/multiplayer.md) "A player who drops"
   before touching `peer-drop`/`drop`/`seat`/`abandon`, `LanLobby.onLost` or `waitingFor` in
   `mapViewer.ts`. A CHOSEN exit (Quit, Exit Program, closing the window or tab) is a `leave` and
   is immediate; a lost CONNECTION pauses everybody 10 s behind WC3's own SuspendDialog (no Drop
   button). At zero a player with no side still playing has LEFT (a 1v1 ends), while a team
   player's seat is HELD for the relay's 120 s with "X has lost connection (Time to reconnect
-  87s...)", and the main menu offers "Reconnect?" off the session the client keeps.
+  87s...)", and the main menu offers "Reconnect?" off the session the client keeps. Holding and
+  offering are for MELEE maps (ATR included) and Blizzard's own custom ones alone
+  (`supportsReconnect`, `src/world/reconnect.ts`); elsewhere the menu says it is not supported.
 - **Fog rebuild:** the per-seat vision rebuild (`sim.fog`) is the largest sub-phase of the sim
   after the world step in a team game, and `SightStamps` in [`src/sim/vision.ts`](src/sim/vision.ts)
   is why it is no longer. A sight's footprint is a fact about the TERRAIN, not about who is
@@ -309,13 +319,18 @@ already played jumps to a keyframe the same way, and only one seek runs at a tim
   depend on that rate: the saving is the PATH (a pose composed in instance space, the instance's
   matrix applied in the shader, so a moving unit no longer recomposes its skeleton), not
   cross-instance sharing — 300 brawling units on Bleach vs One Piece were 14.5 ms of animation a
-  frame on the old walk and 5.2–5.6 ms here at every bucket from 1/144 to 1/30 s. The cache frees
-  the bone textures of the poses it drops one clear later (`ow3TexturesToFree`). What makes LOW
+  frame on the old walk and 5.2–5.6 ms here at every bucket from 1/144 to 1/30 s. The cache is a
+  BYTE BUDGET per viewer with least-recently-used eviction (`OW3_POSE_BUDGET`, 128 MB; a pose and
+  its bone texture go together, never one asked for in the last 16 frames) — it was a count and a
+  clear-everything that only ever cleared once, and leaked 2.4 GB and 138,669 textures in twenty
+  minutes of Test of Balance. A CORPSE past its fall and a LOOPING effect model are STEADY clips
+  (`steadyPose`, `ow3PoseMs`: 15 and 30 Hz on every rung, the frame snapped to the step so copies
+  share it, the last frame exact). What makes LOW
   cheaper is a DISTANCE LOD: past 0.35 × the camera distance from its focus a unit refreshes its
   pose at 15 Hz of its own clock and wears the last one between (`POSE_LOD_MS`/`aimPoseLod`,
   `ow3LodSkip`) — possible only on this path, where the instance matrix in the shader carries the
-  position; its world-acting nodes are still composed every frame, and it never skips across a
-  cache clear (`ow3PoseGeneration`). Originally:
+  position; its world-acting nodes are still composed every frame, and it never goes on wearing a
+  pose the cache let go (`pose.dead`). Originally:
   profiled, the MDX NODE WALK is ~41% of all CPU and the DRAWING is ~7%, so a second renderer is
   aimed at the wrong number — and 317 visible instances were found holding **60** distinct
   `(model, sequence, 1/30 s)` poses, so the pose is sampled once and replayed (SightStamps'
@@ -469,6 +484,17 @@ already played jumps to a keyframe the same way, and only one seek runs at a tim
   measured curve; 3/255 from the real ones), a missing `DISPASBTN<X>` IS `DISBTN<X>` — and last
   a flat fuchsia square, (255, 0, 255), drawn rather than an empty slot. An `Art` may list one icon per LEVEL
   (`iconAt`), which `rlev` upgrade effects advance.
+- **Shop cards:** of two buttons that want one cell, the one that was there FIRST keeps it — a shop's
+  own ability before any ware, a script's wares in the order it stocked them; the loser takes the
+  next free cell AFTER the one it asked for (`freeSlotFrom`, units and items alike). A script's
+  stock count is capped at its max and restocks at the ware's own interval
+  ([`src/data/shopSlots.ts`](src/data/shopSlots.ts), read off the real client).
+- **Minimap markers:** a MELEE match (the w3i flag, or a script that runs the whole melee init)
+  wears our own house letters, gold ball and camp discs
+  ([`src/ui/minimapMarkers.ts`](src/ui/minimapMarkers.ts), the developer's pick); any other map
+  keeps the game's art, and on a melee one the MAP's still wins: its file at the stock path, or
+  its script's icon on the spot. SVG source, rasterised once per size, on a layer of its own
+  that repaints only when a marker changes.
 - **Camera:** read [`docs/camera.md`](docs/camera.md) before touching `GAME_FOV`, the zoom constants, or a map's
   camera. The FOV *field* the data carries (70) is **not** the angle the game renders with (**45°**, measured off
   the real client) — conflate them and every distance changes meaning and every map camera breaks.
@@ -548,12 +574,25 @@ already played jumps to a keyframe the same way, and only one seek runs at a tim
   Breaker). A row that names no KIND word restricts no kind: `[Aste] targs1 = notself` admits a
   building, and what keeps the Wand of Mana Stealing off an Arcane Vault is its mana rule — a
   Moon Well, which has a pool, stays legal.
+- **A spell pressed during another's wind-up is KEPT** (`SimWorld.keepCast`, the developer's
+  request). A wind-up (Cast Point + the row's Casting Time, where that column is one) takes no orders,
+  so the second of two quick spells was lost. A PLAYER's press now waits as a `held` queue entry and
+  starts when the caster is free: the instant a one-shot spell goes off, or at a channel's END. It
+  comes before auto-acquire (a map may stop the channel itself between ticks). Once a channel is
+  RUNNING a press still breaks it; a Stop forgets the lot; computers and scripts are refused as
+  before, since they decide again (`tools/sim-cast-hold-test.cjs`).
 - **Orb effects:** read [`docs/orbs.md`](docs/orbs.md) before touching any ATTACK MODIFIER — the orb items, the
   arrow abilities (Searing/Cold/Black/Incinerate), Slow Poison, Envenomed Spears, Feedback, Frost Attack or the
   Mask of Death. They are ONE family under one rule — only **one** orb effect may ride a blow, by a fixed priority
   ladder — so adding one in isolation is always wrong. Two things it does NOT gate: the flat damage bonus (a
   carried stat, it stacks) and the air attack (`DataE` = "Enabled Attack Index", waking the hero's dormant second
   weapon). And an orb's `Targetart` is not a hit effect: it is the LOOPING model worn on the carrier's weapon bone.
+- **Turning:** read [`docs/turning.md`](docs/turning.md) before touching a facing, `turnRate`,
+  `propWin` or `SetUnitFacing`. A unit has TWO facings: `facing` is where it is AIMED (turn rate,
+  no ceiling; walks, swings and casts wait on it) and `bodyFacing` is what is DRAWN and what
+  `GetUnitFacing` answers (the `orientInterp` curves in [`src/sim/orient.ts`](src/sim/orient.ts),
+  measured frame by frame off the real client). Never gate a rule on the body. That doc also has
+  the recipe for running the real 1.30.4 client silently to measure anything a trigger can log.
 - **Artillery:** read [`docs/artillery.md`](docs/artillery.md) before touching a siege weapon,
   `applyAreaSplash`, `minRange` or anything that sets a missile's height. A shell flies at the
   GROUND and can be walked out from under; its height is the weapon's `Missilearc` (a FRACTION of
@@ -621,7 +660,10 @@ already played jumps to a keyframe the same way, and only one seek runs at a tim
   pulldown): its cards are READ out of the tables (`data/hotkeyCatalog.ts`), it edits the player's
   file IN PLACE and takes a value set back to the game's own out of it (`data/customKeysDoc.ts` —
   never regenerate the file), tooltips are not editable and re-gild themselves, and Save goes back
-  through the install door's own writer (`PickedInstall.saveCustomKeys`).
+  through the install door's own writer (`PickedInstall.saveCustomKeys`). An AUTOCAST button's left
+  click and key always CAST (only a stance, `isStance`, toggles on them); the switch is the right
+  click, or a **double tap of its hotkey**, which is ours (`isAutocastDoubleTap`). No modifier is
+  free for it.
 - **Tooltips:** read [`docs/tooltips.md`](docs/tooltips.md) before touching the slab a command button raises, the
   world hover slab, or anything that composes a line into either. Do **not** go looking for its FrameDef — there
   isn't one, and `UI\MiscUI.txt` says why in as many words ("not created through the use of FrameDef files"). Its
@@ -763,9 +805,10 @@ already played jumps to a keyframe the same way, and only one seek runs at a tim
   exception is an ALTERED MELEE map, whose script runs all eight `Melee*` init calls
   (`runsMeleeInit` — the all-random "ATR" maps): it plays those, and meets their random-hero
   altars with `settleHeroSlots` (a hero in no slot is ADOPTED; a slot whose hero no altar or
-  Tavern can supply trains a random entry the altar still allows). The three custom
+  Tavern can supply trains a random entry the altar still allows). The custom
   maps that DO have it are seated somewhere else entirely (`startCandyWarAI`,
-  `startWarChasersAI`, `startGrandPrixAI`), and none goes through `StartMeleeAI`.
+  `startWarChasersAI`, `startGrandPrixAI`, `startBalanceAI`, `startMiniDotaAI` — listed for the map
+  details' "Computer+ Compatible" sash in `src/ai/plus/customMaps.ts`), and none goes through `StartMeleeAI`.
   CREEPING is PRICED, never measured in food ([`plus/power.ts`](src/ai/plus/power.ts)): a camp's
   combined level already says how hard it is on the game's own green/orange/red scale, and a
   party is priced by √Σ(dps × current hp) × a hero factor — FOOD is not what an army is worth,
@@ -1139,7 +1182,7 @@ already played jumps to a keyframe the same way, and only one seek runs at a tim
   interpreter is the scene's), so the map's own 0.05 s loop moves a computer's cart exactly as it
   moves a person's; the picker, the four power-up slots and the gun are the cart's buttons through
   `execute`, cast by ABILITY ID (every one is a Channel dummy, so the base code names nothing).
-  Four traps: a cart turns 60° a second WHATEVER its speed, so flat out its turning circle is wider
+  Four traps: a cart turns 49° a second WHATEVER its speed, so flat out its turning circle is wider
   than the track and the speed plan (`route.ts`: an A* racing line through the script's 34 check
   points over cliff-level-4 walkable ground, a corner limit per sample, a backward braking pass) is
   the whole of the driving; a STOPPED cart cannot turn (`CalcTurnSpeed`), so a wall is left in
@@ -1160,7 +1203,11 @@ already played jumps to a keyframe the same way, and only one seek runs at a tim
   tooltip says (items.ts), the pillar is the unit the script names as the draft's building. It picks
   its hero AFTER the people (14 s at most — the script's own timer picks at 30), rolls one of four
   builds so a party of computers differs, and ranks staying alive beside the pillar: retreat, kite,
-  the roast and the vial. Three traps: the detection markers must be SCALAR globals (an array global is
+  the roast and the vial. WHO the monsters are on decides a retreat, not the life alone (`stanceOf`,
+  `balance/front.ts`), and its summons and illusions follow it when it is quiet and go in first
+  (`minionPass`, `lead`).
+  A wave from SEVERAL sides is fought at the pillar, never out on one side of it (`holdPass`).
+  A reward that raises the difficulty is NEVER taken, and an ability is not always the pick (rewards.ts). Three traps: the detection markers must be SCALAR globals (an array global is
   in `globalArrays`); a unit SOLD by a player-owned shop belongs to its BUYER (`completeTrain` — the
   pillar is Player(0)'s, and every hero used to be born Red's); and a script sound named the Reforged
   way (`Sound/Interface/Warning.flac`) is found as the install's `.wav` (`SoundBoard.scriptSoundPath`).
@@ -1168,6 +1215,26 @@ already played jumps to a keyframe the same way, and only one seek runs at a tim
   past 2500 from the pillar — so while the pillar stands every move is clamped inside it
   (`insideWall`); the ENDING removes the pillar, and the end boss is `udg_end_boss`, its void traps
   read off what they ARE (an unhittable burning aura, `hazardOf`), never their ids.
+- **Mini Dota:** read [`docs/mini-dota-ai.md`](docs/mini-dota-ai.md) before touching
+  [`src/ai/plus/minidota/`](src/ai/plus/minidota/). It is Computer+ as a LANE hero on the map
+  W3Champions hosts, seated by `startCustom` on hero seats 0–4/6–10 when the script has the map's eight
+  trigger functions, and it must serve every copy of the lineage (0.49 … Reforged 1.4.3), so units,
+  items and shops are known by what they DO, never by id. The bounty goes to whoever lands the kill:
+  it last hits, and denies its own creeps under 25 %. A drink is broken by any hit, so it is drunk out
+  of reach. An item must SUIT its hero's attribute (`items.ts` `suits`). The difficulties are a ladder
+  (`profile.ts`), none of it the game's. Above Easy a side shares ONE board (`team.ts`): it bursts one enemy hero at a
+  called moment, takes jungle camps in a party and uses the jungle's neutral shops, saying so on the allies
+  channel; a neutral body's `owner` is −1 (ask `isCreep`), never slot 12. The "Computer+ Compatible" sash on a map's details
+  (`src/ui/plusBadge.ts`) is for CUSTOM maps only, off `src/ai/plus/customMaps.ts`: a new map AI goes
+  in that list.
+- **Context menus (right click):** read [`docs/context-menu.md`](docs/context-menu.md) before adding
+  one. There is ONE, [`src/ui/contextMenu.ts`](src/ui/contextMenu.ts): call `openContextMenu(x, y,
+  { title, items })`, never draw or restyle another. Its look (the glue pulldown's blue list) is the
+  developer's pick. A row that cannot work on this platform is LEFT OUT, and a Delete asks first on
+  `showGlueDialog({ buttons: "yesno", dimmed: true })` — the dark backdrop our own modals stand on.
+  On an FDF list it is `ListControl.onContext`. Maps and replays have one (Open file location,
+  Delete); the page only names a file, and the shell (`mapOnDisk`, `electron/install.mjs`) decides
+  whether it may be touched.
 - **Download Maps:** read the headers of [`src/ui/mapSites.ts`](src/ui/mapSites.ts) and
   [`electron/mapSitesView.mjs`](electron/mapSitesView.mjs) before touching the map list's
   download glyph (right end of the search box) or its dialog. EpicWar is READ — searched and

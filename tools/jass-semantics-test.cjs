@@ -65,6 +65,63 @@ endfunction
   check('a real operand does not wrap', call('RealStaysReal'), 4294967296);
 }
 
+// --- a force is filled with the players in the match, never the empty chairs --------------------
+{
+  console.log('--- ForceEnum* walks the seated players, not the empty slots ---');
+  const { interp, call } = boot(`
+globals
+    integer picked = 0
+    force every = null
+endglobals
+function Forced takes nothing returns nothing
+    set picked = picked * 100 + GetPlayerId(GetEnumPlayer())
+endfunction
+function Walk takes force f returns integer
+    set picked = 0
+    call ForForce(f, function Forced)
+    return picked
+endfunction
+function All takes nothing returns integer
+    set every = CreateForce()
+    call ForceEnumPlayers(every, null)
+    return Walk(every)
+endfunction
+function Allies takes nothing returns integer
+    local force f = CreateForce()
+    call ForceEnumAllies(f, Player(0), null)
+    return Walk(f)
+endfunction
+function Enemies takes nothing returns integer
+    local force f = CreateForce()
+    call ForceEnumEnemies(f, Player(0), null)
+    return Walk(f)
+endfunction
+function Unseated takes nothing returns integer
+    local force f = CreateForce()
+    local integer n = 0
+    local integer i = 0
+    call ForceEnumPlayers(f, null)
+    loop
+        exitwhen i > 11
+        if IsPlayerInForce(Player(i), f) then
+            set n = n + 1
+        endif
+        set i = i + 1
+    endloop
+    return n
+endfunction
+`);
+  check('with nobody seated at all (a headless script) every slot is walked', call('Unseated'), 12);
+  // Seats 0 and 1 against 6 and the army computer on 11; every other chair stands empty.
+  const seat = (index, controller, team) => ({ index, controller, team, raceIndex: 1, startLocation: -1 });
+  interp.rt.applyLobby([seat(0, 0, 0), seat(1, 0, 0), seat(6, 0, 1), seat(11, 1, 1)], 0);
+  check('All players: 0, 1, 6, 11', call('All'), 10611);
+  check('allies of 0: 0, 1', call('Allies'), 1);
+  check('enemies of 0: 6, 11', call('Enemies'), 611);
+  interp.rt.ensurePlayer(1).slotState = 2; // PLAYER_SLOT_STATE_LEFT
+  check('a player who left is still one of them', call('All'), 10611);
+}
+
 // --- #371: And / Or / Not are real combinators -------------------------------------------------
 {
   console.log('--- And / Or / Not combine their boolexprs (#371) ---');
@@ -514,7 +571,7 @@ endfunction
   check('a local set before it is read is fine', call('UnsetLater'), 5);
   check('each ExecuteFunc thread has its own budget', call('LimitResets'), 4);
   check('debug statements (and blocks) are skipped', call('Debugged'), 1);
-  check('SubString("abcdef", 4, 2) is ""', call('Sub1'), '');
+  check('SubString("abcdef", 4, 2) runs to the end (jassdoc: an end before the start)', call('Sub1'), 'ef');
   check('SubString("abcdef", 2, 4)', call('Sub2'), 'cd');
   check('out-of-range offsets clamp', call('Sub3'), 'abc');
   const len = (s) => call('Len', [{ k: 'string', s }]);
@@ -875,6 +932,34 @@ endfunction
   seen.length = 0;
   call('Same');
   check('re-applying the same owner stops nothing', seen.join(' '), 'owner1@5');
+}
+
+{
+  console.log('--- an event that was queued before a unit was given away keeps the new owner ---');
+  // W3Champions' Risk Europe: SetUnitOwner, then IssuePointOrder("setrally") on the next line. The
+  // event names the owner the unit HAD; the handle must go on naming the one it has.
+  let owner = 0;
+  const hooks = {
+    createUnit: () => 5,
+    getUnitOwner: () => owner,
+    setUnitOwner: (_id, p) => { owner = p; },
+    issueUnitOrder: () => true,
+  };
+  const { interp, call } = boot(`
+globals
+    unit u = null
+endglobals
+function Convert takes nothing returns nothing
+    set u = CreateUnit(Player(0), 'hfoo', 0., 0., 0.)
+    call SetUnitOwner(u, Player(1), true)
+endfunction
+function Owner takes nothing returns integer
+    return GetPlayerId(GetOwningPlayer(u))
+endfunction
+`, { hooks });
+  call('Convert');
+  interp.rt.unitForSim({ id: 5, typeId: 'hfoo', owner: 0, x: 0, y: 0, facing: 0 });
+  check('GetOwningPlayer still answers the new owner', call('Owner'), 1);
 }
 
 {

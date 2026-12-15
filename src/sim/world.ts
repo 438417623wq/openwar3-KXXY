@@ -55,8 +55,10 @@ import {
 import { perfNow, simProfile } from "./profile";
 import { DamageType, armourReduces, banishAdmits, spellImmunityBlocks } from "./damageType";
 import { flyHeight, type MissileFlight } from "./missile";
+import { angleDiff } from "./angles";
+import { ORIENT_FRAME, snapBody, turnBody } from "./orient";
 import { HERO_KILL_VALUE, MatchStats } from "./matchStats";
-import { SPELL_HANDLERS, ITEM_INVULN_GROUP, AURA_BUFFS, SELF_INVIS_GROUP, BLADESTORM_GROUP, FIELD_PIERCES_SPELL_IMMUNITY, POLARITY_SPELLS, HEAL_SPELLS, SLOWED_BUFF, FROST_ARMOR_GROUP, dur as debuffDuration, FIGHTER_BUFFS, DISPEL_CODES, REPLENISH_BAR, replenishRefusal, survivesDispel, clockedBuff, worthDispelling, invisTransition, waveSchedule, volcanoLength, rainOfChaosDrops, WAVE_FIELDS, fx, buffIdOf, spellShieldBuff, drainTag, burningOilField, spellStealPlan, DRAIN_GROUP, CANNIBALIZE_GROUP, POSSESSION_GROUP, type SpellApi, type SimBuffInit, type AuraEffect, type SpellFieldInit, type CastContext, type WaveOptions, type RaiseOptions } from "./spells";
+import { SPELL_HANDLERS, ITEM_INVULN_GROUP, AURA_BUFFS, SELF_INVIS_GROUP, BLADESTORM_GROUP, FIELD_PIERCES_SPELL_IMMUNITY, POLARITY_SPELLS, HEAL_SPELLS, immuneToBuff, SLOWED_BUFF, FROST_ARMOR_GROUP, dur as debuffDuration, FIGHTER_BUFFS, DISPEL_CODES, REPLENISH_BAR, replenishRefusal, survivesDispel, clockedBuff, worthDispelling, invisTransition, waveSchedule, volcanoLength, rainOfChaosDrops, WAVE_FIELDS, fx, buffIdOf, buffLevel, spellShieldBuff, drainTag, burningOilField, spellStealPlan, DRAIN_GROUP, CANNIBALIZE_GROUP, IMPALE_AIR_GROUP, POSSESSION_GROUP, POSSESSION_WARD_GROUP, type SpellApi, type SimBuffInit, type AuraEffect, type SpellFieldInit, type CastContext, type WaveOptions, type RaiseOptions } from "./spells";
 /** The buff group a Tornado's toss is applied under — both halves, so the invulnerability's wipe
  *  spares the stun it came with (clearStatusForInvulnerable). See tickTornado. */
 const TORNADO_SPIN_GROUP = "tornadoSpin";
@@ -310,7 +312,14 @@ export interface SimProjectile extends MissileFlight {
   /** A missile that CARRIES nothing: the magic a Destroyer devours or absorbs, flying from the
    *  unit it was taken off back to the Destroyer (SpellApi.missileBack). It lands and dies. */
   visual?: boolean;
+  /** A Banshee's SOUL on its way into the body she has been holding: the possession happens
+   *  where this lands (SimWorld.completePossession). */
+  possession?: boolean;
 }
+
+/** One Possession under way (SimWorld.possessions): `left` seconds of the hold, then `missileId`
+ *  is the Banshee's soul in the air (0 = still holding). */
+interface Possessing { casterId: number; targetId: number; left: number; abilityId: string; missileId: number }
 
 /** One lightning bolt the renderer should string up (issue #97).
  *
@@ -593,6 +602,12 @@ const NEGATIVE_BUFF_KINDS: ReadonlySet<BuffKind> = new Set<BuffKind>([
   "stun", "slow", "dot", "sleep", "silence", "hex", "root", "vuln", "miss", "mark", "ethereal", "dusted",
 ]);
 
+/** A refreshed buff's "Level:" — the KEY goes with it, so a buff with none has no key. */
+function setLevel(b: SimBuff, level: number | undefined): void {
+  if (level) b.level = level;
+  else if (b.level) delete b.level;
+}
+
 export interface SimBuff {
   kind: BuffKind;
   group: string; // non-stacking key ("" = always its own instance)
@@ -612,6 +627,10 @@ export interface SimBuff {
   /** The `B….` row this buff IS ("" when nothing named one). The info panel's Status row
    *  takes its icon, name and tooltip straight off it — see BuffDef and statusBuffsFor. */
   buffId: string;
+  /** The RANK of the ability that laid it, when that ability has more than one — the Status
+   *  tooltip's "Level: 2" line (spells.ts `buffLevel`, which says when the game prints it).
+   *  Absent otherwise. Of the picture only: every number of the buff is already resolved. */
+  level?: number;
   /** Seconds until the buff's effect actually engages — Wind Walk's "Transition Time"
    *  (AbilityData.slk AOwk DataA = 0.6), the beat between the cast and the vanish. The
    *  buff exists and its duration is already running; it just isn't in force yet. 0 for
@@ -653,6 +672,14 @@ export interface SimBuff {
    *  when the holder leaves, so it is not a timed buff anybody can end — see spells.ts
    *  `clockedBuff`, which every "is there anything here to dispel" question asks. */
   aura?: boolean;
+  /** The ability row (its id, and the rank) whose CAST laid this, filled in by `applyBuff` — what
+   *  Spell Steal reads the buff's priority and its full duration off. Absent on one no cast laid
+   *  (an attack's rider, an aura's). */
+  spell?: string;
+  spellRank?: number;
+  /** How much LARGER the holder is drawn while it wears this, as a fraction — Bloodlust's `Blo3`
+   *  (0.3). Picture only (game/bloodGrowth.ts). Absent when there is none. */
+  grow?: number;
   /** The ability row (its id, and the rank it was cast at) a PROC of this buff reads when it
    *  fires, long after the cast: Frost Armor's shield slows whoever strikes it for that row's
    *  own `Dur`/`HeroDur` and flashes its buff's `Specialart` (applyFrostArmorChill). An id and
@@ -754,6 +781,16 @@ export type BuffKind =
   //             (`u.detectRadius`, teamDetects). The SCREEN follows the same rule: rts.ts
   //             (invisHides) hides the unit outright from a viewer who neither owns it nor
   //             detects it, and fades it for the ones who may see it.
+
+/** See SimUnit.holdCast. */
+interface HoldCast {
+  abilityId: string;
+  order: "load" | "unload";
+  targetId: number; // the passenger of a Load; 0 for an Unload All
+  x: number;
+  y: number;
+  at: number;
+}
 
 /** An in-progress spell cast (order === "cast"). The lifecycle, matching WC3
  *  (hiveworkshop "Cast Point and Backswing Point" thread 265781): walk into range
@@ -963,6 +1000,8 @@ export interface SummonRequest {
    *  army in the game stops to hack at the clouds it walks through. `uplg` itself lists no `Aloc`
    *  (its abilList is `Aap2` alone), so the rule is the engine's and lives on the request. */
   locust?: boolean;
+  /** The funnel a Tornado (`ANto`) put there — SimUnit.tornado, SimWorld.makeTornado. */
+  tornado?: boolean;
   sourceId: number; // the caster
   /** It arrives a working FACTORY (Pocket Factory — SimWorld.startFactory). */
   factory?: FactoryState;
@@ -1059,6 +1098,29 @@ export interface FallenHero {
    * DissipateTime), so the sim's clock and the model's are the same clock.
    */
   bodyLeft: number;
+  /** What the hero's own numbers had become beyond its type's (see HeroKeep). Absent in a save
+   *  written before it was filed. */
+  keep?: HeroKeep;
+}
+
+/**
+ * The numbers a SCRIPT (or a damage tome) wrote onto one hero, carried through its death.
+ *
+ * A revived hero is the same unit, so what was set on it is still set. Test of Balance says so
+ * by what it does NOT do: its daily rewards are `BlzSetUnitBaseDamage(hero, … + n, 0)` and their
+ * armour, mana, cooldown and speed cousins, it calls `ReviveHeroLoc` on everybody who fell that
+ * wave, and it re-applies nothing — while the same script has an "illusion stat fix" trigger that
+ * copies every one of these onto a fresh illusion by hand. The revival spawns a blank unit of the
+ * type here, so without this one death undid every reward the player had picked.
+ */
+export interface HeroKeep {
+  /** The fields that stand apart from the body's TYPE: kept whatever form it died in. */
+  own: Pick<SimUnit, "tomeDamage" | "nameOverride" | "scriptAcquire" | "scriptWeaponsOn" | "fieldOverrides" | "strPerLevel" | "agiPerLevel" | "intPerLevel">;
+  /** The bases a morph re-derives from the new type (morphUnit). Null for a hero that died in its
+   *  ALTERNATE form: those are the demon's, and it is the normal form that stands up. */
+  body: (Pick<SimUnit, "baseArmor" | "baseMaxMana" | "baseSpeed" | "turnRate" | "castPoint"> & {
+    weapons: Pick<SimWeapon, "slot" | "baseDamage" | "baseDice" | "sides" | "baseCooldown" | "baseRange" | "minRange" | "attackType">[];
+  }) | null;
 }
 
 export interface HeldItem {
@@ -1516,7 +1578,10 @@ export type QueuedOrder =
   // past three trees to eat the one clicked most recently. `targetId` 0 with x/y for a point
   // spell, a unit id for a targeted one, both empty for a self cast — the same three shapes
   // `issueCast` already takes.
-  | { kind: "cast"; code: string; targetId: number; x: number; y: number; itemId?: number }
+  //
+  // `held`: not shift-queued at all — a spell PRESSED while the caster was winding up another,
+  // kept for the moment it is free (SimWorld.keepCast).
+  | { kind: "cast"; code: string; targetId: number; x: number; y: number; itemId?: number; held?: boolean }
   // Go and take that gold mine — the whole night elf expansion in one right-click. An
   // uprooted Tree of Life walks to a spot beside the mine that its own footprint fits on,
   // PLANTS itself there, and casts Entangle (`Aent`) once its roots are down. Three acts, one
@@ -1720,7 +1785,7 @@ export function jassOwnerOf(u: { owner: number; neutralPassive: boolean; neutral
   return neutralSlot(u.neutralPassive ? PlayerSlot.NeutralPassive : PlayerSlot.NeutralHostile);
 }
 
-const eventInfo = (u: SimUnit): EventUnitInfo => ({ id: u.id, typeId: u.typeId, owner: jassOwnerOf(u), x: u.x, y: u.y, facing: u.facing });
+const eventInfo = (u: SimUnit): EventUnitInfo => ({ id: u.id, typeId: u.typeId, owner: jassOwnerOf(u), x: u.x, y: u.y, facing: u.bodyFacing });
 
 /**
  * One of the unit events the engine raised for nothing until issue #376 — the hero's trip
@@ -1789,9 +1854,6 @@ export interface Alert {
   /** `herodeath` only — the dead hero, whose record is gone by the time anyone drains
    *  (kill() deletes it), so the three fields `Herodeath` prints travel with the alert. */
   hero?: { properName: string; typeId: string; level: number };
-  /** `herodeath` only, and only when another HERO struck the blow — `Herokilledhero`
-   *  ("%s was defeated by %s.") is the line for that, in place of the plain one. */
-  killer?: { properName: string; typeId: string };
 }
 
 /** A running spell field as the renderer sees it (SimWorld.activeSpellFields). */
@@ -1818,6 +1880,8 @@ export interface WireNotices {
   /** A hero's level-up nova, with where it happened — it is anybody's to see who has eyes on
    *  the hero, so it is fog-gated rather than owner-gated. */
   levelUps: Array<{ unitId: number; level: number; x: number; y: number }>;
+  /** A Banshee's soul landed: the player who had `from` selected has `to` now. Her owner's only. */
+  possessed: Array<{ player: number; from: number; to: number }>;
 }
 
 /** A structure's construction reaching a milestone (EVENT_(PLAYER_)UNIT_CONSTRUCT_*):
@@ -1951,8 +2015,15 @@ export interface SimUnit {
   cargoSize: number;
   x: number;
   y: number;
-  facing: number; // radians
+  /** Radians. Where it is AIMED: what it walks by, swings by and casts by. Its body may still be
+   *  coming round (`bodyFacing`). */
+  facing: number;
   desiredFacing: number; // turning continues toward this even when standing
+  /** Where its BODY points: what is drawn and what `GetUnitFacing` answers, chasing `facing`
+   *  along the type's orientInterp curve (sim/orient.ts)… */
+  bodyFacing: number;
+  /** …and how fast it is turning, radians per ORIENT_FRAME. */
+  bodyTurn: number;
   speed: number; // world units / second
   turnRate: number; // UnitData turnrate; scaled to rad/sec below
   radius: number; // collision radius (0 = no unit collision)
@@ -1963,6 +2034,10 @@ export interface SimUnit {
    *  it is a ground unit — it is hit by ground attacks, holds cells, and takes AoE — which is
    *  exactly why it cannot simply be spelled `flying`. Derived at spawn from the registry. */
   waterborne: boolean;
+  /** `movetp` = "amph" — the Naga. Walks the land AND swims the deep water (PathDomain's
+   *  `amphibious`): NightElfX08's Naga base is an island no ground unit leaves. Derived at
+   *  spawn from the registry, as `waterborne` is. */
+  amphibious: boolean;
   flyHeight: number; // altitude above ground the unit floats/draws at (0 for ground);
   // matches the render lift so missiles launch from / land at the unit's real height
   sightDay: number; // fog-of-war sight radius in daylight (UnitBalance `sight`)
@@ -2062,7 +2137,8 @@ export interface SimUnit {
   // for Bash/Avatar). The clip is chosen when the swing begins, so the roll must be too.
   swingCrit: boolean; // Critical Strike (AOcr) hit this swing — dealDamage multiplies it
   swingBash: boolean; // Bash (AHbh) procced this swing — dealDamage adds its bonus + stuns
-  swingSlam: boolean; // this swing shows "Attack Slam": a crit, a bash, or the Wind Walk backstab
+  swingPulverize: boolean; // Pulverize (Awar) procced this swing — dealDamage splashes it
+  swingSlam: boolean; // this swing shows "Attack Slam": a crit, a bash, a pulverize, or the Wind Walk backstab
   /** This swing is an ABILITY's attack (SimWorld.attackAbility — Corrosive Breath's acid at a
    *  building) and so shows the model's "Attack Spell" clip rather than its plain swing. */
   swingSpell: boolean;
@@ -2213,6 +2289,11 @@ export interface SimUnit {
   unloadX: number;
   unloadY: number;
   unloadT: number;
+  /** A transport's Load or Unload All as the SPELL a map hears it as (beginHoldCast); null or
+   *  absent when it is doing neither. `at` is the step its effect was raised on, -1 before. */
+  holdCast?: HoldCast | null;
+  /** The passenger a click on its slot puts off at the next step (issueUnloadOne), 0 = none. */
+  dropNext?: number;
   linkGroup: number[]; // Spirit Link: the co-linked unit ids sharing this unit's damage (empty = unlinked)
   linkT: number; // Spirit Link time remaining (0 = not linked)
   linkShare: number; // Spirit Link: fraction of a hit distributed across the group (dataA)
@@ -2267,6 +2348,23 @@ export interface SimUnit {
    *  through it, so it holds no cells and is in nobody's way (`ghosting`). Seeded from the
    *  type's abilList and kept in step by add/removeAbility, as `locust` is. */
   ghostBody: boolean;
+  /**
+   * Summoned by a TORNADO (`ANto`, `CAbilityTornado`) — and so INVULNERABLE, for as long as it
+   * stands. No field says it, which is why it was missed: `[ntor]`'s row lists no `Avul`, has
+   * 500 hit points and Large armour. It is the ABILITY's doing and not the unit's: "The tornado
+   * spell always forces the summoned unit to be invulnerable", "regardless of any object editor
+   * setting, game play constant, or triggered workaround" (hiveworkshop 340401), and a map that
+   * summoned a Rock Elemental through it got an invulnerable Rock Elemental (hiveworkshop
+   * 207652). So it hangs on the summons and not on the type, and it is a flag of its own rather
+   * than `baseInvulnerable`, because a script's "Make Vulnerable" does NOT take it off (both
+   * threads tried).
+   *
+   * And it walks THROUGH units, and they through it: the sixth owner of `ghosting()`, so only
+   * bodies stop mattering — cliffs, trees and buildings still turn it. No field says this either:
+   * `[ntor]` is `collision` 32, `movetp` "foot", with no `Aeth`. The developer's own observation of
+   * the original game, and we have no written source beside it.
+   */
+  tornado: boolean;
   /** A LOCUST of a Locust Swarm (`AUls`): its errand, run by tickLocustSwarms rather than by
    *  auto-acquisition. Null on everything else. */
   swarm: LocustBody | null;
@@ -2401,6 +2499,10 @@ export interface SimUnit {
    *  along its upgrades are. Both derived. */
   attackUpgrade: number;
   armorUpgrade: number;
+  /** …and of its CASTER training (`class` = caster: Priest Adept/Master Training), the number
+   *  in the corner of the panel's Rank card — 0 an Initiate, 1 an Adept, 2 a Master. Derived,
+   *  and on the unit for the same reason. */
+  casterUpgrade: number;
   abilities: SimAbility[]; // learned/innate abilities
   buffs: SimBuff[]; // active timed effects
   stunned: boolean; // derived from buffs (cannot act)
@@ -2942,6 +3044,9 @@ export interface SimUnit {
   /** `UnitSetUsesAltIcon` — draws the "special minimap icon" (SimWorld.altMinimapIcon) on the
    *  minimap in place of its dot. */
   altIcon?: boolean;
+  /** No dot on anybody's minimap: the type's `hideOnMinimap` column, or a script's
+   *  `UNIT_BF_HIDE_MINIMAP_DISPLAY` on this one unit. */
+  hideOnMinimap?: boolean;
   /** `UnitShareVision` — players this one unit lends its sight to, whatever the alliance says
    *  (game/viewpoint.ts revealsFor). */
   visionSharedWith?: number[];
@@ -2952,6 +3057,12 @@ export interface SimUnit {
   rescueRange?: number;
   /** `SetUnitPropWindow` — the propulsion window, RADIANS. Undefined = the type's `propWin`. */
   propWindow?: number;
+  /** Turning on the spot this tick: it has somewhere to walk and is facing too far off it to set
+   *  off (`propWindowOf`). Not STUCK, so the stuck and stall clocks wait it out. */
+  turnHeld?: boolean;
+  /** The turn a TRIGGER ordered (`SetUnitFacing[Timed]`), with its own speed in rad/s — it lives
+   *  only as long as `desiredFacing` is still the heading it asked for (see the turning pass). */
+  scriptTurn?: { to: number; rate: number };
   /** `SetUnitCreepGuard(u, true)` — Blizzard.j's LockGuardPosition: the owning computer's AI may
    *  not take this unit from where it stands (ai/scriptAi.ts ScriptSeat.heldBy). */
   creepGuard?: boolean;
@@ -3163,11 +3274,16 @@ const TRANSMUTE_IMPACT_SOUND = "TransmuteMissileImpact";
 // A move ordered within this distance of the unit only turns it in place (WC3
 // doesn't shuffle a unit a few pixels — it just pivots to face the point).
 const MOVE_MIN_DIST = 40;
-// WC3 turn rate (hiveworkshop thread 129619): the object-editor value is
-// radians per internal 0.03s frame, capped at ~0.2 rad/frame (≈381.95°/s).
-const TURN_FRAME = 0.03;
-const TURN_RATE_CAP = 0.2;
-const FACING_EPS = 0.35; // radians — must roughly face the target to swing
+/** What a unit that WALKS but states a turn rate of 0 turns at. In the game 0 "does not work
+ *  (neither do negative values), it just turns at a slow rate then" (ap0calypse, hiveworkshop
+ *  129619): measured off the real client at about 2.5° a second (docs/turning.md), so one told to
+ *  go behind it never sets off. A structure's "-" is a different thing: it never turns. */
+const TURN_RATE_ZERO = 0.0013;
+/** The propulsion window of a type that states none — UnitData `propWin`, 60° on 730 of 836 rows. */
+const PROP_WINDOW_DEFAULT = 60;
+/** "half angle in radians that a unit must meet to be facing his target" (Units\MiscData.txt
+ *  `AttackHalfAngle`, 0.5) — the gate a swing and an aimed cast both wait on (`facesTarget`). */
+const ATTACK_HALF_ANGLE = (): number => dataNum("AttackHalfAngle");
 // Hysteresis: once a unit is attacking in range, the target must move this much
 // FURTHER than weapon range before it gives chase again — stops the walk/attack
 // animation flip-flop (and position jiggle) at the range boundary.
@@ -3299,6 +3415,14 @@ const ASSIST_RANGE = 800;
 // walking in front of a unit visibly re-routes it, long enough that a walker briefly
 // crossing our tile is simply waited out instead of triggering an A* every time.
 const BLOCKED_REPATH_TIME = 0.3;
+/** How many rings past its own size an ally asked to make way (makeWay) may go looking for a
+ *  free block when every nearer one is taken. Ours: the game states nothing about a shuffle's
+ *  reach; three rings is enough to clear the neighbours that box a body in. */
+const MAKE_WAY_REACH = 3;
+/** How far round a boxed-in mover pathTo looks for its own idle units to plan through (world
+ *  units). OURS, not the game's: wide enough for a nook a hero's army has parked across, and
+ *  small enough that a plan never counts on shuffling a body across the base. */
+const LIFT_OWN_RADIUS = 640;
 // A mover whose way is shut by other BODIES parks and tries again after this, growing with
 // the length of the jam up to BLOCKED_WAIT_MAX. It does NOT lose its order: bodies move, so
 // where the unit was sent is still where it is going (issue #108). Only terrain that puts
@@ -3396,15 +3520,15 @@ export function summonsBuildings(u: SimUnit): boolean {
  *  pathing off on searches nothing at all (`SimUnit.pathingOff`, PathDomain's `ghost`). */
 export function pathDomain(u: SimUnit): PathDomain {
   if (u.pathingOff) return "ghost";
-  return u.waterborne ? "water" : "ground";
+  return u.waterborne ? "water" : u.amphibious ? "amphibious" : "ground";
 }
 
-/** Is this body in anybody's WAY? The three ghost flags answer to different owners — the sim's
- *  own harvester ghost (`noCollision`), the script's `SetUnitPathing` (`pathingOff`) and Wind
- *  Walk (`windWalk`) — and every "can I stand here / who do I have to walk around" test wants
- *  all three. */
+/** Is this body in anybody's WAY? The ghost flags answer to different owners — the sim's own
+ *  harvester ghost (`noCollision`), the script's `SetUnitPathing` (`pathingOff`), Wind Walk
+ *  (`windWalk`), a Locust, a Ghost's body and a Tornado's funnel (`tornado`) — and every "can I
+ *  stand here / who do I have to walk around" test wants all of them. */
 export function ghosting(u: SimUnit): boolean {
-  return u.noCollision || u.pathingOff || u.windWalk || u.locust || u.ghostBody; // a Locust body collides with nothing (SimUnit.locust), and a Ghost's body is walked through (GHOST_BODY)
+  return u.noCollision || u.pathingOff || u.windWalk || u.locust || u.ghostBody || u.tornado; // a Locust body collides with nothing (SimUnit.locust), and a Ghost's body is walked through (GHOST_BODY)
 }
 // Nobody stays STUCK inside something (unstickPass / unwedge). WC3 never leaves a body standing
 // in a wall or inside another body: a unit created or revived on blocked ground comes out
@@ -3545,7 +3669,7 @@ interface UpgradeBonuses {
   lumber: number; spillDist: number; spillRadius: number; weaponMask: number;
   /** `ratc` — bodies added to a bouncing slot's `targCount` (Upgrade Moon Glaive). */
   targetCount: number;
-  attackLevel: number; armorLevel: number;
+  attackLevel: number; armorLevel: number; casterLevel: number;
   /** `rhpr` — hit points a second, on top of the type's own `regenHP` (Troll Regeneration). */
   hpRegen: number;
   /** `rart` — the armour CLASS the research swaps the type's for, or null (Reinforced Defenses). */
@@ -3836,7 +3960,6 @@ const WANDER_EVERY = 8;
 /** How far past that radius a critter must be found before it is taken to have been MOVED
  *  (and its post moved with it — tickWander). Ours: room for a stroll that ended a step wide. */
 const WANDER_SLACK = 64;
-const FACING_CAST_EPS = 0.4; // must roughly face a unit target to cast
 // Channelled abilities (base code): the caster stands locked for the channel and a
 // new order stops it AND the remaining ticks (unlike a backswing, which is free to
 // cancel because its effect already happened). These are WC3's stand-and-channel
@@ -3875,9 +3998,12 @@ const FACING_CAST_EPS = 0.4; // must roughly face a unit target to cast
 // (Blizzard, Rain of Fire, Stampede) over again and orders the hero to "stop" a tenth of a
 // second later, so the hero walks off and the dummy channels. Fire-and-forget, the stop ended
 // nothing and every cast was two volcanoes on one spot.
+// POSSESSION (`Aps2`) is "Possession (Channeling)" in its own comments column, and measured as one
+// on 1.30.4: the Banshee keeps the order and the clip for the row's 4.5 s, and a Stop ends it
+// (spells.ts Aps2). The Reign of Chaos row, `Apos`, has no hold and so is not here.
 // RAIN OF CHAOS (`ANrc`) — "the amount of time the caster will stand there, channeling" (Wc3C
 // 101804, spells.ts ANrc): one Infernal per `Dur1`, for as long as Archimonde holds it.
-const CHANNELED = new Set(["ANto", "AHbz", "ANrf", "AEsf", "AEtq", "AUdd", "ANst", "AOeq", "ANvc", "AHdr", "AOvd", "Acan", "ANcl", "Amls", "Amfl", "Aclf", "ANrc"]);
+const CHANNELED = new Set(["ANto", "AHbz", "ANrf", "AEsf", "AEtq", "AUdd", "ANst", "AOeq", "ANvc", "AHdr", "AOvd", "Acan", "ANcl", "Amls", "Amfl", "Aclf", "ANrc", "Aps2"]);
 /** Is `code` a CHANNEL — held for exactly as long as the caster keeps it up? The renderer asks,
  *  so that a channel's clip ends with the channel rather than with the clip's own hold. */
 export function isChanneled(code: string): boolean {
@@ -3961,9 +4087,8 @@ const CAST_START_ART: Record<string, (d: AbilityDef) => { art: string; follow: b
 /**
  * Abilities whose `Cast` column is NOT a casting time.
  *
- * AbilityData.slk's `Cast` is a wind-up for the spells that have one (Blizzard 1.0, Flame
- * Strike 0.9/1.33, Rain of Fire 1.0 — the Archmage really does hold his staff up before the
- * first shard). But the column is a free number, and several rows use it for something else
+ * AbilityData.slk's `Cast` is a wind-up for the spells that have one (Flame Strike 0.9/1.33,
+ * Possession 1.0). But the column is a free number, and several rows use it for something else
  * entirely. Shadow Strike's own Ubertip is the proof, quoting the field as an interval:
  *
  *     "…dealing <AEsh,DataE1> initial damage, and <AEsh,DataA1> damage every
@@ -3981,8 +4106,14 @@ const CAST_START_ART: Record<string, (d: AbilityDef) => { art: string; follow: b
  * the revive delay) doesn't run through the ordinary cast path and needs no entry. The OBSIDIAN STATUE's `Arpl`/`Arpm` borrow the column too (`Cast1`
  * = 6 is "Maximum Units Affected") and DO run through it — they are in `NO_WINDUP` below,
  * which zeroes the whole wind-up rather than just this term of it.
+ *
+ * Blizzard and Rain of Fire (`WAVE_FIELDS`) are the same story: their 1.0 is the gap BETWEEN
+ * waves (spells.ts waveSchedule) and was being spent twice, once there and once here. The real
+ * client pays the mana and throws the first wave at the caster's bare Cast Point — 0.30 s after
+ * the order for the Archmage, 0.75 s for the Pit Lord, off a 60 fps recording of each — so ours
+ * began to rain a whole second late.
  */
-const CAST_TIME_IS_NOT_A_WINDUP = new Set(["AEsh", "ANpa", "Arpb"]); // Arpb: Replenish's Cast1 6 is the family's "Max Units Affected" too
+const CAST_TIME_IS_NOT_A_WINDUP = new Set([...WAVE_FIELDS, "AEsh", "ANpa", "Arpb"]); // Arpb: Replenish's Cast1 6 is the family's "Max Units Affected" too
 /** Abilities whose CAST ANIMATION runs for the ability's whole duration even though the
  *  caster is free to walk and fight through it — so they are NOT in CHANNELED, which would
  *  pin them in place. Bladestorm is the only one in 1.30: the Blademaster spins for `Dur1` =
@@ -4147,6 +4278,9 @@ const NO_WINDUP = new Set(["Arpl", "Arpm"]);
  * in it: the stolen buff flies from the unit it was taken off to the one it is given to.
  */
 const MISSILE_COMES_BACK = new Set(["Aabs", "Asps"]);
+/** …and the ones whose missile is the END of the spell: a Possession's is the Banshee's own soul
+ *  leaving her body for the other one, 4.5 seconds after the cast (SimWorld.releaseSoul). */
+const MISSILE_COMES_LAST = new Set(["Aps2", "Apos"]);
 /** Unit-target rows cast by something that cannot walk, where the TARGET walks to the caster
  *  instead: Sacrifice (`Asac`) — "Target an Acolyte to sacrifice it and turn it into a Shade"
  *  (UndeadAbilityStrings), `Rng1` 75, cast by the Sacrificial Pit, which has no feet. */
@@ -4187,6 +4321,12 @@ const TINY_BUILDING_RACES = ["human", "orc", "undead", "nightelf"];
  *  only its row counts (`staffHeld`). Read as "any slow", a Footman merely chilled by a
  *  Frost Wyrm's Frost Attack, or caught in a Thunder Clap, could not be sent home at all. */
 const CROWD_CONTROL_BUFFS = new Set<BuffKind>(["stun", "sleep", "root", "ethereal", "hex"]);
+/** The engine's own "Stunned" row, the art of every stun that brings none (applyBuffInternal). */
+const STUN_BUFF = "BPSE";
+/** Things that HOLD a unit by the stun kind and are not a stun to look at: each is drawn by its own
+ *  carrier, beam or partner buff, and wears no swirl when that is missing. (A caster holding ITSELF —
+ *  Phase Shift, Possession — is told by its source.) */
+const HOLD_GROUPS: ReadonlySet<string> = new Set(["cyclone", TORNADO_SPIN_GROUP, IMPALE_AIR_GROUP, DRAIN_GROUP, POSSESSION_GROUP, FREEZE_GROUP, "ANsa"]);
 /** Is this buff one that holds a unit against a staff (see CROWD_CONTROL_BUFFS)? */
 function staffHeld(b: SimBuff): boolean {
   return CROWD_CONTROL_BUFFS.has(b.kind) || (b.kind === "slow" && b.group === "purge");
@@ -4880,12 +5020,13 @@ export class SimWorld {
    */
   readonly godPlayers = new Set<number>();
   // Injected by the game layer: is world point (x,y) currently VISIBLE (not fogged)
-  // to `team`? Idle units only auto-acquire enemies their team can actually see —
-  // WC3 units never aggro a target hidden in the fog of war (issue #17). Defaults to
-  // always-visible so headless sim tests (which build no vision map) behave as before;
-  // only the local player's team is fog-modelled, so other teams pass through as
-  // visible (see rts.ts, which wires this to the per-team VisionMap).
-  visibleToTeam: (team: number, x: number, y: number) => boolean = () => true;
+  // to a unit's side? Idle units only auto-acquire enemies their side can actually see —
+  // WC3 units never aggro a target hidden in the fog of war (issue #17). Every caller
+  // passes the unit's `owner` with its `team`, because the owner's eyes (its own sight and
+  // its allies' shared vision) ARE the side; the team answers only for a unit with no
+  // player slot (a creep). See VisionSet.visibleToSide. Defaults to always-visible so
+  // headless sim tests (which build no vision map) behave as before.
+  visibleToTeam: (team: number, x: number, y: number, owner?: number) => boolean = () => true;
   /** Does anything (treeline, high ground) stand between these two points? Injected by
    *  rts from the VisionMap's height field; defaults to open ground for headless sims. */
   lineOfSight: (fromX: number, fromY: number, toX: number, toY: number, flying: boolean) => boolean = () => true;
@@ -5675,6 +5816,11 @@ export class SimWorld {
     return this.alliedPlayers(shop.owner, player) === true;
   }
 
+  /** The race a unit TYPE's row names ("" for none) — what answers for a unit already gone. */
+  raceOfType(typeId: string | undefined): string {
+    return (typeId && this.unitReg?.get(typeId)?.race) || "";
+  }
+
   /** What a shop's "interact" ability says about using it. WC3 puts all of this on the
    *  ability, not the building, and there are three of them (AbilityData.slk, all with
    *  base code `Aneu`; column names from AbilityMetaData `Neu1..Neu4`):
@@ -6025,6 +6171,13 @@ export class SimWorld {
     return !!shop && !!u && this.inShopRange(shop, u);
   }
 
+  /** …and how far from its middle that is, for a caller that has to find a place to stand: a shop
+   *  behind a treeline (Mini Dota's Black Market) is bought from across it. */
+  shopReach(shopId: number): number {
+    const shop = this.units.get(shopId);
+    return shop ? this.shopRadius(shop.typeId) + shop.radius : 0;
+  }
+
   /** The requirements `player` has NOT met for `itemId` AT THIS SHOP — the yellow "Requires:" line,
    *  and the gate on the purchase itself.
    *
@@ -6202,9 +6355,19 @@ export class SimWorld {
       for (const s of stock.values()) if (s.kind === kind) used++;
       if (used >= this.typeSlots(b, kind)) return false; // shelf full
     }
-    // A script-stocked ware carries no restock schedule of its own — the script IS its
-    // schedule (the 30s stock-update timer), so regen stays 0 and the timer never runs.
-    stock.set(wareId, { count: Math.max(0, count), max: Math.max(1, max), regen: 0, timer: Infinity, period: Infinity, kind });
+    // `currentStock` past `stockMax` is a FULL shelf, not a deeper one: Test of Balance stocks its
+    // cheap wares with `AddItemToStockBJ(type, pillar, 999, GetRandomInt(1, 2 + wave / 10))`, and
+    // the real client's badge says the 1 or the 2 (the developer's screenshots, 2026-12-14).
+    const cap = Math.max(1, max);
+    const shelved = Math.max(0, Math.min(cap, count));
+    // The ware restocks on its OWN "Stock Replenish Interval": "an added item will grow in stock
+    // count up to the value of stockMax", at the interval set in the object editor, and adding one
+    // already there replaces it and refreshes both (jassdoc, AddItemToAllStock). The same map
+    // leans on it: "Reroll Items" (`I040`, istr 5) is put out as 0 of 1 and comes in by itself.
+    // A Marketplace's window still rotates — its sale trigger takes the ware off the shelf whole.
+    const regen = (kind === "item" ? this.itemReg?.get(wareId)?.stockRegen : this.unitReg?.get(wareId)?.stockRegen) ?? 0;
+    const wait = regen > 0 && shelved < cap ? regen : Infinity;
+    stock.set(wareId, { count: shelved, max: cap, regen, timer: wait, period: wait, kind, unlimited: regen <= 0 });
     return true;
   }
 
@@ -6576,8 +6739,8 @@ export class SimWorld {
   /** Host side: the notices since the last ask (`MatchLink`'s notices lane). The first ask
    *  switches the tap on. */
   drainNoticesForWire(): WireNotices {
-    const out = this.noticeWire ?? { alerts: [], built: [], researched: [], levelUps: [] };
-    this.noticeWire = { alerts: [], built: [], researched: [], levelUps: [] };
+    const out = this.noticeWire ?? { alerts: [], built: [], researched: [], levelUps: [], possessed: [] };
+    this.noticeWire = { alerts: [], built: [], researched: [], levelUps: [], possessed: [] };
     return out;
   }
 
@@ -6587,6 +6750,7 @@ export class SimWorld {
     if (n.alerts) this.alerts.push(...n.alerts);
     if (n.built) this.buildCompletions.push(...n.built);
     if (n.researched) this.researchCompletions.push(...n.researched);
+    if (n.possessed) this.possessed.push(...n.possessed);
     if (n.levelUps) for (const l of n.levelUps) this.levelUps.push({ unitId: l.unitId, level: l.level });
   }
 
@@ -6792,6 +6956,14 @@ export class SimWorld {
   enqueueTrain(buildingId: number, unitId: string, buildTime: number, free = false, buyer?: number): boolean {
     const u = this.units.get(buildingId);
     const b = u?.building;
+    // A shop that is not a BUILDING — an RPG's vendor standing in the street — has no queue,
+    // and needs none: what it sells is handed over at once (the HIRE branch below), from where
+    // it stands. Gaias Retaliation's class picker is a row of such units, each selling a hero.
+    if (u && !b && buildTime <= 0 && this.isShopUnit(buildingId)) {
+      this.noteTrain(buildingId, unitId, "start");
+      this.completeTrain(u, { rallyX: u.x, rallyY: u.y, rallyKind: "none", rallyTargetId: -1 }, unitId, buyer);
+      return true;
+    }
     if (!u || !b || b.queue.length >= MAX_BUILD_QUEUE) return false;
     this.noteTrain(buildingId, unitId, "start"); // EVENT_(PLAYER_)UNIT_TRAIN_START
     // A HIRE is not production, so it never touches the queue. A shop hands the unit over at
@@ -6828,7 +7000,7 @@ export class SimWorld {
    *  pillar is Player(0)'s, every seat hires its hero off it, and with the building's owner as
    *  the answer all four heroes of a four-player game were born Red's. Single player could not
    *  show it — the one person in the match IS the pillar's owner. */
-  private completeTrain(u: SimUnit, b: BuildingState, unitId: string, buyer?: number): void {
+  private completeTrain(u: SimUnit, b: RallyPoint, unitId: string, buyer?: number): void {
     const sold = buyer !== undefined && (u.neutralPassive || this.shopWaresOf(u.id).units.includes(unitId));
     const owner = sold ? buyer! : u.owner;
     this.trainCompletions.push({ buildingId: u.id, unitId, owner, x: u.x, y: u.y, rallyX: b.rallyX, rallyY: b.rallyY, rallyKind: b.rallyKind, rallyTargetId: b.rallyTargetId });
@@ -6858,9 +7030,41 @@ export class SimWorld {
       baseStr: u.baseStr, baseAgi: u.baseAgi, baseInt: u.baseInt, baseMaxHp: u.baseMaxHp,
       x: u.x, y: u.y, revivingAt: 0,
       bodyLeft: heroBodyTime(this.unitReg?.get(u.typeId)?.deathTime ?? 0),
+      keep: this.heroKeep(u),
     });
     // EVENT_(PLAYER_)HERO_REVIVABLE — the hero is now on its owner's altar roster.
     if (this.captureRevives) this.unitNews.push({ kind: "revivable", unit: eventInfo(u), other: null, player: jassOwnerOf(u) });
+  }
+
+  private heroKeep(u: SimUnit): HeroKeep {
+    return {
+      own: {
+        tomeDamage: u.tomeDamage, nameOverride: u.nameOverride,
+        scriptAcquire: u.scriptAcquire, scriptWeaponsOn: u.scriptWeaponsOn,
+        fieldOverrides: u.fieldOverrides && { ...u.fieldOverrides },
+        strPerLevel: u.strPerLevel, agiPerLevel: u.agiPerLevel, intPerLevel: u.intPerLevel,
+      },
+      body: this.normalFormOf(u) !== u.typeId ? null : {
+        baseArmor: u.baseArmor, baseMaxMana: u.baseMaxMana, baseSpeed: u.baseSpeed,
+        turnRate: u.turnRate, castPoint: u.castPoint,
+        weapons: u.weapons.map((w) => ({
+          slot: w.slot, baseDamage: w.baseDamage, baseDice: w.baseDice, sides: w.sides,
+          baseCooldown: w.baseCooldown, baseRange: w.baseRange, minRange: w.minRange, attackType: w.attackType,
+        })),
+      },
+    };
+  }
+
+  /** …and back onto the body that stands up in its place. The caller recomputes. */
+  private restoreHeroKeep(u: SimUnit, keep: HeroKeep): void {
+    Object.assign(u, keep.own);
+    if (!keep.body) return;
+    const { weapons, ...bases } = keep.body;
+    Object.assign(u, bases);
+    for (const w of weapons) {
+      const live = u.weapons.find((x) => x.slot === w.slot);
+      if (live) Object.assign(live, w);
+    }
   }
 
   /** A fallen hero as the trigger engine sees it: it has no SimUnit while it lies dead, but it
@@ -7021,8 +7225,14 @@ export class SimWorld {
     // type no longer carries (a map that re-authored the hero mid-match) is simply dropped.
     for (const learned of f.abilities) {
       const ab = u.abilities.find((a) => a.id === learned.id);
-      if (ab) ab.level = learned.level;
-      else {
+      if (ab) {
+        ab.level = learned.level;
+        // …and what a script made of this hero's own copy of it (see SimAbility): its rewritten
+        // row and the two counters.
+        if (learned.def) ab.def = learned.def;
+        if (learned.disableCount) ab.disableCount = learned.disableCount;
+        if (learned.hideCount) ab.hideCount = learned.hideCount;
+      } else {
         u.abilities.push({ ...learned });
         abilityAdds++; // the units loop's gate (GATE_BITS)
       }
@@ -7033,6 +7243,7 @@ export class SimWorld {
     u.baseAgi = f.baseAgi;
     u.baseInt = f.baseInt;
     u.baseMaxHp = f.baseMaxHp;
+    if (f.keep) this.restoreHeroKeep(u, f.keep);
     this.recomputeStats(u);
     const vitals = heroReviveVitals(mode, u.maxHp, u.maxMana, this.unitReg?.get(u.typeId)?.manaStart ?? 0);
     u.hp = Math.min(u.maxHp, vitals.hp);
@@ -7690,7 +7901,20 @@ export class SimWorld {
     // documents at length).
     const m = Math.max(Math.abs(dx), Math.abs(dy)) || 1;
     const reach = this.hostExtent(b) + p.radius + PATHING_CELL;
-    const ax = b.x + (dx / m) * reach, ay = b.y + (dy / m) * reach;
+    let ax = b.x + (dx / m) * reach, ay = b.y + (dy / m) * reach;
+    // A SHIP's door is at sea. Lying off a beach, the square above lands on the sand and
+    // nothing changes; out in open water it lands in the waves, which no land unit can
+    // reach, and the walk-up read that as "the way is shut" — so a Load aimed at a passenger
+    // the ship was still SAILING to was refused before the ship had set off (NightElfX04:
+    // the Runner, the transport out past the point, every Load answered with nothing).
+    // Boarding is a meeting (docs/transports.md): the passenger comes as far as the ground
+    // lets it — the shore nearest the ship, on its own land — and if no shore of its own is
+    // anywhere near, it stands where it is and lets the ship come in to its berth.
+    if (b.waterborne && this.grid && !this.terrainReachable(p, ax, ay)) {
+      const shore = this.shoreNearest(p, b.x, b.y);
+      if (!shore) return [p.x, p.y];
+      [ax, ay] = shore;
+    }
     // …and snap onto a spot the passenger's own BLOCK fits on, exactly as mineStandSpot
     // does — the other half of that trap. `nearestWalkable` clears one CELL, and a door
     // one cell wide is no door to a unit two cells across: A* is asked for a route to a
@@ -7718,8 +7942,19 @@ export class SimWorld {
    *  it was sent and is told it has not arrived. (That is not hypothetical: at 48 units of
    *  tolerance against a gold mine's 128-unit block, wisps walked to the rim and stood there.) */
   private inHostReach(p: SimUnit, b: SimUnit): boolean {
+    const dx = p.x - b.x, dy = p.y - b.y;
     const door = this.hostExtent(b) + p.radius + PATHING_CELL;
-    return Math.max(Math.abs(p.x - b.x), Math.abs(p.y - b.y)) <= door + PATHING_CELL;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) <= door + PATHING_CELL) return true;
+    // A SHIP is boarded from the beach at its hold's own cast range — `Sch5` "Cargo Hold
+    // (Ship)" Rng1 = 200, against 160 for the Zeppelin's `Sch3` and 120 for a burrow — measured
+    // edge to edge as every WC3 range is. A hull can never touch the shore, and where the coast
+    // is a cliff or a rock band the water's edge and the land's are three or four cells apart:
+    // Misconceptions (HumanX01) has a peasant stand on the sand 250 from a ship lying against
+    // the rocks, and with only the doorstep above for reach the two waited on each other for
+    // ever. Ships only: a burrow or a mine is walked up to.
+    if (!b.waterborne) return false;
+    const rng = this.abilities?.get(this.cargoHold(b.typeId)?.alias ?? "")?.levelData[0]?.castRange ?? 0;
+    return rng > 0 && Math.hypot(dx, dy) - b.radius - p.radius <= rng;
   }
 
   /** Drive a unit walking to its cargo hold: enter once it reaches the host's edge. */
@@ -7734,6 +7969,7 @@ export class SimWorld {
     // must not walk on to the spot it aimed at a moment ago beside where the Zeppelin used to
     // be, and only then look round.
     if (this.inHostReach(u, b) && this.hostHasRoom(b, u)) {
+      if (!this.loadAnnounced(u, b)) return;
       this.enterHost(u, b);
       u.nodeRetries = 0;
       return;
@@ -7792,6 +8028,7 @@ export class SimWorld {
     if (!host.garrison.includes(passenger.id)) host.garrison.push(passenger.id);
     this.recomputeStats(host); // switch the burrow's arrow attack on / rescale its cooldown
     this.noteLoad(passenger, host);
+    if (host.holdCast?.order === "load" && host.holdCast.targetId === passenger.id) this.endHoldCast(host, true);
   }
 
   /**
@@ -7923,6 +8160,19 @@ export class SimWorld {
     return true;
   }
 
+  /** The click on a passenger's slot as an ORDER to a transport: refused now if there is no
+   *  ground for it, carried out on the next step, so that a script which hears the order
+   *  ("unload", aimed at the passenger) and stops the ship is in time (tickCargoSpell, `stop`). */
+  issueUnloadOne(hostId: number, passengerId: number): boolean {
+    const b = this.units.get(hostId);
+    if (!b || !this.isTransport(b)) return this.unloadOne(hostId, passengerId);
+    const p = this.units.get(passengerId);
+    if (!p || !b.garrison.includes(passengerId) || !this.dropSpot(p, b)) return false;
+    if (b.dropNext && b.dropNext !== passengerId) this.unloadOne(hostId, b.dropNext); // two clicks in one step
+    b.dropNext = passengerId;
+    return true;
+  }
+
   /**
    * Unload All — the transport's `Adro`/`Sdro` button, which is a POINT order ("Unloads all
    * carried units at a target location"): the transport goes THERE and then puts its cargo
@@ -7950,16 +8200,26 @@ export class SimWorld {
     // water anywhere near it) is not a refusal of the ORDER — it unloads where it stands,
     // if it can, and hovers if it cannot.
     if (Math.hypot(x - b.x, y - b.y) > MOVE_MIN_DIST) this.pathTo(b, x, y);
+    this.readyHoldCast(b, "unload", 0, x, y);
     return true;
   }
 
   /** Drive an Unload All: sail/fly to the point, then put the passengers off one at a time. */
   private tickUnload(u: SimUnit, dt: number): void {
     if (u.garrison.length === 0) {
+      this.endHoldCast(u, true);
       this.stop(u.id); // done
       return;
     }
     if (u.moving || u.waitT > 0) return; // still on the way (or parked in a jam on it)
+    const hc = u.holdCast;
+    if (hc) {
+      // The spell's point is where the ship CAME TO, not the click: Risk Europe refuses an
+      // Unload whose ordered point is more than 300 from GetSpellTargetX/Y, which could never
+      // happen were they the same point.
+      if (hc.at < 0) [hc.x, hc.y] = [u.x, u.y];
+      if (!this.holdAnnounced(u, hc)) return;
+    }
     u.unloadT -= dt;
     if (u.unloadT > 0) return;
     for (const pid of u.garrison) {
@@ -7986,8 +8246,71 @@ export class SimWorld {
     if (!b || !this.isTransport(b) || this.castLocked(b)) return false;
     if (!this.issueGarrison(passengerId, hostId, false)) return false;
     const p = this.units.get(passengerId);
-    if (p && !p.inBurrow) this.approachPassenger(b, p);
+    if (p && !p.inBurrow) {
+      this.approachPassenger(b, p);
+      this.readyHoldCast(b, "load", p.id, p.x, p.y);
+    }
     return true;
+  }
+
+  // ---------------------------------------------------------------- a hold's orders as spells
+  //
+  // Load and Unload All are ABILITIES (`Aloa`/`Slo3`, `Adro`/`Sdro`), so a map hears them as
+  // spells: EVENT_PLAYER_UNIT_SPELL_CHANNEL … ENDCAST with the button's own rawcode. Risk
+  // Europe is built on it. Its ships may only load and unload on the pebble of a port, and it
+  // enforces that from the events: it reads an Unload All's point off the order, compares it
+  // with the spell's at SPELL_CHANNEL and a Load's passenger at SPELL_EFFECT, and orders the
+  // ship to stop when the ground is wrong; SPELL_ENDCAST is where it counts who stepped off.
+  // The events are heard between two steps here, so nobody boards or steps off on the step that
+  // announced it: a script that says stop is in time.
+
+  /** Make ready the spell of a Load / Unload All just ordered. A hold without the button (a
+   *  script's order to a hold that has none) raises nothing and is driven as ever. */
+  private readyHoldCast(b: SimUnit, order: "load" | "unload", targetId: number, x: number, y: number): void {
+    this.endHoldCast(b, false); // a fresh order over one still running
+    const code = order === "load" ? "Aloa" : "Adro";
+    const abilityId = b.abilities.find((a) => a.code === code)?.id;
+    if (abilityId) b.holdCast = { abilityId, order, targetId, x, y, at: -1 };
+  }
+
+  /** The effect of the hold's order, raised once; true on every step after the one it was. */
+  private holdAnnounced(b: SimUnit, hc: HoldCast): boolean {
+    if (hc.at >= 0) return this.elapsed > hc.at;
+    hc.at = this.elapsed;
+    const pc = { ...hc, itemId: 0 };
+    this.noteSpell(b, pc, "channel");
+    this.noteSpell(b, pc, "cast");
+    this.noteSpell(b, pc, "effect");
+    return false;
+  }
+
+  /** May `p`, at the door of `b`, climb in now? Always, except one the transport was told to
+   *  Load, which waits out the step its spell is announced on. */
+  private loadAnnounced(p: SimUnit, b: SimUnit): boolean {
+    const hc = b.holdCast;
+    return !hc || hc.order !== "load" || b.order !== "load" || hc.targetId !== p.id || this.holdAnnounced(b, hc);
+  }
+
+  /** The hold's order is over: carried out (`done`), or given up for another. */
+  private endHoldCast(b: SimUnit, done: boolean): void {
+    const hc = b.holdCast;
+    if (!hc) return;
+    b.holdCast = null;
+    if (hc.at < 0) return; // never came to the effect: nothing was heard of it
+    const pc = { ...hc, itemId: 0 };
+    if (done) this.noteSpell(b, pc, "finish");
+    this.noteSpell(b, pc, "endcast");
+  }
+
+  /** Close a spell whose order was replaced, and put off whoever was clicked out of the hold. */
+  private tickCargoSpell(b: SimUnit): void {
+    const hc = b.holdCast;
+    if (hc && (b.order !== hc.order || (hc.order === "load" && b.targetId !== hc.targetId))) this.endHoldCast(b, false);
+    if (b.dropNext) {
+      const pid = b.dropNext;
+      b.dropNext = 0;
+      this.unloadOne(b.id, pid);
+    }
   }
 
   /** The transport's half of a boarding: head for the passenger (order "load", tickLoad). */
@@ -8033,6 +8356,20 @@ export class SimWorld {
     this.chasePoint(b, berth[0], berth[1]);
   }
 
+  /** The ground nearest (x, y) that a LAND unit can actually walk to — a cell in its own
+   *  region at its own footprint — or null when there is none within BERTH_REACH cells. The
+   *  passenger's half of a ship's pick-up, as berthNear is the ship's. */
+  private shoreNearest(p: SimUnit, x: number, y: number): [number, number] | null {
+    const n = p.footprint || 1;
+    const domain = pathDomain(p);
+    const [px, py] = this.grid.footprintAnchor(p.x, p.y, n);
+    const region = this.grid.regionAt(px, py, domain, n);
+    if (region < 0) return null;
+    const [cx, cy] = this.grid.worldToCell(x, y);
+    const cell = this.grid.nearestWalkable(cx, cy, BERTH_REACH, domain, (qx, qy) => this.grid.regionAt(qx, qy, domain, n) === region);
+    return cell ? this.grid.cellToWorld(cell[0], cell[1]) : null;
+  }
+
   /** The water nearest (x, y) that a waterborne unit can actually sail to — a cell in its own
    *  water region at its own footprint — or null when there is none within BERTH_REACH cells. */
   private berthNear(b: SimUnit, x: number, y: number): [number, number] | null {
@@ -8075,9 +8412,9 @@ export class SimWorld {
     if (this.inHostReach(p, u)) {
       // Met. The passenger's own tick would board it too; doing it here means it happens
       // on the tick the gap closed rather than the one after.
-      if (this.hostHasRoom(u, p)) this.enterHost(p, u);
-      else this.stop(p.id);
       if (u.moving) this.settle(u);
+      if (!this.hostHasRoom(u, p)) this.stop(p.id);
+      else if (this.loadAnnounced(p, u)) this.enterHost(p, u);
       return;
     }
     this.fetchPassenger(u, p, dt); // a ship sails for the water nearest the passenger (its berth)
@@ -9425,6 +9762,10 @@ export class SimWorld {
     // ability that put the unit in it (morphToggle's `altFormAbil`).
     const chemicalRage = !!u.altFormAbil && this.abilities?.get(u.altFormAbil)?.code === "ANcr";
     if (windWalk || chemicalRage) return ENGINE_MAX_UNIT_SPEED;
+    // A type's own `maxSpd` replaces the constant (UnitDef.maxSpeed — the Alchemist's ogres say
+    // 522 in the table as well).
+    const own = this.unitReg?.get(u.typeId)?.maxSpeed ?? 0;
+    if (own > 0) return own;
     return u.building ? gameNum("MaxBldgSpeed") : gameNum("MaxUnitSpeed");
   }
 
@@ -9520,6 +9861,7 @@ export class SimWorld {
     u.baseSightDay = sight.day;
     u.baseSightNight = sight.night;
     u.baseSpeed = def.speed;
+    u.turnRate = def.turnRate; // …and it turns as the new body does (the propulsion window follows `typeId`)
     // Cast point / backswing are the unit's half of every spell's timeline (see tickCast:
     // wind-up = u.castPoint + the ability's own Casting Time), and they are NOT the same in
     // both forms — UnitWeapons.slk gives the Druid of the Claw 0.5/1.17 and his bear 0.3/0.51,
@@ -10424,7 +10766,7 @@ export class SimWorld {
     u.immolation = ab.id; // paid for at the press (castImmediate); the per-second drain starts on the next tick
     // `[BEim] Targetart = …\NightElf\Immolation\ImmolationTarget.mdl` — the flames he
     // wears. Timeless: it holds until the toggle goes off, so the buff carries no clock.
-    this.applyBuffInternal(u, { kind: "mark", group: "immolation", timeLeft: Infinity, sourceId: u.id, ...this.buffArtOf(def) });
+    this.applyBuffInternal(u, { kind: "mark", group: "immolation", timeLeft: Infinity, sourceId: u.id, ...this.buffArtOf(def, ab.level) });
   }
 
   /** Lay the PERMANENT invisibility back on (see PERMANENT_INVIS) whenever it is not there —
@@ -11107,7 +11449,10 @@ export class SimWorld {
     unit: Omit<
       SimUnit,
       | "desiredFacing"
+      | "bodyFacing"
+      | "bodyTurn"
       | "waterborne" // derived from the type's movetype, below
+      | "amphibious" // likewise
       | "targClass" // …and from the type's targType, alongside it
       | "sapper" // …and from its UnitBalance classification
       | "cargoSize" // …and its transported size
@@ -11128,6 +11473,7 @@ export class SimWorld {
       | "reaim"
       | "swingCrit"
       | "swingBash"
+      | "swingPulverize"
       | "swingSlam"
       | "swingSpell"
       | "chopSeq"
@@ -11260,6 +11606,7 @@ export class SimWorld {
       | "bonusInt"
       | "attackUpgrade"
       | "armorUpgrade"
+      | "casterUpgrade"
       | "abilities"
       | "buffs"
       | "stunned"
@@ -11327,6 +11674,7 @@ export class SimWorld {
       | "hidden"
       | "locust"
       | "ghostBody"
+      | "tornado"
       | "swarm"
       | "teleports"
       | "isIllusion"
@@ -11409,18 +11757,22 @@ export class SimWorld {
       // SimUnit.waterborne. Derived rather than passed because it is a fact about the TYPE,
       // and every caller that spawns a unit would otherwise have to remember to look it up.
       waterborne: this.unitReg?.get(unit.typeId)?.moveType === MoveType.Float,
+      amphibious: this.unitReg?.get(unit.typeId)?.moveType === MoveType.Amphibious,
       // …and which class another unit's "Targets Allowed" list has to name to reach it. Same
       // reasoning as waterborne: a fact about the TYPE, so no caller has to remember it.
       targClass: this.unitReg?.get(unit.typeId)?.targType ?? "",
       // …and whether it is a Sapper, which `nonsapper` Targets Allowed rows refuse (issue #362).
       sapper: !!this.unitReg?.get(unit.typeId)?.classification?.includes("sapper"),
       cargoSize: Math.max(1, this.unitReg?.get(unit.typeId)?.cargoSize ?? 1),
+      hideOnMinimap: this.unitReg?.get(unit.typeId)?.hideOnMinimap || undefined,
       // Pre-upgrade vision baselines. recomputeStats() rebuilds the live values from these
       // every tick, so researching Forged Swords mid-game lifts every existing Footman (the
       // weapon baselines live on each SimWeapon — see SimWeapon.base*).
       baseSightDay: unit.sightDay,
       baseSightNight: unit.sightNight,
       desiredFacing: unit.facing,
+      bodyFacing: unit.facing,
+      bodyTurn: 0,
       order: "idle",
       targetId: null,
       cooldownLeft: 0,
@@ -11435,6 +11787,7 @@ export class SimWorld {
       reaim: false,
       swingCrit: false,
       swingBash: false,
+      swingPulverize: false,
       swingSlam: false,
       swingSpell: false,
       chopSeq: 0,
@@ -11579,6 +11932,7 @@ export class SimWorld {
       bonusInt: 0,
       attackUpgrade: 0,
       armorUpgrade: 0,
+      casterUpgrade: 0,
       abilities: opts?.abilities ?? [],
       buffs: [],
       stunned: false,
@@ -11648,6 +12002,7 @@ export class SimWorld {
       locust: !!this.unitReg?.get(unit.typeId)?.abilities.includes("Aloc") || (opts?.abilities ?? []).some((a) => a.code === "Aloc"),
       // …and its Ghost, the same two ways (SimUnit.ghostBody).
       ghostBody: (this.unitReg?.get(unit.typeId)?.abilities ?? []).some((id) => GHOST_BODY.has(this.abilities?.get(id)?.code ?? id)) || (opts?.abilities ?? []).some((a) => GHOST_BODY.has(a.code)),
+      tornado: false,
       swarm: null,
       teleports: 0,
       isIllusion: false,
@@ -12215,7 +12570,7 @@ export class SimWorld {
       if (u === b || u.building || u.flying || u.hp <= 0 || u.hidden || u.inMine || u.insideBuild || u.pathingOff) continue;
       if (Math.abs(u.x - stamp.x) > halfW + u.radius || Math.abs(u.y - stamp.y) > halfH + u.radius) continue;
       const [cx, cy] = this.grid.footprintAnchor(u.x, u.y, u.footprint);
-      if (this.grid.footprintClear(cx, cy, u.footprint)) continue;
+      if (this.grid.footprintClear(cx, cy, u.footprint, pathDomain(u))) continue;
       this.unwedge(u); // the watchdog's own way out — a shuffle, not a teleport
     }
   }
@@ -12324,12 +12679,14 @@ export class SimWorld {
    *  when a script is listening (`captureOrders`). Called at the EXPLICIT-order boundaries
    *  (trigger IssueXOrder + the player command router), never the internal-AI issue* calls,
    *  so auto-acquisition retargeting stays silent, matching WC3. `kind` picks the event
-   *  family; `target` is the ordered unit (target orders) else null. */
-  noteOrder(unitId: number, orderId: number, kind: "immediate" | "point" | "target", x: number, y: number, targetId: number, itemId = 0, treeId = 0): void {
+   *  family; `target` is the ordered unit (target orders) else null — a GOLD MINE, which is a
+   *  unit to the script and no unit of ours, is handed in whole (`mineAsUnit`, jassHooks.ts). */
+  noteOrder(unitId: number, orderId: number, kind: "immediate" | "point" | "target", x: number, y: number, target: number | EventUnitInfo, itemId = 0, treeId = 0): void {
     if (!this.captureOrders) return;
     const u = this.units.get(unitId);
     if (!u) return;
-    const t = targetId ? this.units.get(targetId) : undefined;
+    const targeted = typeof target === "number" ? this.units.get(target) : undefined;
+    const t = typeof target === "number" ? (targeted ? eventInfo(targeted) : null) : target;
     // An order aimed at an ITEM on the ground (a right-click to pick it up, an attack on it):
     // `GetOrderTargetItem()`. Snapshotted now — the item may be in a pack by the time the event
     // is pumped.
@@ -12337,7 +12694,7 @@ export class SimWorld {
     const item = it ? { id: it.id, typeId: it.itemId, charges: it.charges, x: it.x, y: it.y } : null;
     // …and one aimed at a TREE (harvest it, attack it): `GetOrderTargetDestructable()`, the tree's
     // sim id, which the engine maps back to its destructable record.
-    this.orderEvents.push({ unit: eventInfo(u), orderId, kind, x, y, target: t ? eventInfo(t) : null, item, ...(treeId ? { tree: treeId } : {}) });
+    this.orderEvents.push({ unit: eventInfo(u), orderId, kind, x, y, target: t, item, ...(treeId ? { tree: treeId } : {}) });
   }
   /** Issued-order events since the last drain — only when a script registered one
    *  (`captureOrders`). Same shape/lifecycle as the death/damage/attack drains. */
@@ -12350,7 +12707,7 @@ export class SimWorld {
 
   /** Record a spell event (EVENT_(PLAYER_)UNIT_SPELL_*) — only when a script is
    *  listening (`captureSpells`). Raised from the cast timeline in tickCast. */
-  private noteSpell(u: SimUnit, pc: PendingCast, phase: SpellPhase): void {
+  private noteSpell(u: SimUnit, pc: Pick<PendingCast, "abilityId" | "targetId" | "itemId" | "x" | "y">, phase: SpellPhase): void {
     if (!this.captureSpells) return;
     const t = pc.targetId ? this.units.get(pc.targetId) : undefined;
     const it = pc.itemId ? this.castItemTarget(u, pc.itemId) : null;
@@ -12811,11 +13168,14 @@ export class SimWorld {
    * (tools/sim-detour-test.cjs). Ordered ONCE, all twelve arrived.
    */
   private routeStillServes(u: SimUnit, tx: number, ty: number): boolean {
-    if (Math.hypot(u.chaseX - tx, u.chaseY - ty) > PATHING_CELL * 2) return false; // a different place
+    const [ax, ay] = this.routeAim(u); // the goal past a Way Gate, not the gate (routeAim)
+    if (Math.hypot(ax - tx, ay - ty) > PATHING_CELL * 2) return false; // a different place
     if (!u.moving || u.waypoint >= u.path.length) return false; // nothing being walked
     if (this.pathJob && this.pathJob.unitId === u.id) return true; // its detour is on the way
     const [lx, ly] = u.path[u.path.length - 1];
-    return Math.hypot(lx - tx, ly - ty) <= PATHING_CELL * 2; // it gets there
+    // It gets there — and a gated walk's route ends at the GATE, which takes it the rest.
+    const [ex, ey] = u.viaGate ? [u.chaseX, u.chaseY] : [tx, ty];
+    return Math.hypot(lx - ex, ly - ey) <= PATHING_CELL * 2;
   }
 
   /** Order a unit to patrol between its current position and a point (bounces
@@ -12946,7 +13306,7 @@ export class SimWorld {
     // Faced at once, cooldown or not: this target cannot circle the attacker, so there is no
     // heading to hold between blows (engage's rule), and the turn is done when the weapon is ready.
     if (u.swingLeft < 0) u.desiredFacing = Math.atan2(tree.y - u.y, tree.x - u.x);
-    if (!this.facesTarget(u, FACING_EPS) || u.cooldownLeft > 0 || this.fading(u)) return;
+    if (!this.facesTarget(u) || u.cooldownLeft > 0 || this.fading(u)) return;
     u.cooldownLeft = w.cooldown;
     u.swingLeft = Math.max(0, w.damagePoint);
     u.swingBroken = false;
@@ -12958,6 +13318,7 @@ export class SimWorld {
     u.swingWeapon = w;
     u.swingCrit = false; // crit, bash and backstab are all blows on a UNIT
     u.swingBash = false;
+    u.swingPulverize = false;
     u.swingSlam = false;
     u.swingSpell = false;
     u.desiredFacing = u.facing;
@@ -13076,7 +13437,7 @@ export class SimWorld {
     // Faced at once, cooldown or not: this target cannot circle the attacker, so there is no
     // heading to hold between blows (engage's rule), and the turn is done when the weapon is ready.
     if (u.swingLeft < 0) u.desiredFacing = Math.atan2(it.y - u.y, it.x - u.x);
-    if (!this.facesTarget(u, FACING_EPS) || u.cooldownLeft > 0 || this.fading(u)) return;
+    if (!this.facesTarget(u) || u.cooldownLeft > 0 || this.fading(u)) return;
     u.cooldownLeft = w.cooldown;
     u.swingLeft = Math.max(0, w.damagePoint);
     u.swingBroken = false;
@@ -13088,6 +13449,7 @@ export class SimWorld {
     u.swingWeapon = w;
     u.swingCrit = false; // crit, bash and backstab are all blows on a UNIT
     u.swingBash = false;
+    u.swingPulverize = false;
     u.swingSlam = false;
     u.swingSpell = false;
     u.desiredFacing = u.facing;
@@ -13255,7 +13617,7 @@ export class SimWorld {
     // Faced at once, cooldown or not: this target cannot circle the attacker, so there is no
     // heading to hold between blows (engage's rule), and the turn is done when the weapon is ready.
     if (u.swingLeft < 0) u.desiredFacing = Math.atan2(g.y - u.y, g.x - u.x);
-    if (!this.facesTarget(u, FACING_EPS) || u.cooldownLeft > 0 || this.fading(u)) return;
+    if (!this.facesTarget(u) || u.cooldownLeft > 0 || this.fading(u)) return;
     u.cooldownLeft = w.cooldown;
     u.swingLeft = Math.max(0, w.damagePoint);
     u.swingBroken = false;
@@ -13267,6 +13629,7 @@ export class SimWorld {
     u.swingWeapon = w;
     u.swingCrit = false; // crit, bash and backstab are all blows on a UNIT
     u.swingBash = false;
+    u.swingPulverize = false;
     u.swingSlam = false;
     u.swingSpell = false;
     u.desiredFacing = u.facing;
@@ -13650,8 +14013,51 @@ export class SimWorld {
     // order of anybody's reaches it either. Its own orders are KEPT, as a net keeps them —
     // the lock refuses new ones, it clears nothing (see recomputeStats).
     if (this.teleportChannels.size && this.portalHolds(u)) return true;
+    return this.windingUp(u);
+  }
+
+  /** Is this unit committed to a spell that has not gone off yet — inside its Cast Point plus
+   *  the ability's own Casting Time? The last and commonest clause of `castLocked`. */
+  private windingUp(u: SimUnit): boolean {
     const pc = u.pendingCast;
     return u.order === "cast" && pc !== null && pc.started && !pc.fired;
+  }
+
+  /** `windingUp` by id, for the controller choosing which of several casters takes a press. */
+  isWindingUp(id: number): boolean {
+    const u = this.units.get(id);
+    return !!u && this.windingUp(u);
+  }
+
+  /**
+   * Keep a spell a player PRESSED while the caster was winding up another one, and cast it as
+   * soon as the caster is free (developer request). The wind-up takes no orders — 0.3 s of the
+   * Archmage's Blizzard, 0.75 s of the Pit Lord's Rain of Fire — so Blizzard and then Rain of Fire in one
+   * breath lost the second spell without a word.
+   *
+   * "Free" is the instant a one-shot spell goes off (tickCast skips the backswing, which is what
+   * a fresh order does to it anyway), or the END of a channel: both spells were asked for, and
+   * starting the second inside the first would throw the first away. Once a channel is running a
+   * press breaks it, as any order does — that is a decision the player can see the result of.
+   *
+   * Presses are cast in the order they were made, one entry a spell (a second press re-aims it);
+   * whatever was shift-queued is replaced, as by any unqueued order. The spell being wound up is
+   * refused, or a double-tapped key would cast it twice.
+   */
+  private keepCast(u: SimUnit, ab: SimAbility, targetId: number, x: number, y: number, itemId: number): boolean {
+    const pc = u.pendingCast;
+    if (!pc || pc.abilityId === ab.id) return false;
+    const kept = u.orderQueue.filter((o) => o.kind === "cast" && o.held && o.code !== ab.id);
+    this.clearQueue(u.id);
+    pc.resume = null; // the order an autocast would have gone back to has been replaced
+    u.orderQueue.push(...kept, { kind: "cast", code: ab.id, targetId, x, y, itemId, held: true });
+    return true;
+  }
+
+  /** Is the next thing this unit has to do a spell kept by `keepCast`? */
+  private castKept(u: SimUnit): boolean {
+    const o = u.orderQueue[0];
+    return o !== undefined && o.kind === "cast" && o.held === true;
   }
 
   /**
@@ -13675,12 +14081,15 @@ export class SimWorld {
    * (developer request — an Archmage raining Blizzard keeps raining while the Footmen selected
    * with him walk off, then follows). It also replaces what the cast would have RESUMED
    * (`PendingCast.resume`), which is the order the player just overrode. A Stop has nothing to
-   * wait for: it is "forget the queue" and the channel is left to run.
+   * wait for: it is "forget the queue" and the channel is left to run. A spell pressed during the
+   * wind-up (`keepCast`) is part of what the hero is busy casting, so the order goes behind it.
    */
   deferPastChannel(id: number, order: QueuedOrder): void {
     const u = this.units.get(id);
     if (!u) return;
+    const held = order.kind === "stop" ? [] : u.orderQueue.filter((o) => o.kind === "cast" && o.held);
     this.clearQueue(id);
+    u.orderQueue.push(...held);
     if (u.pendingCast) u.pendingCast.resume = null;
     if (order.kind !== "stop") this.queueOrder(id, order);
   }
@@ -13689,6 +14098,7 @@ export class SimWorld {
     const u = this.units.get(id);
     if (u) {
       u.afterMorph = false; // Stop means stop: not "…and then walk off once you have changed"
+      u.dropNext = 0; // …and nobody clicked out of the hold steps off
       this.standDown(u, false);
     }
   }
@@ -14594,7 +15004,17 @@ export class SimWorld {
    *  one is tried on the following tick. */
   private startNextQueued(u: SimUnit): void {
     const o = u.orderQueue.shift();
-    if (o) this.dispatch(u.id, o);
+    if (!o) return;
+    // A spell kept from a wind-up was affordable when it was pressed; the one in front of it may
+    // have spent the mana since. Say so, where a shift-queued order is dropped in silence.
+    if (o.kind === "cast" && o.held) {
+      const why = this.castUseError(u.id, o.code);
+      if (why !== null) {
+        if (why !== SILENT_REFUSAL) this.refusals.push({ owner: u.owner, key: why });
+        return;
+      }
+    }
+    this.dispatch(u.id, o);
   }
 
   /** Put a worker to work on a GOLD MINE the way its own race works one.
@@ -15505,7 +15925,7 @@ export class SimWorld {
     const b = {
       dice: 0, armor: 0, hp: 0, hpPct: 0, mana: 0, manaRegen: 0, range: 0, sight: 0, speed: 0,
       attackSpeed: 0, damage: 0, lumber: 0, spillDist: 0, spillRadius: 0, targetCount: 0,
-      attackLevel: 0, armorLevel: 0,
+      attackLevel: 0, armorLevel: 0, casterLevel: 0,
       hpRegen: 0, armorType: null as ArmorType | null, spikes: 0, spikesPct: 0, raiseLife: 0,
       // -1 = "no `renw` researched" — the unit keeps whatever mask its data shipped with.
       weaponMask: -1,
@@ -15526,12 +15946,14 @@ export class SimWorld {
       // `class` column: the 9 melee/ranged attack researches, the 9 `armor` ones (Masonry
       // included, which is why a Farm's shield carries a number too), and nothing else. A
       // caster's Master Training raises attack dice as well (`ratd` on `Rhpt` et al.) but is
-      // class `caster`, so it does not move either number.
+      // class `caster`, so it moves neither number but a third one: the Rank card's.
       if (up.className === "melee" || up.className === "ranged") {
         // A unit is only ever listed against ONE attack class, so the max IS its level.
         b.attackLevel = Math.max(b.attackLevel, level);
       } else if (up.className === "armor") {
         b.armorLevel = Math.max(b.armorLevel, level);
+      } else if (up.className === "caster") {
+        b.casterLevel = Math.max(b.casterLevel, level);
       }
       for (const e of up.effects) {
         const v = e.base + e.mod * (level - 1);
@@ -15666,6 +16088,13 @@ export class SimWorld {
       // the weapon as unrestricted rather than silently disarming the unit.
       if (!w.targets.length) return w;
       if (w.targets.includes(targetKeyOf(t))) return w;
+      // …and a list that names no KIND at all restricts no kind — the rule an ability row
+      // already follows (sim/targeting.ts). W3Champions' Legion TD gives every wave creep
+      // `ua1g=enemies,vulnerable` (its Crab is a Footman with that one edit), and those creeps
+      // walk down the lane and hit the fighters and the King's STRUCTURE; read as an allow-list
+      // of kinds it named none, so every wave stood at its spawn with every attack refused.
+      // (`none` is the editor's own word for "targets nothing", and keeps meaning that.)
+      if (!w.targets.includes("none") && !w.targets.some((k) => WEAPON_KIND_WORDS.has(k))) return w;
     }
     return null;
   }
@@ -15724,7 +16153,7 @@ export class SimWorld {
 
   /** Whether `u` has any weapon that may strike `t`. Every automatic target scan asks this, so
    *  a Footman never walks across the map at a passing Gargoyle it can never hit. */
-  private canAttack(u: SimUnit, t: SimUnit): boolean {
+  canAttack(u: SimUnit, t: SimUnit): boolean {
     return this.weaponVs(u, t) !== null;
   }
 
@@ -15781,9 +16210,7 @@ export class SimWorld {
     const dStr = u.isHero ? u.str - Math.floor(u.startStr) : 0;
     const dAgi = u.isHero ? u.agi - Math.floor(u.startAgi) : 0;
     const dInt = u.isHero ? u.int - Math.floor(u.startInt) : 0;
-    // Damage per point of the primary gained since spawn — `StrAttackBonus`, 1.0 in the file and
-    // restated by a map (Extreme Candy War: 1.5).
-    const primaryDelta = (u.primaryAttr === PrimaryAttribute.Strength ? dStr : u.primaryAttr === PrimaryAttribute.Agility ? dAgi : u.primaryAttr === PrimaryAttribute.Intelligence ? dInt : 0) * gameNum("StrAttackBonus");
+    const primaryDelta = this.primaryDamageDelta(u);
     let armorBonus = 0;
     let manaRegenBonus = 0;
     let damageBonus = 0;
@@ -15952,6 +16379,7 @@ export class SimWorld {
     // The corner numbers on the info panel's two icons: the LEVEL researched, not the bonus.
     u.attackUpgrade = upg.attackLevel;
     u.armorUpgrade = upg.armorLevel;
+    u.casterUpgrade = upg.casterLevel;
     // Attack speed ("IAS"): every source — agility, items, buffs, upgrades, slows — sums
     // into ONE additive bonus term, which then divides the base attack time exactly once.
     // Bonuses never chain multiplicatively (Hive "Attack Speed Formula?" #12, Dr Super Good:
@@ -15981,7 +16409,7 @@ export class SimWorld {
       // `renw` REPLACES weapsOn (see upgradeBonuses) — hence a bit test against the new mask
       // rather than an OR with the old one, which is what lets Impaling Bolt take the Glaive
       // Thrower OFF its original weapon.
-      if (upg.weaponMask >= 0) w.enabled = (upg.weaponMask & (1 << u.weapons.indexOf(w))) !== 0;
+      if (upg.weaponMask >= 0) w.enabled = (upg.weaponMask & (1 << w.slot)) !== 0;
       // A script's own mask for THIS unit (UNIT_WEAPON_BF_ATTACKS_ENABLED) replaces the data's, as
       // `renw` does — and, like it, still yields to an orb waking a slot (below).
       if (u.scriptWeaponsOn !== undefined) w.enabled = (u.scriptWeaponsOn & (1 << w.slot)) !== 0;
@@ -15990,7 +16418,7 @@ export class SimWorld {
       // 500-range homing missile that lists `air` (UnitWeapons.slk), and carrying the orb is
       // all it takes to wake it. An OR, never an assignment — the orb adds a way to attack,
       // it never takes the melee away.
-      if (item.weaponsOn & (1 << u.weapons.indexOf(w))) w.enabled = true;
+      if (item.weaponsOn & (1 << w.slot)) w.enabled = true;
       // …and a War Club in hand puts one slot down and picks another up (SimWorld.grabTree).
       if (u.warClub && u.warClub.armT <= 0) {
         const i = u.weapons.indexOf(w);
@@ -16028,7 +16456,7 @@ export class SimWorld {
       const lvl = this.abilities?.get(root.id)?.levelData[0];
       const mask = u.uprooted ? lvl?.data[1] : lvl?.data[0];
       if (mask !== undefined && !Number.isNaN(mask)) {
-        for (let i = 0; i < u.weapons.length; i++) u.weapons[i].enabled = (mask & (1 << i)) !== 0;
+        for (const w of u.weapons) w.enabled = (mask & (1 << w.slot)) !== 0;
       }
     }
     // Orc Burrow: its arrow weapon is `weapsOn=1` in data but only fires while GARRISONED,
@@ -16085,11 +16513,17 @@ export class SimWorld {
     // of Chaos; ten of the downloaded maps restate it). A slow never takes a walker under it —
     // "If you have movement speed of 30, you probably hit the minimum limit in Gameplay Constants
     // meaning it's set to something like 150 instead of 30" (hiveworkshop 335806) — and neither
-    // does its own type's speed, so a TFT critter's 100 walks at 150. Only a unit that MOVES at
-    // all: a pinned one (Ensnare is a 100% `root` slow) or a type with no speed stays at 0.
-    // An uprooted Ancient is still a STRUCTURE (Root is a building deciding to walk), so its
-    // UnitBalance 40 is held to the building floor, 25, and walks at 40.
-    if (u.baseSpeed > 0 && u.speed > 0) u.speed = Math.max(u.speed, u.building || root ? gameNum("MinBldgSpeed") : gameNum("MinUnitSpeed"));
+    // does its own type's speed — UNLESS the type names a floor of its own (`minSpd`, UnitDef.
+    // minSpeed), which REPLACES the constant: every critter's is its own `spd` (a sheep walks
+    // at 100, not 150), and HumanX04's Prison Wagon is given 40 so the script's
+    // SetUnitMoveSpeed(40) holds. Only a unit that MOVES at all: a pinned one (Ensnare is a 100%
+    // `root` slow) or a type with no speed stays at 0. An uprooted Ancient is still a STRUCTURE
+    // (Root is a building deciding to walk), so its UnitBalance 40 is held to the building
+    // floor, 25, and walks at 40.
+    if (u.baseSpeed > 0 && u.speed > 0) {
+      const own = this.unitReg?.get(u.typeId)?.minSpeed ?? 0;
+      u.speed = Math.max(u.speed, own > 0 ? own : u.building || root ? gameNum("MinBldgSpeed") : gameNum("MinUnitSpeed"));
+    }
     // A critter walks at exactly its own pace, whatever it was before (HEX_MOVE_SPEED) — but a
     // NET still holds it. The set used to come after the pin and overwrite it: a Huntress hexed
     // by a Shadow Hunter and Ensnared by a Raider walked out of the net as a sheep (reported).
@@ -16224,6 +16658,7 @@ export class SimWorld {
     u.cloaked = cloaked;
     if (windWalk !== u.windWalk) this.setWindWalk(u, windWalk);
     u.invulnerable = invuln || u.baseInvulnerable; // buffs (Divine Shield/Avatar) OR the unit type's Avul (issue #26)
+    if (u.tornado) u.invulnerable = true; // …or the Tornado that summoned it, which no script takes off (SimUnit.tornado)
     if (u.vanished) u.invulnerable = true; // whisked off the field mid-effect — nothing can reach it
     // A hero channelling a Town Portal is invulnerable for the whole five seconds — Blizzard's
     // own words, see SimUnit.portalLeft. It is still ON the field and still visible (unlike
@@ -16291,6 +16726,8 @@ export class SimWorld {
   private clearStatusForInvulnerable(u: SimUnit): void {
     const before = u.buffs.length;
     const own = new Set(u.buffs.filter((b) => b.kind === "invuln" && b.group).map((b) => b.group));
+    // A Possession's ward is keyed apart from its hold, and is the same spell for all that.
+    if (own.has(POSSESSION_WARD_GROUP)) own.add(POSSESSION_GROUP);
     u.buffs = u.buffs.filter((b) => b.kind === "invuln" || b.undispellable || own.has(b.group));
     // Re-derive off what is LEFT — the pass that called this read the old list, so every
     // number it just wrote (armour, move speed, the stun) still carries the stripped buffs.
@@ -16473,6 +16910,7 @@ export class SimWorld {
       u.y = s.y1;
       u.facing = u.builtFacing;
       u.desiredFacing = u.builtFacing;
+      snapBody(u);
       u.rootSettle = null;
       return;
     }
@@ -16484,6 +16922,7 @@ export class SimWorld {
     // base well before the clip ends instead of rotating all the way into the ground.
     u.facing = s.f0 + angleDiff(s.f0, u.builtFacing) * Math.min(1, k * ROOT_TURN_SPEEDUP);
     u.desiredFacing = u.facing; // …so the shared turning pass has nothing to add on top
+    snapBody(u); // …and no easing either: this turn is the settle's own
   }
 
   /**
@@ -16969,12 +17408,27 @@ export class SimWorld {
    * fell dealt nothing, a Storm Bolt's kill paid its owner nothing), and a dead Tauren's
    * Shockwave hit nobody at all. `shieldCasters` is the same idea for Lightning Shield; this
    * one is filled at the launch (`spawnSpellProjectile`/`spawnWaveProjectile`) and a caster
-   * is let go with its last missile (`removeProjectile`).
+   * is let go with its last missile (`removeProjectile`). An ATTACK's shooter joins it only when
+   * it dies with a shot in the air (`kill`): its arrow is still its kill, and still its blow.
    */
   private missileCasters = new Map<number, SimUnit>();
   /** The `missileCasters` that were REMOVED (removeUnit — JASS RemoveUnit) rather than killed
    *  while their missiles flew. Let go with the caster's last missile, like the entry itself. */
   private removedMissileCasters = new Set<number>();
+
+  /**
+   * Who a blow came from, as the script's damage events name it: the live unit, else a shooter or
+   * caster that DIED with the missile in the air (`missileCasters`). A dead unit is still a unit
+   * until its body is gone, and GetEventDamageSource answers it — Test of Balance's Power Staff is
+   * built on that: it fires with a dummy on a 1-second timed life whose bolt flies 750 a second, and
+   * deals its 1000 damage off `GetUnitTypeId(udg_DamageEventSource) == 'h01C'`. Answered null, the
+   * staff only worked on a target the bolt reached inside that second. A REMOVED unit is none.
+   */
+  private blowSource(id: number): EventUnitInfo | null {
+    if (!id) return null;
+    const u = this.units.get(id) ?? (this.removedMissileCasters.has(id) ? undefined : this.missileCasters.get(id));
+    return u ? eventInfo(u) : null;
+  }
 
   /** Who a spell missile lands as — its caster, alive or (`missileCasters`) not. */
   private spellCasterOf(p: SimProjectile): SimUnit | undefined {
@@ -17601,6 +18055,7 @@ export class SimWorld {
         // the buff's group key and its id are the source's, and a source reaches dozens of
         // bodies a step where a crowd stands (a hero-select ring: 6 000 refreshes a step).
         const buffId = buffIdOf(def, ab.level);
+        const level = buffLevel(def, ab.level); // the Status tooltip's "Level:"
         // Which side an aura lands on is the ability's own business, read off `targs1`, and
         // there are THREE answers, not two:
         //   • `friend` and not `enemy` — the hero auras (`air,ground,friend,self,vuln,invu`).
@@ -17669,7 +18124,7 @@ export class SimWorld {
             if (e.pctOfMax && value <= 0) continue; // a unit with no mana pool gains nothing
             // An ordinary aura re-applies on a short TTL so it fades as its holder walks
             // away; one with its own `duration` (Disease Cloud) leaves something behind.
-            this.applyBuffInternal(t, { kind: e.kind, group: groups[ei], timeLeft: e.duration ?? AURA_REFRESH, sourceId: src.id, value, value2: e.value2, buffId, aura: e.duration === undefined, undispellable: e.undispellable }, true);
+            this.applyBuffInternal(t, { kind: e.kind, group: groups[ei], timeLeft: e.duration ?? AURA_REFRESH, sourceId: src.id, value, value2: e.value2, buffId, level, aura: e.duration === undefined, undispellable: e.undispellable }, true);
           }
         }
       }
@@ -17935,11 +18390,15 @@ export class SimWorld {
           // buff rather than being swallowed by it (fact 29). Its clock is the later of the two.
           existing.value = init.value ?? 0;
           existing.value2 = init.value2 ?? 0;
+          setLevel(existing, init.level);
         } else if (!this.auraPassHeld.has(existing)) {
           this.auraPassHeld.add(existing);
           existing.value = init.value ?? 0;
           existing.value2 = init.value2 ?? 0;
+          setLevel(existing, init.level);
         } else {
+          // Two sources of one aura: the stronger holds, so it is its level the panel prints.
+          if ((init.level ?? 0) > (existing.level ?? 0)) existing.level = init.level;
           existing.value = Math.max(existing.value, init.value ?? 0);
           existing.value2 = Math.max(existing.value2, init.value2 ?? 0);
         }
@@ -17958,6 +18417,11 @@ export class SimWorld {
         existing.delay = init.delay ?? 0; // a re-cast restarts the transition
         if (init.art) existing.art = init.art;
         if (init.buffId) existing.buffId = init.buffId;
+        if (init.grow) existing.grow = init.grow;
+        if (init.spell) {
+          existing.spell = init.spell;
+          existing.spellRank = init.spellRank;
+        }
         if (init.procAbility) {
           existing.procAbility = init.procAbility;
           existing.procRank = init.procRank;
@@ -17965,8 +18429,21 @@ export class SimWorld {
         return;
       }
     }
+    // ANYTHING STUNNED wears the swirl over its head, whatever stunned it — the engine's own buff row
+    // for it, `[BPSE]` (Targetart ThunderclapTarget.mdl, `overhead`). A stun whose row dresses itself
+    // keeps its own (Impale's Storm Bolt stars); one whose row names no model — Inferno's `[BNin]`, a
+    // Firebolt with no BuffID at all — was a unit standing still for no visible reason.
+    const bare = init.kind === "stun" && !init.art && !init.fx?.length && init.sourceId !== u.id && !HOLD_GROUPS.has(group);
+    const swirl = bare ? this.abilities?.buffFx?.(STUN_BUFF) ?? [] : [];
+    if (swirl.length) init = { ...init, art: swirl[0].path, fx: swirl };
     const art = init.art ?? "";
     const made: SimBuff = { kind: init.kind, group, timeLeft: init.timeLeft, total: init.timeLeft, sourceId: init.sourceId, value: init.value ?? 0, value2: init.value2 ?? 0, art, fx: init.fx ?? (art ? [{ path: art, attach: [] }] : []), buffId: init.buffId ?? "", delay: init.delay ?? 0, meld: init.meld, nonLethal: init.nonLethal, untilHealed: init.untilHealed, undispellable: init.undispellable, aura: init.aura, procAbility: init.procAbility, procRank: init.procRank, stacks: init.stacks, hostile: this.buffHostile(u, init.sourceId, init.kind) || undefined };
+    if (init.level) made.level = init.level; // set only when there is one, like `meld`
+    if (init.grow) made.grow = init.grow;
+    if (init.spell) {
+      made.spell = init.spell;
+      made.spellRank = init.spellRank;
+    }
     u.buffs.push(made);
     if (auraPass) this.auraPassHeld.add(made); // a second source this pass raises it, never replaces it
   }
@@ -18028,7 +18505,7 @@ export class SimWorld {
     if (stunDur <= 0) return;
     // Bash's buff is BPSE — the same overhead swirl every stun in the game wears
     // (CommonAbilityFunc [BPSE] Targetart=…\Thunderclap\ThunderclapTarget.mdl, overhead).
-    this.applyBuffInternal(target, { kind: "stun", group: "AHbh", timeLeft: stunDur, sourceId: attacker.id, ...fx(def) });
+    this.applyBuffInternal(target, { kind: "stun", group: "AHbh", timeLeft: stunDur, sourceId: attacker.id, ...fx(def), level: ab ? buffLevel(def, ab.level) : undefined });
   }
 
   /** The flat damage a rolled Bash adds to its swing (dataC "Damage Bonus" — 25). */
@@ -18090,16 +18567,18 @@ export class SimWorld {
     // A HIDDEN unit is no target at all, friend or foe — "You can't order unit to target hidden
     // or locust unit" (SimUnit.hidden). Nobody can click one, so the game has no line for it.
     if ((target.hidden || target.locust) && target.id !== caster.id) return SILENT_REFUSAL; // …nor a Locust one
+    // …nor one OFF THE FIELD: swallowed by a Kodo, loaded, down a mine. It is still in `units`,
+    // and a meal RIDES with its Kodo (tickDevour), so every autocast in reach found it there and
+    // spent its Curse and its Slow on a Footman in a belly.
+    if (isOffField(target) && target.id !== caster.id) return SILENT_REFUSAL;
     if (target.invulnerable && this.hostile(caster, target)) return "Notinvulnerable";
-    // Magic Immunity — "That unit is immune to magic." It refuses the ENEMY's spells and
-    // only those: you cannot Polymorph, Sleep or Storm Bolt a Spell Breaker, but your own
-    // Priest may Inner Fire one, a Druid may Rejuvenate a Dryad and a Shaman may Bloodlust
-    // either, exactly as in the game — `[Amim]`'s "immune to all spells" reads as a tooltip,
-    // not as a rule, and the whole point of fielding Dryads and Spell Breakers is that
-    // they can still be buffed and healed by their own side. Measured with `hostile`, so an
-    // ALLY's caster is on the unit's side (any target that may be friendly may be an
-    // ally's). See MAGIC_IMMUNE_EXEMPT for the dispels the engine lets through regardless.
-    if (target.magicImmune && !MAGIC_IMMUNE_EXEMPT.has(code) && this.hostile(caster, target)) return "Immunetomagic";
+    // Magic Immunity — "That unit is immune to magic." It refuses every spell of the ENEMY's,
+    // and its own side's BUFFS (IMMUNE_REFUSES_BUFF, spells.ts): no Storm Bolt on a Spell
+    // Breaker, and no Bloodlust either. Its own side's heals still land. Measured with
+    // `hostile`, so an ALLY's caster is on the unit's side (any target that may be friendly may
+    // be an ally's). See MAGIC_IMMUNE_EXEMPT for the dispels the engine lets through regardless.
+    if (target.magicImmune && !MAGIC_IMMUNE_EXEMPT.has(code)
+      && (this.hostile(caster, target) || immuneToBuff(caster, target, code))) return "Immunetomagic";
     const flagError = this.targetAllowed(caster, target, flags);
     if (flagError !== null) return flagError;
     // A WARD is a kind of its own, and an OPT-IN one: `ward` is a Targets Allowed word beside
@@ -18524,8 +19003,16 @@ export class SimWorld {
    * and a terrible answer.
    */
   private corpseRefusal(u: SimUnit, def: AbilityDef, lvl: AbilityLevel | undefined, x: number, y: number): string | null {
-    if (!lvl || !spawnsFromCorpse(def.code)) return null;
-    if (def.code === "Acan") return this.mealFor(u, def, lvl) ? null : corpseMissingError(def.targetFlags);
+    if (!lvl) return null;
+    // A LOADER builds nothing, but it is refused the same way: a hold with no room in it says
+    // "Cargo capacity unavailable." and an empty field says there is no corpse nearby.
+    if (CORPSE_LOADERS.has(def.code)) {
+      const cap = this.cargoCapacityOf(u);
+      if (cap > 0 && this.heldCorpseCount(u.id) >= cap) return "Noroom";
+      return this.bodyFor(u, def, lvl) ? null : corpseMissingError(def.targetFlags);
+    }
+    if (!spawnsFromCorpse(def.code)) return null;
+    if (def.code === "Acan") return this.bodyFor(u, def, lvl) ? null : corpseMissingError(def.targetFlags);
     if (this.corpsesFor(u, def, x, y, corpseReach(def.code, lvl), corpseNeed(def.code)).length > 0) return null;
     return corpseMissingError(def.targetFlags);
   }
@@ -18550,7 +19037,8 @@ export class SimWorld {
   }
 
   /**
-   * The body a CANNIBALIZE press walks to: the nearest one the unit can SEE work at.
+   * The body a CANNIBALIZE or a GET CORPSE press walks to: the nearest one the unit can SEE work
+   * at, or null for an ability that walks to none.
    *
    * `Rng1` = 50 is where it EATS, not how far it looks — a Ghoul told to cannibalize beside a
    * battlefield trots over to the nearest body rather than refusing because none is lying
@@ -18559,11 +19047,23 @@ export class SimWorld {
    * "how far does a caster look for work" answer the autocasts use (autocastSearchRange).
    * The Ghoul's `acquire` is 600. Ordered nearest-first by corpsesFor, a wagon's cargo at the
    * wagon's own position.
+   *
+   * Get Corpse DOES state it: `[Amel] Rng1` = 100 is where it loads from and `Area1` = 600 how far
+   * it looks, the two ranges its autocast already drives between (tickAutocast).
    */
-  private mealFor(u: SimUnit, def: AbilityDef, lvl: AbilityLevel): SimCorpse | null {
+  private bodyFor(u: SimUnit, def: AbilityDef, lvl: AbilityLevel): SimCorpse | null {
+    if (CORPSE_LOADERS.has(def.code)) {
+      return this.corpsesFor(u, def, u.x, u.y, Math.max(this.bodyReach(def, lvl), lvl.area), { forLoad: true })[0] ?? null;
+    }
+    if (def.code !== "Acan") return null;
     const reach = corpseReach(def.code, lvl);
     const [body] = this.corpsesFor(u, def, u.x, u.y, this.autocastSearchRange(u, reach) + u.radius, corpseNeed(def.code));
     return body ?? null;
+  }
+
+  /** How close that body has to be for the handler to take it (spells.ts `Acan`, `Amel`). */
+  private bodyReach(def: AbilityDef, lvl: AbilityLevel): number {
+    return CORPSE_LOADERS.has(def.code) ? lvl.castRange || 100 : corpseReach(def.code, lvl);
   }
 
   /**
@@ -18615,7 +19115,7 @@ export class SimWorld {
     if (def.target !== "unit") return null;
     // An ITEM aimed at: legal only for a row whose Targets Allowed names `item`, and then only
     // one on the ground or in the caster's own pockets (castItemTarget).
-    if (itemId) return this.aimsAtItems(def) && this.castItemTarget(u, itemId) ? null : "Targetunit";
+    if (itemId) return !this.aimsAtItems(def) ? "Noitem" : this.castItemTarget(u, itemId) ? null : "Targetunit";
     const t = this.units.get(targetId);
     // "Must target an item." / "Must target a unit with this action." — clicked bare ground
     if (!t) return this.aimsAtItems(def, true) ? "Targetitem" : "Targetunit";
@@ -18661,8 +19161,9 @@ export class SimWorld {
 
   /** Order a unit to cast an ability. `code` is the ability's base code; targetId
    *  (unit) / x,y (point) depend on the ability's target type. Returns false if
-   *  the cast can't be started (unknown/unlearned ability, wrong target, dead). */
-  issueCast(unitId: number, code: string, targetId = 0, x = 0, y = 0, auto = false, itemId = 0): boolean {
+   *  the cast can't be started (unknown/unlearned ability, wrong target, dead). `hold`: a
+   *  PLAYER's press, kept rather than refused while another spell is winding up (keepCast). */
+  issueCast(unitId: number, code: string, targetId = 0, x = 0, y = 0, auto = false, itemId = 0, hold = false): boolean {
     const u = this.units.get(unitId);
     if (!u || u.stunned || u.silenced || !this.abilities) return false;
     // An illusion is a picture of a caster, not a caster: it has the abilities on its sheet
@@ -18725,7 +19226,11 @@ export class SimWorld {
     // They take no order and touch none of the unit's state below, so they neither need
     // the castLocked gate nor interrupt a swing, a walk, or another spell's wind-up.
     if (IMMEDIATE.has(code)) return this.castImmediate(u, ab, def, lvl);
-    if (this.castLocked(u)) return false; // already committed to a spell — see castLocked
+    // Already committed to a spell (see castLocked): refused, or — a player's press during a
+    // wind-up — kept for afterwards, once the target tests below have passed it.
+    const keep = hold && this.windingUp(u);
+    if (!keep && this.castLocked(u)) return false;
+    if (keep && def.target === "none") return this.keepCast(u, ab, 0, u.x, u.y, 0);
     // Root / Unroot (`Aroo`) is immediate too, and for the same two reasons the three above
     // are: AbilityData `Cast1` = 0, and `[Aroo]` in NightElfAbilityFunc carries no `Animnames`
     // at all — an order pair (`Order=root` / `Unorder=unroot`) and nothing else. There is
@@ -18772,6 +19277,7 @@ export class SimWorld {
     if (itemId && !aimedItem) return false;
     const t = def.target === "unit" && !aimedItem ? this.units.get(targetId) : undefined;
     if (def.target === "unit" && !aimedItem && (!t || this.aimsAtItems(def, true) || !this.castableTarget(u, t, def.targetFlags, code))) return false;
+    if (keep) return this.keepCast(u, ab, targetId, x, y, itemId);
     // The ACOLYTE'S Sacrifice (`Alam`) is the pit's (`Asac`) asked from the other end: one rite,
     // two buttons ("Target a Sacrificial Pit to sacrifice the Acolyte…" / "Target an Acolyte to
     // sacrifice it…"). So it is handed to the pit, whose cast already walks the Acolyte in
@@ -18829,9 +19335,9 @@ export class SimWorld {
     u.targetId = null;
     u.order = "cast";
     this.campStirred.add(u.id); // see campQuiet
-    // Cannibalize aims its no-target press at a BODY (mealFor) and walks there like a point
-    // cast: to within the `Rng1` its handler eats from, then the channel faces the meal.
-    const meal = code === "Acan" ? this.mealFor(u, def, lvl) : null;
+    // Cannibalize and Get Corpse aim their no-target press at a BODY (bodyFor) and walk there
+    // like a point cast: to within the `Rng1` the handler takes it from, then face it.
+    const meal = this.bodyFor(u, def, lvl);
     const [mealX, mealY] = meal ? this.corpseAt(meal) : [u.x, u.y];
     u.pendingCast = {
       code,
@@ -18841,7 +19347,7 @@ export class SimWorld {
       itemId: aimedItem ? aimedItem.id : 0,
       x: def.target === "point" ? x : meal ? mealX : (aimedItem?.x ?? t?.x ?? u.x),
       y: def.target === "point" ? y : meal ? mealY : (aimedItem?.y ?? t?.y ?? u.y),
-      range: meal ? corpseReach(code, lvl) : def.target === "none" ? 0 : lvl.castRange + this.aimedBlockRadius(code, u, x, y),
+      range: meal ? this.bodyReach(def, lvl) : def.target === "none" ? 0 : lvl.castRange + this.aimedBlockRadius(code, u, x, y),
       castLeft: -1,
       started: false,
       committed: false,
@@ -19100,7 +19606,7 @@ export class SimWorld {
       // Divine Shield, Avatar) keep the current facing so the caster doesn't spin
       // to face east — and so the summon appears in front of where it's looking.
       if (Math.hypot(tx - u.x, ty - u.y) > 1) u.desiredFacing = Math.atan2(ty - u.y, tx - u.x);
-      if (!this.facesTarget(u, FACING_CAST_EPS, false)) return; // still turning
+      if (!this.facesTarget(u, false)) return; // still turning
       // Gate on affordability up front so the caster never winds up a spell it
       // can't pay for. Mana/cooldown are only COMMITTED at the effect (below), so
       // interrupting the wind-up cancels the spell for free.
@@ -19110,15 +19616,15 @@ export class SimWorld {
       }
       pc.started = true;
       // The heading is LOCKED for the cast point, exactly as a swing locks it for the attack
-      // point (see engage): the caster is within FACING_CAST_EPS of its target, that is the
+      // point (see engage): the caster is within ATTACK_HALF_ANGLE of its target, that is the
       // angle the spell goes out at, and the shared turning pass must not finish the last
       // few degrees underneath the cast animation. Nothing re-aims it until the effect has
       // fired — a channel then tracks its point again (below), which is where the game turns.
       u.desiredFacing = u.facing;
       // Wind-up before the effect = the unit's Cast Point PLUS the ability's own
       // Casting Time (they add — hiveworkshop "Cast Point and Backswing" 265781;
-      // castPoint 0 → an instant cast). Storm Bolt = MK's 0.4; Blizzard = Archmage's
-      // 0.3 + the spell's 1.0 Casting Time = 1.3s before the first shard.
+      // castPoint 0 → an instant cast). Storm Bolt = MK's 0.4; Possession = the Banshee's
+      // plus the spell's 1.0. Blizzard's 1.0 is NOT one: see CAST_TIME_IS_NOT_A_WINDUP.
       // …and NONE of it for an ability that has no gesture to wind up (see NO_WINDUP): the
       // walk was the whole delay, and it fires the tick it arrives.
       // …and none for a FORM TOGGLE either: it has no gesture, and its `Cast1` is the first part
@@ -19246,6 +19752,9 @@ export class SimWorld {
     // animation-cancelling seat does not skip it either.
     pc.backLeft = Math.max(pc.backLeft, this.loopingCastLength(def, lvl));
     if (u.moving) this.settle(u);
+    // A spell pressed during the wind-up is waiting (keepCast): it is the fresh order that ends a
+    // recovery, given in advance. A channel is left to run — its END is when the caster is free.
+    if (pc.channelLeft <= 0 && this.castKept(u)) pc.backLeft = 0;
     if (pc.channelLeft <= 0 && pc.backLeft <= 0) this.endCast(u, pc); // instant, no recovery
   }
 
@@ -19292,6 +19801,19 @@ export class SimWorld {
     const typeId = def?.levelData[Math.min(pc.rank, def.levelData.length) - 1]?.summon;
     if (!typeId) return;
     for (const t of [...this.units.values()]) if (t.summonedBy === u.id && t.isSummon && t.typeId === typeId && t.hp > 0) this.expireSummon(t);
+  }
+
+  /** This unit came out of a Tornado (SummonRequest.tornado): what the ability does to whatever
+   *  it summons, from the moment it lands — SimUnit.tornado. (x, y) is where it was aimed: every
+   *  unit is born with a body and settles clear of the crowd, which a funnel has no need to. */
+  makeTornado(u: SimUnit, x = u.x, y = u.y): void {
+    u.tornado = true;
+    // It is in nobody's way from here on, so it hands back the ground it was born standing on.
+    this.unsettle(u);
+    this.releaseClaim(u);
+    u.x = x;
+    u.y = y;
+    this.recomputeStats(u);
   }
 
   /**
@@ -19397,7 +19919,7 @@ export class SimWorld {
     // the game throws no orb — the CLPB/CLSB ribbon IS the spell (docs/spell-fx.md), and
     // launching the missile drew a Far Seer-looking projectile ahead of the chain and held
     // the whole chain back until it landed.
-    if (def.target === "unit" && def.missileArt && !def.lightning.length && pc.targetId && !MISSILE_COMES_BACK.has(def.code)) {
+    if (def.target === "unit" && def.missileArt && !def.lightning.length && pc.targetId && !MISSILE_COMES_BACK.has(def.code) && !MISSILE_COMES_LAST.has(def.code)) {
       // Travelling spell (Storm Bolt, Death Coil): the effect fires on impact.
       this.spawnSpellProjectile(u, pc.targetId, def, pc.rank);
       return;
@@ -19408,7 +19930,7 @@ export class SimWorld {
     // one item dispatcher answers (applyItemAbility), as it does for the three item doors; a
     // code with a spell handler of its own still goes the spell way.
     if (!SPELL_HANDLERS[pc.code] && def.code.startsWith("AI")) this.applyItemAbility(u, def, null, pc.targetId, pc.x, pc.y, pc.itemId ?? 0);
-    else this.applySpellEffect(pc.code, pc.rank, u, { targetId: pc.targetId, x: pc.x, y: pc.y }, def);
+    else this.applySpellEffect(pc.code, pc.rank, u, { targetId: pc.targetId, x: pc.x, y: pc.y, ...(pc.auto ? { auto: true } : {}) }, def);
     // A self-invisibility ends the caster's fight as it lands — see dropAggression. Here
     // rather than in the handler because it is an ORDER change and not an effect, and here
     // rather than at each caller because every route into a cast (a click, an autocast, a
@@ -19533,7 +20055,11 @@ export class SimWorld {
       const range = inPlace ? lvl.castRange : this.autocastSearchRange(u, lvl.castRange);
       // What the player's OTHER casters of this ability are already on (issue #317): one Dryad
       // takes the Bloodlusted Grunt and the rest look for other work.
-      const claimed = this.autocastClaims(u, def.code);
+      // Taken lazily for the plain search below (`autocastTarget`): a walk over the world and the
+      // missiles, asked by every idle caster every step, and wanted only once a candidate in reach
+      // has passed every cheaper test — for most of them, never.
+      const claimLater = DISPEL_CODES.has(def.code) || def.code === "Asps";
+      const claimed = claimLater ? this.autocastClaims(u, def.code) : null;
       // A DISPEL IS NEITHER a friendly autocast nor a hostile one — it is BOTH, and it wants a
       // target with something on it. See `dispelAutocastTarget`; Abolish Magic (`Aadm`, the
       // Dryad's) is the one that reaches this, and it is the whole of what that unit does.
@@ -19542,24 +20068,27 @@ export class SimWorld {
         if (t) return this.issueCast(u.id, def.code, t.id, 0, 0, true);
         continue;
       }
-      // SPELL STEAL is a dispel that has to have somewhere to PUT what it takes: a target with a
-      // stealable buff on it AND a recipient on the far side of the exchange (spellStealPlan,
-      // the handler's own test), or the 75 mana buys nothing. Nearest first, like a dispel.
+      // SPELL STEAL is a dispel that hands on what it takes: it wants a target with a stealable
+      // buff on it (spellStealPlan, the handler's own test). Nobody near who can take the buff is
+      // no reason to hold back — it is then a plain dispel. The buff the data wants most first
+      // (`priority`: a Bloodlust before a Curse), then the nearest.
       if (def.code === "Asps") {
         let best: SimUnit | null = null;
         let bestD = Infinity;
+        let bestP = -Infinity;
         for (const t of this.autocastPool()) {
           if (t.hp <= 0 || t.building || autocastOutOfReach(u, t, range)) continue;
           if (claimed?.has(t.id)) continue;
           if (this.targetError(u, t, def.targetFlags, def.code) !== null) continue;
-          if (!spellStealPlan(this.spellApi, u, def, ab.level, t)) continue;
+          const plan = spellStealPlan(this.spellApi, u, def, ab.level, t, true);
+          if (!plan) continue;
           const dd = Math.hypot(t.x - u.x, t.y - u.y);
-          if (dd < bestD) { bestD = dd; best = t; }
+          if (plan.priority > bestP || (plan.priority === bestP && dd < bestD)) { bestP = plan.priority; bestD = dd; best = t; }
         }
         if (best) return this.issueCast(u.id, def.code, best.id, 0, 0, true);
         continue;
       }
-      const target = this.autocastTarget(u, range, friendly, def.code, F.has("self"), def.targetFlags, lowerIds(lvl.buffs), claimed);
+      const target = this.autocastTarget(u, range, friendly, def.code, F.has("self"), def.targetFlags, lowerIds(lvl.buffs), null, true);
       if (target) return this.issueCast(u.id, def.code, target.id, 0, 0, true);
     }
     return false;
@@ -19737,7 +20266,11 @@ export class SimWorld {
     return out;
   }
 
-  private autocastTarget(u: SimUnit, range: number, friendly: boolean, code: string, selfOk: boolean, flags: string[] = [], buffs: string[] = [], claimed: Set<number> | null = null): SimUnit | null {
+  /** `lazyClaims`: the other casters' claims are taken here, and only once a candidate in
+   *  reach has passed the cheap half of `autocastWants` (they are a walk over the world). The
+   *  answer is the one an up-front set gives: both tests are pure, so their order cannot change
+   *  it, and `creepNetRefused` — the one that keeps a record — still comes after both. */
+  private autocastTarget(u: SimUnit, range: number, friendly: boolean, code: string, selfOk: boolean, flags: string[] = [], buffs: string[] = [], claimed: Set<number> | null = null, lazyClaims = false): SimUnit | null {
     let best: SimUnit | null = null;
     let bestScore = friendly ? 1.999 : Infinity;
     /**
@@ -19778,10 +20311,26 @@ export class SimWorld {
     // to chase (threatTier's CREEP_SLOWED_TIER), so the debuff and the focus come together.
     const wantCampFight = !friendly && u.isCreep;
     let campFight: Set<number> | null = null;
-    for (const t of this.autocastPool()) {
-      if (autocastOutOfReach(u, t, range)) continue;
-      if (claimed?.has(t.id)) continue;
-      if (!this.autocastWants(u, t, friendly, code, selfOk, flags, buffs)) continue;
+    let claims: Set<number> | null | undefined = lazyClaims ? undefined : claimed;
+    const claimedHas = (id: number): boolean => {
+      if (claims === undefined) claims = this.autocastClaims(u, code);
+      return !!claims && claims.has(id);
+    };
+    // autocastOutOfReach, inlined: this loop runs over the whole world for every idle caster on
+    // every step. The same two tests in the same arithmetic.
+    const fast = AutocastScan.fast;
+    const ux = u.x, uy = u.y, ur = u.radius;
+    for (const t of this.scanGrid ? this.scanNear(ux, uy, range + ur) : this.autocastPool()) {
+      if (fast) {
+        const lim = range + ur + t.radius + 1;
+        const dx = t.x - ux;
+        if (dx > lim || dx < -lim) continue;
+        const dy = t.y - uy;
+        if (dy > lim || dy < -lim) continue;
+      }
+      if (Math.hypot(t.x - ux, t.y - uy) - ur - t.radius > range) continue;
+      if (claims !== undefined && claims?.has(t.id)) continue;
+      if (!this.autocastWants(u, t, friendly, code, selfOk, flags, buffs, claims === undefined ? claimedHas : undefined)) continue;
       if (wantFight) fight ??= this.fightSides();
       if (wantCampFight) campFight ??= this.fightSides();
       if (friendly) {
@@ -19853,7 +20402,7 @@ export class SimWorld {
    *  the search so the APPROACH can re-ask it (see PendingCast.auto): a Priest halfway to a
    *  wounded ally that someone else just healed turns around instead of arriving to spend
    *  mana on a full-health unit. */
-  private autocastWants(u: SimUnit, t: SimUnit, friendly: boolean, code: string, selfOk: boolean, flags: string[], buffs: string[] = []): boolean {
+  private autocastWants(u: SimUnit, t: SimUnit, friendly: boolean, code: string, selfOk: boolean, flags: string[], buffs: string[] = [], claimedHas?: (id: number) => boolean): boolean {
     if (t.building || t.hp <= 0) return false;
     // Skip the caster unless the spell's flags permit self-targeting (a `self`
     // autocast like Priest Heal can pick itself when it's the most-hurt ally).
@@ -19880,6 +20429,7 @@ export class SimWorld {
       // nothing else: not a Peon that happens to be hurt, and not a Grunt standing about —
       // even one being hit — until it hits back (FIGHTER_BUFFS, issue #213).
       if (FIGHTER_BUFFS.has(code) && (t.isPeon || t.worker || !this.attackingEnemy(t))) return false;
+      if (claimedHas?.(t.id)) return false; // another caster's already (autocastTarget's lazy claims)
       return this.targetError(u, t, flags, code) === null;
     }
     if (!this.hostile(u, t) || t.invulnerable) return false;
@@ -19888,6 +20438,7 @@ export class SimWorld {
     // the Geomancer 50 mana it then lacks for the next body. (This read `u.buffs.length` — the
     // CASTER's list — so a caster wearing nothing re-cast on its own victim every time.)
     if (t.buffs.length && (this.findBuffFrom(t, u.id) || (buffs.length && t.buffs.some((b) => b.buffId && buffs.includes(b.buffId.toLowerCase()))))) return false;
+    if (claimedHas?.(t.id)) return false; // another caster's already (autocastTarget's lazy claims)
     if (this.targetError(u, t, flags, code) !== null) return false;
     // A creep's Ensnare goes on what ENTERS its reach after the fight has begun (creepNetRefused).
     if (this.creepNetRefused(u, code, t)) return false;
@@ -19941,7 +20492,7 @@ export class SimWorld {
 
   /** Launch a spell projectile that runs the ability's effect on its target on
    *  impact (Storm Bolt hammer, Death Coil orb). */
-  private spawnSpellProjectile(u: SimUnit, targetId: number, def: AbilityDef, rank: number): void {
+  private spawnSpellProjectile(u: SimUnit, targetId: number, def: AbilityDef, rank: number): SimProjectile {
     const id = this.nextProjectileId++;
     // Launch from the caster's weapon model point if it has one (e.g. the Death
     // Knight's Death Coil from his hand); otherwise from a default missile height so
@@ -19982,6 +20533,7 @@ export class SimWorld {
     this.missileCasters.set(u.id, u); // it lands as his even if he falls first (issue #350)
     this.projectiles.set(id, proj);
     this.spawnedProjectiles.push({ id, art: proj.art, x: proj.x, y: proj.y, z: proj.z });
+    return proj;
   }
 
   /** A missile that carries nothing, from `from` to `to` (SimProjectile.visual) — the art and
@@ -20267,61 +20819,146 @@ export class SimWorld {
   }
 
   /**
-   * Possessions in progress (`Aps2`) — the Banshee's ultimate, mid-flight.
+   * Possessions in progress (`Aps2`, and the RoC `Apos`) — the Banshee's ultimate.
    *
    * Held here rather than on either unit for the reason the drains above are: it is a fact
-   * about a PAIR, and both ends can be destroyed independently. The tooltip is the spec —
-   * "Stuns a target unit and the Banshee for <Aps2,Dur1> seconds, during which the Banshee
-   * takes extra damage from attacks. She then displaces the soul of the enemy, giving you
-   * permanent control of it, but destroying the caster's body." — so the cast lands two stuns
-   * and a vulnerability and leaves this behind; `tickPossessions` is what "she then" means.
+   * about a PAIR, and both ends can be destroyed independently. What happens, and when, was
+   * measured on the 1.30.4 client (2026-12-14, a trigger log beside a screen recording):
    *
-   * Both ends are also the counterplay: kill the Banshee inside those 4.5 seconds (which the
-   * +66% she is wearing is there to make possible) and the soul stays where it is.
+   *   1. she CHANNELS for `Dur1`, the two of them under their overhead art (spells.ts Aps2). A
+   *      Stop, a stun or her death ends it and frees the body at once;
+   *   2. at the end of it SPELL_FINISH and SPELL_ENDCAST are raised, both buffs drop, HER BODY
+   *      VANISHES — no death clip — and the green PossessionMissile leaves where she stood, at
+   *      the row's own 1500 (`releaseSoul`). The body stays out of everybody's reach until it
+   *      lands: the spell is not over before that;
+   *   3. where it LANDS the unit changes hands, and only then does the Banshee die: a death
+   *      event with no killer, no clip and no corpse. A player who had her selected now has the
+   *      body she took (`completePossession`).
+   *
+   * Her death is also the counterplay: kill her inside those 4.5 seconds (which the +66% she is
+   * wearing is there to make possible) and the soul stays where it is.
    */
-  private possessions: Array<{ casterId: number; targetId: number; left: number }> = [];
+  private possessions: Possessing[] = [];
 
   /** Begin one (SpellApi.possess). The buffs are the handler's; this is the clock. */
-  beginPossession(casterId: number, targetId: number, seconds: number): void {
-    this.possessions = this.possessions.filter((p) => p.casterId !== casterId);
-    this.possessions.push({ casterId, targetId, left: seconds });
+  private beginPossession(casterId: number, targetId: number, seconds: number, abilityId: string): void {
+    this.possessions = this.possessions.filter((p) => {
+      if (p.casterId !== casterId) return true;
+      const was = p.targetId !== targetId ? this.units.get(p.targetId) : undefined;
+      if (was) this.stripPossession(was);
+      return false;
+    });
+    this.possessions.push({ casterId, targetId, left: seconds, abilityId, missileId: 0 });
   }
 
   private tickPossessions(dt: number): void {
     if (!this.possessions.length) return;
-    let w = 0;
-    for (const p of this.possessions) {
+    const going = this.possessions;
+    this.possessions = [];
+    for (const p of going) {
       const caster = this.units.get(p.casterId);
       const target = this.units.get(p.targetId);
-      p.left -= dt;
-      // Either body destroyed before the clock ran out and nothing happens: the soul stays
-      // where it is and the survivor simply loses the stun with the buff. No cleanup needed
-      // for the dead end, and the live one's stun expires on its own — it was given the same
-      // duration as this clock, so it has at most a tick left anyway.
-      if (!caster || caster.hp <= 0 || !target || target.hp <= 0) continue;
-      if (p.left > 0) {
-        this.possessions[w++] = p;
+      if (p.missileId) {
+        // Her soul is in the air; landing is completePossession's, which takes this record with
+        // it. One whose missile is GONE never arrived — the body was killed, or carried off the
+        // field, in that last tenth of a second — and she steps back out of nowhere. That much is
+        // ours: the case is too short to have been measured.
+        if (this.projectiles.has(p.missileId)) {
+          this.possessions.push(p);
+          continue;
+        }
+        if (target) this.stripPossession(target);
+        if (caster?.vanished) {
+          caster.vanished = false;
+          this.recomputeStats(caster);
+        }
         continue;
       }
-      // …and the trade completes. The soul changes hands PERMANENTLY (this is not a Charm
-      // with a timer), the stun that held the body goes with the possession that placed it,
-      // and the Banshee's body is destroyed — killed rather than removed, so it dies the way
-      // anything dies: a death animation, a corpse, and the kill credited to nobody.
-      this.stripPossession(target);
-      target.foodFree = true; // a soul taken, not a unit trained (SimUnit.foodFree)
-      this.changeUnitOwner(target, caster.owner, caster.team);
-      this.recomputeStats(target);
-      this.kill(caster, 0);
+      const def = this.abilities?.get(p.abilityId);
+      // The hold is the channel's own, so a Stop, an order or a stun ends it. The RoC row has no
+      // hold at all: its cast is over before this is asked.
+      const held = !!caster && caster.hp > 0 && (!def || !CHANNELED.has(def.code) || this.channelling(caster, def.code));
+      if (!held || !target || target.hp <= 0 || isOffField(target)) {
+        // Broken: whoever is left loses the buffs now, not when they would have run out.
+        const pc = caster?.pendingCast;
+        if (caster && def && pc && this.channelling(caster, def.code)) pc.channelLeft = 0; // the body went: nothing left to hold
+        if (caster) this.stripPossession(caster);
+        if (target) this.stripPossession(target);
+        continue;
+      }
+      p.left -= dt;
+      if (p.left > 1e-6) this.possessions.push(p);
+      else this.releaseSoul(p, caster, target, def);
     }
-    this.possessions.length = w;
   }
 
-  /** Take the possession's own buffs off a unit (the stun that held it, the vulnerability the
-   *  Banshee wore). Keyed by the buff GROUP the handler stamps, so nothing else is touched. */
-  private stripPossession(u: SimUnit): void {
+  /** The hold is over: her body is gone and her soul is on its way (`possessions`, step 2). */
+  private releaseSoul(p: Possessing, caster: SimUnit, target: SimUnit, def: AbilityDef | undefined): void {
+    this.stripPossession(caster);
+    this.stripPossession(target, true);
+    // …however long the flight is (a map's own slow missile): landing takes it off, or the
+    // missile being gone does, and one of the two always comes.
+    for (const b of target.buffs) if (b.group === POSSESSION_WARD_GROUP) b.timeLeft = Infinity;
+    const pc = caster.pendingCast;
+    if (pc && !pc.ended) {
+      pc.resume = null; // there is nobody left to go back to what she was doing
+      this.endCast(caster, pc);
+    }
+    this.clearQueue(caster.id);
+    this.stop(caster.id);
+    // From where she stands, so before she is off the field.
+    if (def?.missileArt) {
+      const soul = this.spawnSpellProjectile(caster, target.id, def, 1);
+      soul.spell = undefined; // it carries HER, not another cast of the row
+      soul.possession = true;
+      p.missileId = soul.id;
+    }
+    caster.vanished = true;
+    this.recomputeStats(caster);
+    this.possessions.push(p);
+    if (!p.missileId) this.completePossession(0, target); // a map that stripped the art
+  }
+
+  /** Her soul landed in `target` (`possessions`, step 3). */
+  private completePossession(missileId: number, target: SimUnit): void {
+    const i = this.possessions.findIndex((p) => p.missileId === missileId && p.targetId === target.id);
+    if (i < 0) return;
+    const [p] = this.possessions.splice(i, 1);
+    this.stripPossession(target); // it is over, whoever is left
+    const caster = this.units.get(p.casterId);
+    if (!caster) return;
+    target.foodFree = true; // a soul taken, not a unit trained (SimUnit.foodFree)
+    this.changeUnitOwner(target, caster.owner, caster.team);
+    this.recomputeStats(target);
+    const pass = { player: caster.owner, from: caster.id, to: target.id };
+    this.possessed.push(pass);
+    if (this.possessed.length > 64) this.possessed.splice(0, this.possessed.length - 64); // nobody draining (headless)
+    this.noticeWire?.possessed.push(pass);
+    // Her body is spent rather than slain: a death, with no killer, and nothing of it to see —
+    // the burst-less half of an exploded one, which is what Transmute's victim already is.
+    caster.vanished = false;
+    this.meltId = caster.id;
+    this.kill(caster, 0);
+    this.meltId = 0;
+  }
+
+  /** Bodies taken since the last drain, for the selection that goes with them
+   *  (RtsController.passSelection). */
+  private possessed: Array<{ player: number; from: number; to: number }> = [];
+  drainPossessed(): Array<{ player: number; from: number; to: number }> {
+    if (!this.possessed.length) return this.possessed;
+    const out = this.possessed;
+    this.possessed = [];
+    return out;
+  }
+
+  /** Take the possession's own buffs off a unit (the hold that was on it, the vulnerability the
+   *  Banshee wore). Keyed by the buff GROUPS the handler stamps, so nothing else is touched.
+   *  `keepWard` leaves the body its invulnerability, which outlasts the hold by the flight. */
+  private stripPossession(u: SimUnit, keepWard = false): void {
     if (!u.buffs.length) return;
     const before = u.buffs.length;
-    u.buffs = u.buffs.filter((b) => b.group !== POSSESSION_GROUP);
+    u.buffs = u.buffs.filter((b) => b.group !== POSSESSION_GROUP && (keepWard || b.group !== POSSESSION_WARD_GROUP));
     if (u.buffs.length !== before) this.recomputeStats(u);
   }
 
@@ -21690,12 +22327,16 @@ export class SimWorld {
    *     becomes −100), and max hit points and mana are given the same reading. Solved by
    *     re-asking `recomputeStats` rather than by restating its formula here, which would be a
    *     second copy to drift.
-   *   * `baseDamage`, `attackCooldown`, `diceNumber`, `diceSides` are the weapon's own columns,
-   *     the object editor's "Attack N - Damage Base" etc. — bonuses stay on top. A hero's
-   *     `baseDamage` has its starting primary attribute folded in (data/units.ts adds it to
-   *     `dmgplus` at parse time), so it is taken back out here and the map sees the editor's
-   *     number; get and set are symmetric either way, so the corpus's read-modify-write idiom
-   *     (`BlzSetUnitBaseDamage(u, BlzGetUnitBaseDamage(u, i) + 15, i)`) is exact regardless.
+   *   * `attackCooldown`, `diceNumber`, `diceSides` are the weapon's own columns, the object
+   *     editor's "Attack N - Cooldown" etc. — bonuses stay on top.
+   *   * `baseDamage` is the WHITE base: the editor's column plus, on a hero, the damage its
+   *     PRIMARY ATTRIBUTE gives — the number the info panel shows less the dice. Measured on the
+   *     real client (Test of Balance's "x1.4 Base Damage", `BlzSetUnitBaseDamage(u,
+   *     R2I(BlzGetUnitBaseDamage(u, 0) * 1.40), 0)`): a level-1 Halberdier — `dmgplus` 0, 2d7,
+   *     22 Strength — went from 24 - 36 to 32 - 44, i.e. 22 read, 30 written, +8. Read as the
+   *     editor's 0 it was a reward that did nothing. Get and set are symmetric, so the corpus's
+   *     read-modify-write idiom (`BlzSetUnitBaseDamage(u, BlzGetUnitBaseDamage(u, i) + 15, i)`)
+   *     is exact either way. Buffs, auras and items' "+N damage" stay outside it (the green).
    *
    * `slot` is the type's weapon SLOT, 0-based — the native's own index is translated into it by
    * the caller, because whether a map counts from 0 or 1 is a fact about the MAP.
@@ -21712,7 +22353,7 @@ export class SimWorld {
     const w = u.weapons.find((x) => x.slot === slot);
     if (!w) return undefined;
     switch (stat) {
-      case "baseDamage": return w.baseDamage - this.foldedPrimary(u);
+      case "baseDamage": return w.baseDamage + this.baseDamageLift(u);
       case "attackCooldown": return w.baseCooldown;
       case "diceNumber": return w.baseDice;
       case "diceSides": return w.sides;
@@ -21748,7 +22389,7 @@ export class SimWorld {
     }
     const w = u.weapons.find((x) => x.slot === slot);
     if (!w) return false;
-    if (stat === "baseDamage") w.baseDamage = Math.trunc(value) + this.foldedPrimary(u);
+    if (stat === "baseDamage") w.baseDamage = Math.trunc(value) - this.baseDamageLift(u);
     else if (stat === "attackCooldown") w.baseCooldown = Math.max(0.01, value);
     else if (stat === "diceNumber") w.baseDice = Math.max(0, Math.trunc(value));
     else w.sides = Math.max(0, Math.trunc(value));
@@ -21822,14 +22463,23 @@ export class SimWorld {
     return lvl ? { cost: lvl.cost, cooldown: lvl.cooldown } : undefined;
   }
 
-  /** The starting primary attribute data/units.ts folded into a hero's `dmgplus` (0 for
-   *  anybody else) — so `unitStat("baseDamage")` can hand back the editor's own column. */
-  private foldedPrimary(u: SimUnit): number {
+  /** Damage per point of the primary gained since spawn — `StrAttackBonus`, 1.0 in the file and
+   *  restated by a map (Extreme Candy War: 1.5). Measured from the TYPE's own attributes
+   *  (startStr), not from baseStr, which a tome raises. 0 for anybody but a hero. */
+  private primaryDamageDelta(u: SimUnit): number {
     if (!u.isHero) return 0;
-    return u.primaryAttr === PrimaryAttribute.Strength ? u.startStr
-      : u.primaryAttr === PrimaryAttribute.Agility ? u.startAgi
-      : u.primaryAttr === PrimaryAttribute.Intelligence ? u.startInt
+    const gained = u.primaryAttr === PrimaryAttribute.Strength ? u.str - Math.floor(u.startStr)
+      : u.primaryAttr === PrimaryAttribute.Agility ? u.agi - Math.floor(u.startAgi)
+      : u.primaryAttr === PrimaryAttribute.Intelligence ? u.int - Math.floor(u.startInt)
       : 0;
+    return gained * gameNum("StrAttackBonus");
+  }
+
+  /** What a weapon's `baseDamage` holds over and above the script's "base damage" (see
+   *  `unitStat`): the primary attribute gained since spawn and the tomes' damage. The starting
+   *  primary is already IN `baseDamage` (data/units.ts folds it into `dmgplus`). */
+  private baseDamageLift(u: SimUnit): number {
+    return this.primaryDamageDelta(u) + (u.tomeDamage ?? 0);
   }
 
   /**
@@ -22160,13 +22810,13 @@ export class SimWorld {
     spots: Array<{ x: number; y: number; hero: boolean; t: number; flight: number; sx: number; sy: number; landed: boolean }>;
   }> = [];
 
-  /** Strip every timed buff (Dispel Magic). Auras re-apply on the next tick, so only the
-   *  timed ones actually go. Mirror Image is NOT this — it is a total wipe; see
-   *  `wipeAllStatus`. */
+  /** Strip every buff a dispel may take (Dispel Magic). Mirror Image is NOT this — it is a
+   *  total wipe; see `wipeAllStatus`. */
   private dispelUnit(u: SimUnit): void {
     // …except the ones no dispel may touch (`survivesDispel`): Doom — the whole ability is that
-    // "This spell cannot be dispelled", a Doomed unit is going to die — and every STUN, which
-    // holds for its whole duration whatever lands on it.
+    // "This spell cannot be dispelled", a Doomed unit is going to die — every STUN, which holds
+    // for its whole duration whatever lands on it, and every AURA: taken, it was back on the
+    // next `applyAuras` pass, so all a dispel did was blink it off for half a second.
     u.buffs = u.buffs.filter(survivesDispel);
   }
 
@@ -22366,7 +23016,7 @@ export class SimWorld {
   private addSpellFieldInternal(f: SpellFieldInit): void {
     // Capture the caster's team + the ability's Targets Allowed (targs1) NOW, so the
     // field keeps affecting the right allegiances even after the caster dies mid-channel.
-    const caster = this.units.get(f.casterId);
+    const caster = this.units.get(f.casterId) ?? this.missileCasters.get(f.casterId); // a shell's fire, laid after its shooter fell
     const team = caster?.team ?? 0;
     const ab = caster ? this.findAbility(caster, f.code) : undefined;
     const flags = f.targetFlags ?? (ab && this.abilityDefOf(ab)?.targetFlags) ?? [];
@@ -22746,7 +23396,12 @@ export class SimWorld {
             // `sound` cues the art's folder WAV — ONCE per wave (on the first shard),
             // not once per shard: six overlapping 3s BlizzardTarget clips a second
             // would be a wall of noise, where WC3 gives one shard-fall per wave.
-            this.spellEffects.push({ art: f.art, x: wx + Math.cos(ang) * r, y: wy + Math.sin(ang) * r, targetId: 0, z: 0, sound: f.waveSound && s === 0 });
+            // Blizzard's are thrown one after another (SHARD_GAP): the first now, the rest on their
+            // own clock. What has been thrown for lands, as its damage does, if the channel breaks.
+            const fx: SimSpellEffect = { art: f.art, x: wx + Math.cos(ang) * r, y: wy + Math.sin(ang) * r, targetId: 0, z: 0, sound: f.waveSound && s === 0 };
+            const t = s * (f.artGap ?? 0);
+            if (t > 0) this.delayedEffects.push({ t, fx });
+            else this.spellEffects.push(fx);
           }
         }
       }
@@ -22774,6 +23429,8 @@ export class SimWorld {
       this.waveImpacts.splice(i, 1);
       this.landWave(w);
     }
+    // A fallen caster whose last field has burnt out (kill) is let go here.
+    if (this.missileCasters.size) for (const id of [...this.missileCasters.keys()]) this.releaseBlowSource(id);
     // …and the Infernal, which falls on the same principle: what is standing there when it
     // LANDS is what it crushes.
     for (let i = this.infernoDrops.length - 1; i >= 0; i--) {
@@ -22958,7 +23615,7 @@ export class SimWorld {
   /** Infernals in the air — see startInferno. */
   private infernoDrops: Array<{
     t: number; x: number; y: number; area: number; damage: number; stun: number; heroStun: number;
-    buffId: string; art?: string; fx: BuffFx[]; summon: string; duration: number; summonArt: string;
+    buffId: string; level?: number; art?: string; fx: BuffFx[]; summon: string; duration: number; summonArt: string;
     unsummonArt: string; casterId: number; owner: number; team: number; facing: number; flags: string[];
     fellsTrees: boolean;
   }> = [];
@@ -23026,6 +23683,7 @@ export class SimWorld {
         timeLeft: t.isHero || t.resistant ? drop.heroStun : drop.stun,
         sourceId: drop.casterId,
         buffId: drop.buffId,
+        level: drop.level,
         art: drop.art,
         fx: drop.fx,
       });
@@ -23054,7 +23712,7 @@ export class SimWorld {
     if (!hb) return;
     for (const t of this.unitsInAreaInternal(f.x, f.y, f.area)) {
       if (t.neutralPassive || t.team === f.team || !this.areaEffectAffects(f.casterId, f.team, f.flags, t)) continue;
-      this.applyBuffInternal(t, { kind: hb.kind, value: hb.value, group: hb.group, timeLeft: f.interval + 0.25, sourceId: f.casterId, art: hb.art, fx: hb.fx, buffId: hb.buffId });
+      this.applyBuffInternal(t, { kind: hb.kind, value: hb.value, group: hb.group, timeLeft: f.interval + 0.25, sourceId: f.casterId, art: hb.art, fx: hb.fx, buffId: hb.buffId, level: hb.level });
     }
   }
 
@@ -23075,7 +23733,7 @@ export class SimWorld {
       // the one chime the press used to be given for it (mapViewer SOUNDED_BY_EFFECT).
       if (f.healArt) this.spellEffects.push({ art: f.healArt, x: t.x, y: t.y, targetId: t.id, z: 0, events: true });
       // The worn model, kept alive a beat past the next wave so it does not blink between two.
-      if (f.healBuff) this.applyBuffInternal(t, { kind: "mark", group: f.healBuff.group, timeLeft: f.interval + 0.25, sourceId: caster.id, art: f.healBuff.art, fx: f.healBuff.fx, buffId: f.healBuff.buffId });
+      if (f.healBuff) this.applyBuffInternal(t, { kind: "mark", group: f.healBuff.group, timeLeft: f.interval + 0.25, sourceId: caster.id, art: f.healBuff.art, fx: f.healBuff.fx, buffId: f.healBuff.buffId, level: f.healBuff.level });
     }
   }
 
@@ -23130,13 +23788,13 @@ export class SimWorld {
       }
       // Rain of Fire's burn: every wave (re)lights whatever it hits for DataE dps.
       if (w.dot && w.dot.dps > 0 && !t.building) {
-        this.applyBuffInternal(t, { kind: "dot", group: w.dot.group, timeLeft: t.isHero && w.dot.heroDuration > 0 ? w.dot.heroDuration : w.dot.duration, sourceId: w.casterId, value: w.dot.dps, art: w.dot.art, buffId: w.dot.buffId });
+        this.applyBuffInternal(t, { kind: "dot", group: w.dot.group, timeLeft: t.isHero && w.dot.heroDuration > 0 ? w.dot.heroDuration : w.dot.duration, sourceId: w.casterId, value: w.dot.dps, art: w.dot.art, buffId: w.dot.buffId, level: w.dot.level });
       }
       // Volcano's rocks stun what they hit (SpellFieldInit.stun) — a body, never a building.
       if (w.stun && dmg > 0 && !t.building && !w.stun.hit?.includes(t.id)) {
         w.stun.hit?.push(t.id);
         const time = debuffDuration({ duration: w.stun.duration, heroDuration: w.stun.heroDuration } as AbilityLevel, t);
-        if (time > 0) this.applyBuffInternal(t, { kind: "stun", group: `field:${w.code}`, timeLeft: time, sourceId: w.casterId, art: w.stun.art, fx: w.stun.fx, buffId: w.stun.buffId });
+        if (time > 0) this.applyBuffInternal(t, { kind: "stun", group: `field:${w.code}`, timeLeft: time, sourceId: w.casterId, art: w.stun.art, fx: w.stun.fx, buffId: w.stun.buffId, level: w.stun.level });
       }
     }
     // Burn down trees too when the ability lists `tree` in Targets Allowed
@@ -23223,7 +23881,7 @@ export class SimWorld {
       unitId: u.typeId,
       x: u.x,
       y: u.y,
-      facing: u.facing,
+      facing: u.bodyFacing, // it lies as it fell
       owner: u.owner,
       isHero: u.isHero,
       mechanical: u.mechanical,
@@ -23704,7 +24362,10 @@ export class SimWorld {
     for (const t of this.units.values()) {
       // A HIDDEN unit is in no area: no spell, item circle or aura around it finds it
       // (SimUnit.hidden). The one enumeration every area handler walks, so it is said once.
-      if (t.hp <= 0 || t.hidden || t.locust) continue; // …and neither is a LOCUST one (SimUnit.locust)
+      if (t.hp <= 0 || t.locust) continue; // …and neither is a LOCUST one (SimUnit.locust)
+      // …nor one swallowed, loaded or down a mine (`hidden` is one of isOffField's own): a Frost
+      // Nova on a Kodo does not reach the Footman inside it.
+      if (isOffField(t)) continue;
       // Too far along either axis is too far: `hypot` is never below either leg, so this drops
       // exactly the units the test below would, without paying for it. Every Moon Well asks
       // this twice a step of the whole map (tickReplenish), and nearly all of the map is out.
@@ -23755,8 +24416,7 @@ export class SimWorld {
     if (t.magicImmune) return 0;
     let blow: DamageBlow | null = null;
     if (this.damageHook && !t.invulnerable && !this.godProtected(t)) {
-      const s = src ? this.units.get(src) : undefined;
-      blow = { target: eventInfo(t), source: s ? eventInfo(s) : null, amount, attackType: AttackType.Spells, damageType: DamageType.Unknown, weaponSound: "", isAttack: false };
+      blow = { target: eventInfo(t), source: this.blowSource(src), amount, attackType: AttackType.Spells, damageType: DamageType.Unknown, weaponSound: "", isAttack: false };
       if (!this.raiseDamage("damaging", blow)) return 0;
       amount = blow.amount;
       if (amount <= 0) return this.blockOrHeal(t, amount);
@@ -23776,13 +24436,13 @@ export class SimWorld {
    */
   private zeroHit(t: SimUnit, src: number): void {
     if (t.hp <= 0 || t.invulnerable || this.godProtected(t)) return;
-    const s = src ? this.units.get(src) : undefined;
+    const source = this.blowSource(src);
     if (!this.damageHook) {
       // The queued path (a map that only listens): EVENT_UNIT_DAMAGED with 0, as it is raised.
-      if (this.captureDamage) this.damageEvents.push({ target: eventInfo(t), source: s ? eventInfo(s) : null, amount: 0 });
+      if (this.captureDamage) this.damageEvents.push({ target: eventInfo(t), source, amount: 0 });
       return;
     }
-    const blow: DamageBlow = { target: eventInfo(t), source: s ? eventInfo(s) : null, amount: 0, attackType: AttackType.Spells, damageType: DamageType.Unknown, weaponSound: "", isAttack: false };
+    const blow: DamageBlow = { target: eventInfo(t), source, amount: 0, attackType: AttackType.Spells, damageType: DamageType.Unknown, weaponSound: "", isAttack: false };
     if (!this.raiseDamage("damaging", blow)) return;
     if (blow.amount > 0) {
       this.landDamage(t, blow.amount, src, false, "", blow);
@@ -23858,7 +24518,8 @@ export class SimWorld {
       const harmless = buff.kind === "dusted";
       if (!harmless && this.casting && src && src !== t && this.hostile(src, t)) this.provoke(t, src.id);
       if (buff.group === "ensnare" && src?.isCreep) this.noteEnsnared(src, t);
-      this.applyBuffInternal(t, buff.buffId === undefined && this.casting ? { ...buff, buffId: buffIdOf(this.casting.def, this.casting.rank) } : buff);
+      const c = this.casting;
+      this.applyBuffInternal(t, c ? { ...buff, buffId: buff.buffId ?? buffIdOf(c.def, c.rank), level: buff.level ?? buffLevel(c.def, c.rank), spell: buff.spell ?? c.def.id, spellRank: buff.spell ? buff.spellRank : c.rank } : buff);
     },
     dispel: (t) => this.dispelUnit(t),
     endBuffGroup: (t, group) => {
@@ -23871,8 +24532,8 @@ export class SimWorld {
     fireSalvo: (caster, def, x, y, area, count) => this.fireSalvo(caster, def, x, y, area, count),
     startFactory: (caster, def, rank, x, y) => this.startFactory(caster, def, rank, x, y),
     spendBlast: (u) => { this.exploded.add(u.id); },
-    requestSummon: (unitId, x, y, facing, owner, team, dur, src, art, atPoint, bound, cloakAfter) => {
-      this.summonRequests.push({ unitId, x, y, facing, owner, team, summonLeft: dur, summoned: true, sourceId: src, summonArt: art?.summon ?? "", unsummonArt: art?.unsummon ?? "", atPoint: !!atPoint, bound: !!bound, cloakAfter });
+    requestSummon: (unitId, x, y, facing, owner, team, dur, src, art, atPoint, bound, cloakAfter, tornado) => {
+      this.summonRequests.push({ unitId, x, y, facing, owner, team, summonLeft: dur, summoned: true, sourceId: src, summonArt: art?.summon ?? "", unsummonArt: art?.unsummon ?? "", atPoint: !!atPoint, bound: !!bound, cloakAfter, tornado });
     },
     claimCorpses: (caster, def, x, y, radius, max, o) => this.claimCorpses(caster, def, x, y, radius, max, o),
     dropHeldCorpses: (holderId, x, y) => this.dropHeldCorpses(holderId, x, y),
@@ -23973,7 +24634,7 @@ export class SimWorld {
     inferno: (caster, def, rank, x, y) => this.startInferno(caster, def, rank, x, y),
     changeOwner: (u, owner, team) => this.changeUnitOwner(u, owner, team),
     techMeets: (player, id) => this.techMeets(player, id),
-    possess: (casterId, targetId, seconds) => this.beginPossession(casterId, targetId, seconds),
+    possess: (casterId, targetId, seconds, def) => this.beginPossession(casterId, targetId, seconds, def.id),
     convert: (casterId, targetId, typeId, seconds, art) => {
       const caster = this.units.get(casterId);
       if (!caster) return;
@@ -24105,7 +24766,7 @@ export class SimWorld {
     this.releaseClaim(u); // the tile it was walking onto is behind it now
     if (this.grid && !u.flying) {
       const [cx, cy] = this.grid.footprintAnchor(x, y, u.footprint);
-      const spot = this.grid.nearestFit(cx, cy, u.footprint, 12) ?? this.grid.nearestWalkable(cx, cy, 12);
+      const spot = this.grid.nearestFit(cx, cy, u.footprint, 12, undefined, pathDomain(u)) ?? this.grid.nearestWalkable(cx, cy, 12, pathDomain(u));
       if (spot) [x, y] = this.grid.footprintCenter(spot[0], spot[1], u.footprint);
     } else if (this.grid && u.flying && !this.grid.playableAt(x, y)) {
       // A flyer skips the walkability snap above — it may stand on a cliff or over water —
@@ -24275,6 +24936,19 @@ export class SimWorld {
     const to = this.grid.regionNear(g[0], g[1], domain, n, slack);
     if (to < 0 || to === from) return null;
     return this.gateBetween(u, from, to, tx, ty);
+  }
+
+  /**
+   * Where this unit's route is ultimately GOING. Normally that is `chaseX/chaseY`, the point it
+   * was planned to. On a walk through a Way Gate it is not: pathTo aims the route at the GATE
+   * and keeps the real goal on `viaGate`, so a caller asking "is my route still aimed at the
+   * place I want?" has to be told the goal, not the gate. Asked of the chase point, that test
+   * failed every tick: an attack-move was re-planned sixty times a second and never took a
+   * step (NightElf05, Tyrande's party sent at Illidan's prison through the Barrow Deeps' gate).
+   */
+  private routeAim(u: SimUnit): [number, number] {
+    const via = u.viaGate;
+    return via ? [via.tx, via.ty] : [u.chaseX, u.chaseY];
   }
 
   /** The active gate standing on region `from` whose landing is on region `to`, the one with the
@@ -24469,12 +25143,30 @@ export class SimWorld {
         if (!this.grid.walkable(cx, cy, domain) || this.grid.isOccupied(cx, cy)) return false;
     return true;
   }
-  /** JASS SetUnitFacing[Timed] — instant sets both facing + target so it doesn't turn
-   *  back; timed sets only the target so it rotates there at the unit's turn rate. */
-  setUnitFacing(id: number, rad: number, instant: boolean): void {
+  /** How far into the current ORIENT_FRAME the bodies are, seconds. */
+  private bodyClock = 0;
+  /** Where to DRAW a body: `bodyFacing` steps every 0.03 s, so the step it is in is drawn part way. */
+  drawnFacing(id: number): number {
+    const u = this.units.get(id);
+    return u ? u.bodyFacing - u.bodyTurn * (1 - this.bodyClock / ORIENT_FRAME) : 0;
+  }
+  /** JASS SetUnitFacing / SetUnitFacingTimed / BlzSetUnitFacingEx.
+   *
+   *  Only the last is `instant`. The others "slowly turn [it] around on the spot", and "while the
+   *  unit is moving, calling this function will have no effect" (jassdoc). Measured off the real
+   *  client (docs/turning.md): SetUnitFacing ignores the unit's turn rate, so what is seen is its
+   *  BODY coming round, and the Timed form turns at the angle left over the `duration`, one speed
+   *  throughout — unless that is hardly a frame, when it is SetUnitFacing. (There the long ones
+   *  stop a few degrees short; ours arrive.) */
+  setUnitFacing(id: number, rad: number, instant: boolean, duration = 0): void {
+    // Azeroth Grand Prix steers by this: 0.05 s, every 0.05 s. Measured at 0.05 (at once) and at
+    // 0.5 (not); where between the two it changes is ours.
+    if (duration < 2 * ORIENT_FRAME) duration = 0;
     const u = this.units.get(id);
     if (!u) return;
+    if (!instant && u.moving && !u.paused) return;
     u.desiredFacing = rad;
+    u.scriptTurn = duration > 0 ? { to: rad, rate: Math.abs(angleDiff(u.facing, rad)) / duration } : undefined;
     // A ROOTED Ancient turns back to the facing it was raised at when it stops fighting
     // (tickAncientRest), so a trigger that turns a planted building is naming where it RESTS —
     // without this the facing the script asked for would be undone two seconds later. Inert for
@@ -24486,7 +25178,8 @@ export class SimWorld {
     // A PAUSED unit is left out of the turning pass, yet war3.exe still turns it (1.27, checked:
     // a row of paused units turned with SetUnitFacingTimed(…, 0) is drawn facing the new way).
     // So it lands at once too.
-    if (instant || u.turnRate <= 0 || u.paused) u.facing = rad;
+    if (duration <= 0 || turnRateOf(u) <= 0 || u.paused) u.facing = rad;
+    if (instant || turnRateOf(u) <= 0) snapBody(u);
   }
   /** JASS SetUnitOwner — reassign owner + team (team decides allegiance/vision). Goes
    *  through changeUnitOwner so a script-driven handover re-tints the model too, exactly as
@@ -24569,6 +25262,7 @@ export class SimWorld {
       case "targetedAs": return targetedAsCode(u.targClass);
       case "level": return u.level;
       case "castPoint": return u.castPoint;
+      case "hideOnMinimap": return u.hideOnMinimap;
       case "strengthPerLevel": return u.isHero ? u.strPerLevel : undefined;
       case "agilityPerLevel": return u.isHero ? u.agiPerLevel : undefined;
       case "intelligencePerLevel": return u.isHero ? u.intPerLevel : undefined;
@@ -24615,6 +25309,7 @@ export class SimWorld {
       // so this writes only a non-hero's, which is what XP-on-kill and GetUnitLevel read.
       case "level": if (u.isHero) return false; u.level = Math.max(0, Math.round(value)); return true;
       case "castPoint": u.castPoint = Math.max(0, value); return true;
+      case "hideOnMinimap": u.hideOnMinimap = value !== 0; return true;
       case "strengthPerLevel": if (!u.isHero) return false; u.strPerLevel = value; return true;
       case "agilityPerLevel": if (!u.isHero) return false; u.agiPerLevel = value; return true;
       case "intelligencePerLevel": if (!u.isHero) return false; u.intPerLevel = value; return true;
@@ -24731,7 +25426,7 @@ export class SimWorld {
     return this.units.get(id)?.y;
   }
   getUnitFacing(id: number): number | undefined {
-    return this.units.get(id)?.facing;
+    return this.units.get(id)?.bodyFacing;
   }
   getUnitMoveSpeed(id: number): number | undefined {
     return this.units.get(id)?.speed;
@@ -24893,7 +25588,431 @@ export class SimWorld {
     this.tickBlight(dt);
   }
 
+  /** One unit's turn of a step (the body of `tick`'s unit pass; `tickUnits` runs it in slices). */
+  private tickUnit(u: SimUnit, dt: number): void {
+    gateSeen = -1; // this unit's ability gate is read afresh (GATE_BITS)
+    if (this.tickBuffs(u, dt)) return; // decay timed effects (a DoT may kill)
+    if (u.avatarForm) this.tickAvatarForm(u); // the giant shrinks back when its buff is gone
+    this.tickRevive(u, dt); // a reincarnating unit counting down to standing up again
+    this.syncCarriedAbilities(u); // a Cloak of Shadows' Shadow Meld comes and goes with the cloak
+    this.syncBookAbilities(u); // …and a spellbook's spells with the book
+    this.tickMeld(u); // Shadow Meld holds only while the unit is still and the sun is down
+    this.tickAutoMeld(u); // …and a unit standing about at night takes it by itself
+    this.tickAltForm(u, dt); // a timed form (militia) running out and reverting
+    this.tickImmolation(u, dt); // Immolation burns whatever it is standing next to, and pays for it
+    if (gateOf(u) & GATE_PERMANENT_IMMOLATION) this.tickPermanentImmolation(u, dt); // …and a permanent one for free
+    if (gateOf(u) & GATE_PERMANENT_INVIS) this.tickPermanentInvisibility(u); // Ghost / Permanent Invisibility fades back in after a break
+    this.tickVoodoo(u, dt); // …and Big Bad Voodoo renews its circle for as long as the ritual holds
+    if (gateOf(u) & GATE_EXHUME) this.tickExhume(u, dt); // …and a Meat Wagon with the upgrade grows its own bodies
+    else u.exhumeLeft = 0; // …what tickExhume itself does with no Exhume on the sheet
+    this.tickCarriedItems(u, dt); // …and an Amulet of Spell Shield regrowing its shield
+    this.tickTornado(u, dt); // …and a Tornado battering buildings and tossing whoever it passes over
+    if (gateOf(u) & GATE_MINE) this.tickMine(u, dt); // …and a Goblin Land Mine hiding itself, arming, and going off
+    if (gateOf(u) & GATE_PHOENIX_FIRE) this.tickPhoenixFire(u, dt); // …and a Phoenix throwing its fire at whoever is near
+    this.tickFlareMark(u); // …and a Faerie Dragon's flare going out with her channel
+    if (gateOf(u) & GATE_CHAOS) this.tickChaos(u); // …and a unit whose Acha row's research has landed becoming its UnitID
+    if (u.warClub && u.warClub.armT > 0 && (u.warClub.armT -= dt) <= 0) this.recomputeStats(u); // the tree is in hand
+    this.recomputeStats(u); // derive armour/speed/damage/regen/stun/invuln
+    this.tickRegen(u, dt); // mana + (hero) hp regeneration
+    if (gateOf(u) & GATE_REPLENISH) this.tickReplenish(u, dt); // a Moon Well pouring itself into whoever is drinking
+    if (u.landingMorph) this.tickLandingMorph(u, dt); // a Storm Crow on its way down to become a druid
+    if (u.morphT > 0) this.tickMorphLock(u, dt); // a unit changing shape (an Ancient mid-root, a Fiend burrowing…)
+    if (u.altitudeShift) this.tickAltitude(u, dt); // …and a Destroyer lifting off once its morph is done
+    if (u.portalLeft > 0) this.tickTownPortal(u, dt); // …and a hero mid-Town-Portal
+    if (u.rootSettle) this.tickRootSettle(u); // …and one mid-ROOT is still lowering itself onto its site
+    if (u.rootPending) this.tickRootAt(u); // an Ancient that walked to the spot it was told to plant on
+    if (u.entanglePending) this.tickEntangleAt(u); // …and a Tree of Life that planted there to take a mine
+    if (u.militiaCall) this.tickMilitiaCall(u); // …and a Peasant running to the hall to be armed
+    if (u.drinkWellId) this.tickDrinkWalk(u); // …and a unit sent to a Moon Well stopping once it is in reach
+    if (gateOf(u) & GATE_REPAIR) this.tickRenew(u); // an idle Wisp with Renew on, looking for something to mend
+    if (u.cooldownLeft > 0) u.cooldownLeft -= dt;
+    // Spirit Link expired — or its BUFF is gone, which is the same thing: the link IS the
+    // `[Bspl]` buff the cast hangs on every member (spells.ts Aspl), so whatever took the buff
+    // off — Dispel Magic, Purge, Abolish or Devour Magic, a Wand of Negation, Mirror Image's
+    // wipe — ends that member's share of the damage (breakSpiritLink).
+    if (u.linkT > 0 && ((u.linkT -= dt) <= 0 || !u.buffs.some((b) => b.group === SPIRIT_LINK_GROUP))) this.breakSpiritLink(u);
+    if (u.repathT > 0) u.repathT -= dt;
+    if (u.chaseWaitT > 0) u.chaseWaitT -= dt;
+    if (u.waitT > 0) u.waitT -= dt; // parked in a jam — counting down to the next try
+    for (const a of u.abilities) if (a.cooldownLeft > 0) a.cooldownLeft -= dt;
+    for (const it of u.inventory) if (it && it.cooldownLeft > 0) it.cooldownLeft -= dt;
+    // …and the group clocks behind them, which run whether or not an item of that group is
+    // still in the bag (SimUnit.itemCooldowns). Dropped when they lapse, so the map holds
+    // only what is actually ticking.
+    if (u.itemCooldowns?.size) {
+      for (const [group, left] of u.itemCooldowns) {
+        if (left - dt > 0) u.itemCooldowns.set(group, left - dt);
+        else u.itemCooldowns.delete(group);
+      }
+    }
+    if (u.factory) this.tickFactory(u, u.factory, dt);
+    if (u.summonLeft > 0 && !u.timedLifePaused) {
+      u.summonLeft -= dt;
+      if (u.summonLeft <= 0) {
+        // Its time is up. A summon whose data declares an unsummon effect LEAVES via it
+        // (a Feral Spirit wolf is replaced by feralspiritdone, it is not slain); one that
+        // declares none has no other way to go than to die, which is what a Water
+        // Elemental does — BHwe carries no Effectart and the elemental splashes.
+        this.expireSummon(u);
+        return;
+      }
+    }
+    u.prevX = u.x;
+    u.prevY = u.y;
+    if (u.paused) return; // PauseUnit: no orders/movement/turning until unpaused
+    // SWALLOWED (Devour): no orders, no movement, no auto-acquire, no autocast — it does
+    // nothing at all until it is digested or the eater dies. Left to the order switch, its
+    // `idle` auto-acquired the nearest enemy, which is the Kodo it is standing inside, and it
+    // went on swinging at it from the belly (the developer's report). castLocked refuses
+    // every order to it as well.
+    if (u.devouredBy > 0) return;
+    if (u.spawning > 0) {
+      u.spawning -= dt; // still materializing (playing its birth clip) — can't act
+      return;
+    }
+    if (u.stunned) {
+      this.interruptForStun(u); // stunned units can't act this tick
+      return;
+    }
+    // …and a unit mid-Town-Portal / Mass Teleport acts even less than a stunned one:
+    // "the Hero cannot do any action (such as move, attack, use any other item nor his
+    // spell)" (SimUnit.portalLeft). `castLocked` already refuses every ORDER for the
+    // duration and `recomputeStats` has taken the speed — but neither of those is what
+    // makes a unit swing. Auto-acquire is, and it lives in the order switch below: the
+    // caster is left `idle` by the stop that starts the channel, so `tickAcquire` picked
+    // a target on the very next tick and `tickAutocast` was free to fire as well. Zero
+    // speed hid it for a melee hero (it could never close), which is exactly why this
+    // read as "ranged units keep attacking through a teleport" — a Sorceress or a
+    // Sylvanas with something already inside her range never had to walk anywhere.
+    // Skipping the switch is the whole fix: no acquire, no autocast, no order resumed.
+    // Movement still runs in tickMovement, and finds a speed of 0 there.
+    //
+    // `cast` is the one order let through, and it is not an action: a Mass Teleport starts
+    // its own channel from inside its cast's effect phase, so the Archmage is still holding
+    // the pendingCast that fired it. That cast has to be allowed to run out its recovery and
+    // raise SPELL_FINISH / SPELL_ENDCAST like every other one — tickCast past `fired` only
+    // stands the caster still and then stops him, and every order `endCast` might resume is
+    // refused by `castLocked` anyway.
+    if (u.portalLeft > 0 && u.order !== "cast") return;
+    // A REINCARNATING body does nothing at all: it is off the field for the window (goDown),
+    // and left in the switch it would go on acquiring and chasing from under the ground.
+    if (u.reviveT > 0) return;
+    // Neutral Hostile creeps run a guard/leash/sleep controller on top of the
+    // normal order handling. It returns true when it has taken the unit over for
+    // this tick (asleep at its post, or leashing home) — skip the order switch;
+    // movement still runs in tickMovement so a returning creep keeps walking home.
+    if (u.isCreep && this.tickCreep(u, dt)) return;
+    // …and a map-placed AI unit keeps the LEASH half of that behaviour (see
+    // SimUnit.guarding): it holds the ground the map put it on instead of ratcheting
+    // across the world one auto-acquired kill at a time.
+    if (u.guarding && this.tickGuardLeash(u, dt)) return;
+    if (u.holdCast || u.dropNext) this.tickCargoSpell(u);
+    // A spell kept from a wind-up (keepCast) comes before anything the unit would find to do by
+    // itself. A cast can end BETWEEN ticks — Test of Balance stops every Blizzard the moment it
+    // is falling, so its heroes may walk — and the idle hero then swung at the nearest monster
+    // and the spell waited out the whole fight behind that.
+    if (u.order !== "cast" && this.castKept(u) && !this.castLocked(u)) this.startNextQueued(u);
+    switch (u.order) {
+      case "move":
+        // Movement itself is driven by tickMovement while u.moving stays true;
+        // this restarts a move that a stun/interrupt paused, and — when there is no path
+        // left at all — one that PARKED because the way was blocked (see parkAndWait).
+        if (!u.moving && u.waypoint < u.path.length) u.moving = true;
+        else if (!u.moving) this.resumeRoute(u);
+        break;
+      case "attack":
+        this.tickAttack(u, dt);
+        break;
+      case "attacktree":
+        this.tickAttackTree(u);
+        break;
+      case "attackitem":
+        this.tickAttackItem(u);
+        break;
+      case "attackground":
+        this.tickAttackGround(u);
+        break;
+      case "cast":
+        this.tickCast(u, dt); // walk into range, then fire the spell effect
+        break;
+      case "getitem":
+        this.tickGetItem(u); // walk to a ground item / another hero, then pick up / hand over
+        break;
+      case "garrison":
+        this.tickGarrison(u); // walk to the Orc Burrow, then climb inside
+        break;
+      case "load":
+        this.tickLoad(u, dt); // a transport going to meet the unit it was told to load
+        break;
+      case "unload":
+        this.tickUnload(u, dt); // …or to the point it was told to put its cargo off at
+        break;
+      case "follow":
+        this.tickFollow(u, dt); // trail the leader; guard it against nearby enemies once caught up
+        break;
+      case "harvest":
+        this.tickHarvest(u, dt);
+        break;
+      case "return":
+        this.tickReturn(u);
+        break;
+      case "repair":
+        this.tickRepair(u, dt);
+        break;
+      case "attackmove":
+        this.tickAttackMove(u, dt); // fight nearby enemies first, then advance
+        break;
+      case "patrol":
+        if (!u.moving && u.waypoint < u.path.length) u.moving = true; // resume after a stun
+        else if (!u.moving) this.resumeRoute(u); // …or after parking in a jam
+        // Autocast first here too — patrol is one of the orders Liquipedia lists as leaving
+        // autocast active, so a patrolling Priest heals what it passes (issue #94).
+        if (!this.tickAutocast(u)) this.tickAcquire(u, dt); // else engage enemies en route
+        break;
+      case "hold":
+        // Autocast gets first refusal here too: Liquipedia's Autocast page lists hold
+        // position among the orders that do NOT suppress it, so a Priest told to hold a
+        // line still heals the Footmen holding it beside him. IN PLACE — he takes only what
+        // is already within Heal's own 250 and never walks out to find work, because not
+        // moving is the whole of what the order says (see tickAutocast's `inPlace`).
+        // A committed swing lands first, exactly as in tickAttack.
+        if (u.swingLeft >= 0 || !this.tickAutocast(u, true)) this.tickHold(u, dt); // else attack enemies in range, but never chase
+        break;
+      case "idle":
+        // Autocast (toggled-on Heal/Slow/…) gets first refusal, then auto-attack.
+        if (!this.tickAutocast(u)) this.tickAcquire(u, dt);
+        if (u.order === "idle") this.tickWander(u, dt); // …and a critter with nothing to do strolls
+        break;
+    }
+  }
+
   tick(dt: number): void {
+    this.tickBegin(dt);
+    simProfile.begin("sim.world.units");
+    for (const u of this.units.values()) {
+      this.tickUnit(u, dt);
+    }
+    simProfile.end("sim.world.units");
+    this.tickEnd(dt);
+  }
+
+  /**
+   * A PHONE's step in slices (RtsController.beginSlicedTick): `tickBegin`, then the units' turns a
+   * few at a time (`tickUnitSlice`), then `tickEnd` — the same work as `tick`, with frames drawn in
+   * between. The turns go in the order `tick` would take them: the units as they stood when the
+   * step began, then any that joined during it; one that left before its turn is passed over.
+   * (Not the desktop's path: `tick`'s live iteration is what replays and LAN agree on.)
+   */
+  beginSlicedTick(dt: number): void {
+    this.tickBegin(dt);
+    this.sliceUnits = [...this.units.values()];
+    this.sliceAt = 0;
+    this.sliceStep++;
+    if (this.dormantStride > 1) {
+      this.markOwnerCells();
+      this.buildScanGrid();
+    }
+  }
+
+  /**
+   * A PHONE's autocast search grid (the sliced step only, render/mobilePerf.ts): every unit by
+   * 512-unit cell, as it stood when the step's units began their turns. An idle caster's search
+   * (`autocastTarget`) then walks the few cells its reach covers instead of the whole world — 44
+   * casters × 500 units a step in a Mini RPG fight, a third of the step. The candidates are taken
+   * in the world's own order, so the pick is the full search's; only a unit moved DURING the
+   * step (a blink, a teleport) is seen where it stood, and found where it is on the next step.
+   * Null outside the sliced units pass: the desktop's step, a replay's and a networked one's
+   * search the whole world, exactly as before.
+   */
+  private scanGrid: Map<number, SimUnit[]> | null = null;
+  private scanIndex = new Map<SimUnit, number>();
+  private scanVersion = -1;
+  private scanMaxRadius = 0;
+  private buildScanGrid(): void {
+    const grid = new Map<number, SimUnit[]>();
+    const index = this.scanIndex;
+    index.clear();
+    const C = SimWorld.DORMANT_CELL;
+    let maxR = 0;
+    const list = this.unitsInOrder();
+    for (let i = 0; i < list.length; i++) {
+      const u = list[i];
+      index.set(u, i);
+      if (u.radius > maxR) maxR = u.radius;
+      const k = Math.floor(u.x / C) * 65536 + Math.floor(u.y / C);
+      const cell = grid.get(k);
+      if (cell) cell.push(u);
+      else grid.set(k, [u]);
+    }
+    this.scanGrid = grid;
+    this.scanVersion = this.unitsVersion;
+    this.scanMaxRadius = maxR;
+  }
+  /** The units within `reach` (plus any unit's radius) of a point, in the world's order — from the
+   *  step's grid; units made since it was built come along whole (they have no cell yet). */
+  private scanNear(x: number, y: number, reach: number): readonly SimUnit[] {
+    const grid = this.scanGrid!;
+    const C = SimWorld.DORMANT_CELL;
+    const r = reach + this.scanMaxRadius + 1;
+    const x0 = Math.floor((x - r) / C), x1 = Math.floor((x + r) / C);
+    const y0 = Math.floor((y - r) / C), y1 = Math.floor((y + r) / C);
+    const out: SimUnit[] = [];
+    let cells = 0;
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cy = y0; cy <= y1; cy++) {
+        const cell = grid.get(cx * 65536 + cy);
+        if (!cell) continue;
+        cells++;
+        for (const u of cell) if (this.units.get(u.id) === u) out.push(u); // not one gone since
+      }
+    }
+    if (this.unitsVersion !== this.scanVersion) {
+      for (const u of this.unitsInOrder()) if (!this.scanIndex.has(u)) out.push(u);
+      cells = 2; // the newcomers are out of order: sort
+    }
+    if (cells > 1) {
+      const index = this.scanIndex;
+      out.sort((a, b) => (index.get(a) ?? 1e9) - (index.get(b) ?? 1e9));
+    }
+    return out;
+  }
+
+  /**
+   * A PHONE's dormant units (render/mobilePerf.ts `DORMANT_STRIDE`): a unit standing idle with
+   * nothing on it, and no enemy of its side within `DORMANT_REACH`, takes its turn every
+   * `dormantStride`-th sliced step, handed the time it was owed. Nothing near it can be
+   * acquired, healed or slowed, nothing wears off it, and every clock it keeps runs on `dt` — so
+   * it does what it would have done, a step or three later. Most of a custom map's units are
+   * that (Mini RPG: ~400 of ~440 monsters in the forest), and each turn is ~30 µs on a phone.
+   * 1 everywhere else — the desktop, a replay, a networked match: their step is exact.
+   */
+  dormantStride = 1;
+  static readonly DORMANT_CELL = 512;
+  static readonly DORMANT_REACH = 3; // cells each way: 1 536 units, past any acquisition range
+  private sliceStep = 0;
+  /** The game time a dormant unit is owed, by unit id (the unit itself alongside: an id can be
+   *  taken over by a new unit). Arrays by id, not maps: this is asked of every unit every step. */
+  private readonly dormantOwed: number[] = [];
+  private readonly dormantOwedBy: Array<SimUnit | undefined> = [];
+  /** Each 512-unit cell's sides this step: one unit of each owner standing in it (a few at most). */
+  private ownerCells = new Map<number, SimUnit[]>();
+  private markOwnerCells(): void {
+    // The id arrays let go of units that are gone, now and then (they are kept by id, not by unit).
+    if (this.sliceStep % 200 === 0) {
+      for (let id = 0; id < this.sliceDoneObj.length; id++) {
+        const done = this.sliceDoneObj[id];
+        if (done && this.units.get(id) !== done) this.sliceDoneObj[id] = undefined;
+        const owed = this.dormantOwedBy[id];
+        if (owed && this.units.get(id) !== owed) {
+          this.dormantOwedBy[id] = undefined;
+          this.dormantOwed[id] = 0;
+        }
+      }
+    }
+    const cells = this.ownerCells;
+    cells.clear();
+    this.nearHostile.clear();
+    const C = SimWorld.DORMANT_CELL;
+    for (const u of this.units.values()) {
+      if (u.hp <= 0) continue;
+      const k = Math.floor(u.x / C) * 65536 + Math.floor(u.y / C);
+      const reps = cells.get(k);
+      if (!reps) cells.set(k, [u]);
+      else if (reps.length < 8 && !reps.some((r) => SimWorld.sameSide(r, u))) reps.push(u);
+    }
+  }
+  /** One side for the dormancy test. Owner and team do not say it alone: every neutral is owner -1,
+   *  and a critter (passive, nobody's enemy) must not answer for the creep standing beside it. */
+  private static sameSide(a: SimUnit, b: SimUnit): boolean {
+    return a.owner === b.owner && a.team === b.team && !a.neutralPassive === !b.neutralPassive;
+  }
+  private dormant(u: SimUnit): boolean {
+    if (u.order !== "idle" || u.moving || u.isHero || u.building || u.inCombat || u.buffs.length || u.stunned) return false;
+    if (u.pendingCast || u.spawning > 0 || u.reviveT > 0 || u.summonLeft > 0 || u.morphT > 0 || u.portalLeft > 0) return false;
+    const C = SimWorld.DORMANT_CELL;
+    const cx = Math.floor(u.x / C), cy = Math.floor(u.y / C);
+    // Is anyone within reach of this cell an ENEMY of this unit's side, either way round? Asked
+    // once per cell and side a step. Its allies and the neutral by-standers do not wake it: what
+    // they could want of it (a heal, a buff) is only answered a turn or three later.
+    const key = (cx * 65536 + cy) * 128 + ((u.owner + 8) & 63) * 2 + (u.neutralPassive ? 1 : 0);
+    let near = this.nearHostile.get(key);
+    if (near === undefined) {
+      near = false;
+      const R = SimWorld.DORMANT_REACH;
+      for (let x = cx - R; x <= cx + R && !near; x++) {
+        for (let y = cy - R; y <= cy + R && !near; y++) {
+          const reps = this.ownerCells.get(x * 65536 + y);
+          if (!reps) continue;
+          for (const r of reps) {
+            if (SimWorld.sameSide(r, u)) continue;
+            if (this.hostile(u, r) || this.hostile(r, u)) {
+              near = true;
+              break;
+            }
+          }
+        }
+      }
+      this.nearHostile.set(key, near);
+    }
+    return !near;
+  }
+  private nearHostile = new Map<number, boolean>();
+  /** The unit's turn in a sliced step, or — dormant — its share of the turns it is owed. */
+  private sliceTurn(u: SimUnit, dt: number): void {
+    if (this.dormantStride > 1) {
+      const id = u.id;
+      const owed = this.dormantOwedBy[id] === u ? this.dormantOwed[id] : 0;
+      if (this.dormant(u)) {
+        const due = (id + this.sliceStep) % this.dormantStride === 0;
+        if (!due) {
+          this.dormantOwed[id] = owed + dt;
+          this.dormantOwedBy[id] = u;
+          return;
+        }
+      }
+      if (owed) {
+        this.dormantOwed[id] = 0;
+        dt += owed;
+      }
+    }
+    this.tickUnit(u, dt);
+  }
+
+  /** Up to `count` more units' turns of a sliced step; true once every unit has had one. */
+  tickUnitSlice(dt: number, count: number): boolean {
+    simProfile.begin("sim.world.units");
+    const list = this.sliceUnits;
+    const end = Math.min(list.length, this.sliceAt + count);
+    for (; this.sliceAt < end; this.sliceAt++) {
+      const u = list[this.sliceAt];
+      if (this.units.get(u.id) !== u) continue; // gone (or replaced) before its turn
+      this.sliceDoneObj[u.id] = u;
+      this.sliceDoneStep[u.id] = this.sliceStep;
+      this.sliceTurn(u, dt);
+    }
+    let done = this.sliceAt >= list.length;
+    if (done) {
+      // …and whoever joined during the step, as `tick`'s live pass would have reached them.
+      for (const u of this.units.values()) {
+        if (this.sliceDoneStep[u.id] === this.sliceStep && this.sliceDoneObj[u.id] === u) continue;
+        this.sliceDoneObj[u.id] = u;
+        this.sliceDoneStep[u.id] = this.sliceStep;
+        this.sliceTurn(u, dt);
+      }
+      this.sliceUnits = [];
+      done = true;
+    }
+    simProfile.end("sim.world.units");
+    return done;
+  }
+  private sliceUnits: SimUnit[] = [];
+  private sliceAt = 0;
+  /** The units that have had this step's turn, by id (see dormantOwed). */
+  private readonly sliceDoneObj: Array<SimUnit | undefined> = [];
+  private readonly sliceDoneStep: number[] = [];
+
+  /** The part of a step before the units' turns (`tick`). */
+  tickBegin(dt: number): void {
     this.attackersTracked = true; // a world that steps issues its own orders (campHasFighter)
     this.elapsed += dt;
     this.stats.tick(dt, this.foodUsedOf); // the score screen's Largest Army sample
@@ -24908,7 +26027,11 @@ export class SimWorld {
     this.tech?.invalidate();
     // Sub-phases of `sim.world`, for the log (src/sim/profile.ts). Six spans a step, on a
     // profiler that is a no-op unless a match plugged one in.
-    this.longSearchIn--; // the escalation allowance ages one step — see pathTo
+    // How many 60 Hz steps this one stands for: 1 on every machine but a phone's, whose sim steps
+    // at 20 Hz (MapViewerScene.simHz). The per-STEP allowances below are rates per 60th of a
+    // second, so a longer step owes that many of them — the same budget per second of game.
+    this.stepMul = Math.max(1, Math.round(dt * 60));
+    this.longSearchIn -= this.stepMul; // the escalation allowance ages one step — see pathTo
     simProfile.begin("sim.world.pre");
     this.tickAttackReveals(dt);
     if (this.captureDetects) this.tickDetections(dt);
@@ -24933,198 +26056,11 @@ export class SimWorld {
     }
     this.tickBlight(dt); // the rot spreading out from each new structure (before recompute)
     simProfile.end("sim.world.pre");
-    simProfile.begin("sim.world.units");
-    for (const u of this.units.values()) {
-      gateSeen = -1; // this unit's ability gate is read afresh (GATE_BITS)
-      if (this.tickBuffs(u, dt)) continue; // decay timed effects (a DoT may kill)
-      if (u.avatarForm) this.tickAvatarForm(u); // the giant shrinks back when its buff is gone
-      this.tickRevive(u, dt); // a reincarnating unit counting down to standing up again
-      this.syncCarriedAbilities(u); // a Cloak of Shadows' Shadow Meld comes and goes with the cloak
-      this.syncBookAbilities(u); // …and a spellbook's spells with the book
-      this.tickMeld(u); // Shadow Meld holds only while the unit is still and the sun is down
-      this.tickAutoMeld(u); // …and a unit standing about at night takes it by itself
-      this.tickAltForm(u, dt); // a timed form (militia) running out and reverting
-      this.tickImmolation(u, dt); // Immolation burns whatever it is standing next to, and pays for it
-      if (gateOf(u) & GATE_PERMANENT_IMMOLATION) this.tickPermanentImmolation(u, dt); // …and a permanent one for free
-      if (gateOf(u) & GATE_PERMANENT_INVIS) this.tickPermanentInvisibility(u); // Ghost / Permanent Invisibility fades back in after a break
-      this.tickVoodoo(u, dt); // …and Big Bad Voodoo renews its circle for as long as the ritual holds
-      if (gateOf(u) & GATE_EXHUME) this.tickExhume(u, dt); // …and a Meat Wagon with the upgrade grows its own bodies
-      else u.exhumeLeft = 0; // …what tickExhume itself does with no Exhume on the sheet
-      this.tickCarriedItems(u, dt); // …and an Amulet of Spell Shield regrowing its shield
-      this.tickTornado(u, dt); // …and a Tornado battering buildings and tossing whoever it passes over
-      if (gateOf(u) & GATE_MINE) this.tickMine(u, dt); // …and a Goblin Land Mine hiding itself, arming, and going off
-      if (gateOf(u) & GATE_PHOENIX_FIRE) this.tickPhoenixFire(u, dt); // …and a Phoenix throwing its fire at whoever is near
-      this.tickFlareMark(u); // …and a Faerie Dragon's flare going out with her channel
-      if (gateOf(u) & GATE_CHAOS) this.tickChaos(u); // …and a unit whose Acha row's research has landed becoming its UnitID
-      if (u.warClub && u.warClub.armT > 0 && (u.warClub.armT -= dt) <= 0) this.recomputeStats(u); // the tree is in hand
-      this.recomputeStats(u); // derive armour/speed/damage/regen/stun/invuln
-      this.tickRegen(u, dt); // mana + (hero) hp regeneration
-      if (gateOf(u) & GATE_REPLENISH) this.tickReplenish(u, dt); // a Moon Well pouring itself into whoever is drinking
-      if (u.landingMorph) this.tickLandingMorph(u, dt); // a Storm Crow on its way down to become a druid
-      if (u.morphT > 0) this.tickMorphLock(u, dt); // a unit changing shape (an Ancient mid-root, a Fiend burrowing…)
-      if (u.altitudeShift) this.tickAltitude(u, dt); // …and a Destroyer lifting off once its morph is done
-      if (u.portalLeft > 0) this.tickTownPortal(u, dt); // …and a hero mid-Town-Portal
-      if (u.rootSettle) this.tickRootSettle(u); // …and one mid-ROOT is still lowering itself onto its site
-      if (u.rootPending) this.tickRootAt(u); // an Ancient that walked to the spot it was told to plant on
-      if (u.entanglePending) this.tickEntangleAt(u); // …and a Tree of Life that planted there to take a mine
-      if (u.militiaCall) this.tickMilitiaCall(u); // …and a Peasant running to the hall to be armed
-      if (u.drinkWellId) this.tickDrinkWalk(u); // …and a unit sent to a Moon Well stopping once it is in reach
-      if (gateOf(u) & GATE_REPAIR) this.tickRenew(u); // an idle Wisp with Renew on, looking for something to mend
-      if (u.cooldownLeft > 0) u.cooldownLeft -= dt;
-      // Spirit Link expired — or its BUFF is gone, which is the same thing: the link IS the
-      // `[Bspl]` buff the cast hangs on every member (spells.ts Aspl), so whatever took the buff
-      // off — Dispel Magic, Purge, Abolish or Devour Magic, a Wand of Negation, Mirror Image's
-      // wipe — ends that member's share of the damage (breakSpiritLink).
-      if (u.linkT > 0 && ((u.linkT -= dt) <= 0 || !u.buffs.some((b) => b.group === SPIRIT_LINK_GROUP))) this.breakSpiritLink(u);
-      if (u.repathT > 0) u.repathT -= dt;
-      if (u.chaseWaitT > 0) u.chaseWaitT -= dt;
-      if (u.waitT > 0) u.waitT -= dt; // parked in a jam — counting down to the next try
-      for (const a of u.abilities) if (a.cooldownLeft > 0) a.cooldownLeft -= dt;
-      for (const it of u.inventory) if (it && it.cooldownLeft > 0) it.cooldownLeft -= dt;
-      // …and the group clocks behind them, which run whether or not an item of that group is
-      // still in the bag (SimUnit.itemCooldowns). Dropped when they lapse, so the map holds
-      // only what is actually ticking.
-      if (u.itemCooldowns?.size) {
-        for (const [group, left] of u.itemCooldowns) {
-          if (left - dt > 0) u.itemCooldowns.set(group, left - dt);
-          else u.itemCooldowns.delete(group);
-        }
-      }
-      if (u.factory) this.tickFactory(u, u.factory, dt);
-      if (u.summonLeft > 0 && !u.timedLifePaused) {
-        u.summonLeft -= dt;
-        if (u.summonLeft <= 0) {
-          // Its time is up. A summon whose data declares an unsummon effect LEAVES via it
-          // (a Feral Spirit wolf is replaced by feralspiritdone, it is not slain); one that
-          // declares none has no other way to go than to die, which is what a Water
-          // Elemental does — BHwe carries no Effectart and the elemental splashes.
-          this.expireSummon(u);
-          continue;
-        }
-      }
-      u.prevX = u.x;
-      u.prevY = u.y;
-      if (u.paused) continue; // PauseUnit: no orders/movement/turning until unpaused
-      // SWALLOWED (Devour): no orders, no movement, no auto-acquire, no autocast — it does
-      // nothing at all until it is digested or the eater dies. Left to the order switch, its
-      // `idle` auto-acquired the nearest enemy, which is the Kodo it is standing inside, and it
-      // went on swinging at it from the belly (the developer's report). castLocked refuses
-      // every order to it as well.
-      if (u.devouredBy > 0) continue;
-      if (u.spawning > 0) {
-        u.spawning -= dt; // still materializing (playing its birth clip) — can't act
-        continue;
-      }
-      if (u.stunned) {
-        this.interruptForStun(u); // stunned units can't act this tick
-        continue;
-      }
-      // …and a unit mid-Town-Portal / Mass Teleport acts even less than a stunned one:
-      // "the Hero cannot do any action (such as move, attack, use any other item nor his
-      // spell)" (SimUnit.portalLeft). `castLocked` already refuses every ORDER for the
-      // duration and `recomputeStats` has taken the speed — but neither of those is what
-      // makes a unit swing. Auto-acquire is, and it lives in the order switch below: the
-      // caster is left `idle` by the stop that starts the channel, so `tickAcquire` picked
-      // a target on the very next tick and `tickAutocast` was free to fire as well. Zero
-      // speed hid it for a melee hero (it could never close), which is exactly why this
-      // read as "ranged units keep attacking through a teleport" — a Sorceress or a
-      // Sylvanas with something already inside her range never had to walk anywhere.
-      // Skipping the switch is the whole fix: no acquire, no autocast, no order resumed.
-      // Movement still runs in tickMovement, and finds a speed of 0 there.
-      //
-      // `cast` is the one order let through, and it is not an action: a Mass Teleport starts
-      // its own channel from inside its cast's effect phase, so the Archmage is still holding
-      // the pendingCast that fired it. That cast has to be allowed to run out its recovery and
-      // raise SPELL_FINISH / SPELL_ENDCAST like every other one — tickCast past `fired` only
-      // stands the caster still and then stops him, and every order `endCast` might resume is
-      // refused by `castLocked` anyway.
-      if (u.portalLeft > 0 && u.order !== "cast") continue;
-      // A REINCARNATING body does nothing at all: it is off the field for the window (goDown),
-      // and left in the switch it would go on acquiring and chasing from under the ground.
-      if (u.reviveT > 0) continue;
-      // Neutral Hostile creeps run a guard/leash/sleep controller on top of the
-      // normal order handling. It returns true when it has taken the unit over for
-      // this tick (asleep at its post, or leashing home) — skip the order switch;
-      // movement still runs in tickMovement so a returning creep keeps walking home.
-      if (u.isCreep && this.tickCreep(u, dt)) continue;
-      // …and a map-placed AI unit keeps the LEASH half of that behaviour (see
-      // SimUnit.guarding): it holds the ground the map put it on instead of ratcheting
-      // across the world one auto-acquired kill at a time.
-      if (u.guarding && this.tickGuardLeash(u, dt)) continue;
-      switch (u.order) {
-        case "move":
-          // Movement itself is driven by tickMovement while u.moving stays true;
-          // this restarts a move that a stun/interrupt paused, and — when there is no path
-          // left at all — one that PARKED because the way was blocked (see parkAndWait).
-          if (!u.moving && u.waypoint < u.path.length) u.moving = true;
-          else if (!u.moving) this.resumeRoute(u);
-          break;
-        case "attack":
-          this.tickAttack(u, dt);
-          break;
-        case "attacktree":
-          this.tickAttackTree(u);
-          break;
-        case "attackitem":
-          this.tickAttackItem(u);
-          break;
-        case "attackground":
-          this.tickAttackGround(u);
-          break;
-        case "cast":
-          this.tickCast(u, dt); // walk into range, then fire the spell effect
-          break;
-        case "getitem":
-          this.tickGetItem(u); // walk to a ground item / another hero, then pick up / hand over
-          break;
-        case "garrison":
-          this.tickGarrison(u); // walk to the Orc Burrow, then climb inside
-          break;
-        case "load":
-          this.tickLoad(u, dt); // a transport going to meet the unit it was told to load
-          break;
-        case "unload":
-          this.tickUnload(u, dt); // …or to the point it was told to put its cargo off at
-          break;
-        case "follow":
-          this.tickFollow(u, dt); // trail the leader; guard it against nearby enemies once caught up
-          break;
-        case "harvest":
-          this.tickHarvest(u, dt);
-          break;
-        case "return":
-          this.tickReturn(u);
-          break;
-        case "repair":
-          this.tickRepair(u, dt);
-          break;
-        case "attackmove":
-          this.tickAttackMove(u, dt); // fight nearby enemies first, then advance
-          break;
-        case "patrol":
-          if (!u.moving && u.waypoint < u.path.length) u.moving = true; // resume after a stun
-          else if (!u.moving) this.resumeRoute(u); // …or after parking in a jam
-          // Autocast first here too — patrol is one of the orders Liquipedia lists as leaving
-          // autocast active, so a patrolling Priest heals what it passes (issue #94).
-          if (!this.tickAutocast(u)) this.tickAcquire(u, dt); // else engage enemies en route
-          break;
-        case "hold":
-          // Autocast gets first refusal here too: Liquipedia's Autocast page lists hold
-          // position among the orders that do NOT suppress it, so a Priest told to hold a
-          // line still heals the Footmen holding it beside him. IN PLACE — he takes only what
-          // is already within Heal's own 250 and never walks out to find work, because not
-          // moving is the whole of what the order says (see tickAutocast's `inPlace`).
-          // A committed swing lands first, exactly as in tickAttack.
-          if (u.swingLeft >= 0 || !this.tickAutocast(u, true)) this.tickHold(u, dt); // else attack enemies in range, but never chase
-          break;
-        case "idle":
-          // Autocast (toggled-on Heal/Slow/…) gets first refusal, then auto-attack.
-          if (!this.tickAutocast(u)) this.tickAcquire(u, dt);
-          if (u.order === "idle") this.tickWander(u, dt); // …and a critter with nothing to do strolls
-          break;
-      }
-    }
-    simProfile.end("sim.world.units");
+  }
+
+  /** The part of a step after the units' turns (`tick`). */
+  tickEnd(dt: number): void {
+    this.scanGrid = null; // the units move from here on (see buildScanGrid)
     simProfile.begin("sim.world.move");
     this.pumpPathJob(); // the escalated search in flight gets its slice first (its own span)
     simProfile.begin("sim.world.move.walk");
@@ -25153,7 +26089,7 @@ export class SimWorld {
     this.tickSpellFields(dt); // Blizzard-style repeating area effects
     this.tickLocustSwarms(dt); // …and the Locust Swarms: release, bite, carry home
     this.tickDrains(dt); // a drain moves what it takes, and a broken channel takes its buffs and beam down
-    this.tickPossessions(dt); // …and a Possession that survived its 4.5s changes hands
+    this.tickPossessions(dt); // …and a Possession held for its 4.5s sends her soul across
     this.tickConversions(dt); // …and a Dark Conversion's villager waking up a zombie
     this.tickTaunts(dt); // …and a Mountain Giant's Taunt pulsing again
     this.tickCouples(); // …and a Hippogryph that has reached its Archer
@@ -25166,6 +26102,10 @@ export class SimWorld {
     this.tickFallenHeroes(dt); // …and a hero's body, which dissipates instead (issue #126)
     simProfile.end("sim.world.spells");
     simProfile.begin("sim.world.post");
+    // Bodies come round on the engine's own 0.03 s frame, not on ours (sim/orient.ts).
+    this.bodyClock += dt;
+    const bodyFrames = Math.floor(this.bodyClock / ORIENT_FRAME + 1e-6);
+    this.bodyClock = Math.max(0, this.bodyClock - bodyFrames * ORIENT_FRAME);
     for (const u of this.units.values()) {
       // Turning runs every tick, independent of movement: a unit that arrived
       // (or stands attacking) still finishes rotating to its desired heading —
@@ -25174,8 +26114,15 @@ export class SimWorld {
       // …and a rooted Ancient that has stopped fighting asks for its rest heading back first,
       // so the same pass carries it home (ANCIENT_REST_DELAY).
       this.tickAncientRest(u, dt);
-      if (u.turnRate > 0 && u.facing !== u.desiredFacing && !u.paused) {
-        u.facing = turnToward(u.facing, u.desiredFacing, turnSpeed(u.turnRate) * dt);
+      // A trigger's own turn runs at its own speed (setUnitFacing), and is over the moment
+      // anything else has named a heading.
+      if (u.scriptTurn && (u.scriptTurn.to !== u.desiredFacing || u.facing === u.desiredFacing)) u.scriptTurn = undefined;
+      if (u.facing !== u.desiredFacing && !u.paused && turnRateOf(u) > 0) {
+        u.facing = turnToward(u.facing, u.desiredFacing, (u.scriptTurn?.rate ?? turnSpeed(turnRateOf(u))) * dt);
+      }
+      if (bodyFrames > 0 && (u.bodyFacing !== u.facing || u.bodyTurn !== 0)) {
+        const mode = this.unitReg?.get(u.typeId)?.orientInterp ?? 0;
+        for (let i = 0; i < bodyFrames; i++) turnBody(u, mode);
       }
       this.tickSwing(u, dt); // land pending strikes at their damage point
       // Any walking (only possible after the damage point — the wind-up holds
@@ -25197,6 +26144,8 @@ export class SimWorld {
       // …nor while it is changing shape: the morph's own end starts what was ordered meanwhile
       // (SimUnit.afterMorph), and a shift-queued order popped now would be refused by the lock.
       if (u.morphT > 0 || u.landingMorph) continue;
+      // …nor a spell kept from a wind-up while the caster is stunned: it waits the stun out.
+      if (u.stunned && this.castKept(u)) continue;
       if (u.orderQueue.length && u.order === "idle" && u.constructing === 0 && !u.buildPending) {
         // …nor while a Moon Well still owes it the drink it walked over for. tickDrinkWalk
         // ends the walk at the EDGE of the pour, and the pour lands on the well's own tick —
@@ -25225,7 +26174,9 @@ export class SimWorld {
   // that "dancing" and breaks it up, while a unit legitimately detouring around an
   // obstacle keeps covering real ground and is left alone.
   private checkStuck(u: SimUnit, dt: number): void {
-    if (!u.moving || u.speed <= 0) {
+    // …and a unit coming round to set off (turnHeld) is not failing to move: a ship takes most
+    // of a second over it, longer than the whole window.
+    if (!u.moving || u.speed <= 0 || u.turnHeld) {
       u.stuckT = 0;
       return;
     }
@@ -25521,7 +26472,7 @@ export class SimWorld {
       u.attackTeleId = t.id; // a new target (however it was handed over): adopt its count
       u.attackTeleports = t.teleports;
     } else if (u.attackTeleports !== t.teleports) {
-      if (!this.visibleToTeam(u.team, t.x, t.y)) {
+      if (!this.visibleToTeam(u.team, t.x, t.y, u.owner)) {
         this.reacquireOrStop(u);
         return;
       }
@@ -25536,7 +26487,7 @@ export class SimWorld {
     // included), not the chaser's own radius: a body its army is still watching is a body it
     // may keep chasing. An ORDERED attack is the player's (or a trigger's) and is left alone,
     // exactly as canSee never gates one.
-    if (!u.attackOrdered && !this.visibleToTeam(u.team, t.x, t.y)) {
+    if (!u.attackOrdered && !this.visibleToTeam(u.team, t.x, t.y, u.owner)) {
       this.reacquireOrStop(u);
       return;
     }
@@ -25633,6 +26584,22 @@ export class SimWorld {
     // so does a unit whose attack was ORDERED: "attack THAT one" means walking past the
     // ones in between, exactly as it does in WC3 (issue #83). This switch exists for
     // targets the unit picked up itself.
+    //
+    // …and a unit that picked a BUILDING for itself leaves it for a soldier, mid-swing-cycle or
+    // not: the building was what there was to hit, and somebody has come. The attack-move ladder
+    // (attackMoveTier) has always re-asked this; a fight picked up standing still never did, so
+    // in Test of Balance half a wave went on chopping the Sacred Pillar with the heroes beside it.
+    if (t.building && !u.isCreep && !u.isPeon && !u.attackOrdered && u.swingLeft < 0) {
+      u.acquireT -= dt;
+      if (u.acquireT <= 0) {
+        u.acquireT = this.acquireRearm(u);
+        const body = this.acquireTarget(u, this.acquireRange(u), !this.canPursue(u));
+        if (body && !body.building && this.canReachToAttack(u, body) && this.issueAttack(u.id, body.id)) {
+          t = body;
+          w = this.weaponVs(u, t) ?? w; // the new target may want the other slot
+        }
+      }
+    }
     if (!u.inCombat && !u.isPeon && !u.attackOrdered) {
       u.acquireT -= dt; // throttle the scan to ~5x/sec (not every tick — it's an O(units) scan)
       if (u.acquireT <= 0) {
@@ -25731,8 +26698,8 @@ export class SimWorld {
     }
     // A PINNED unit is not failing to close, it is held (see engage): no headway is the
     // expected reading, and re-deciding would only hand it another target it cannot reach.
-    if (this.pinned(u)) {
-      u.stallT = 0;
+    if (this.pinned(u) || u.turnHeld) {
+      u.stallT = 0; // …nor is one still turning to set off (turnHeld)
       return;
     }
     // Committed to standing after giving up (or briefly cooling down after a block):
@@ -25980,15 +26947,23 @@ export class SimWorld {
    * Upgrade Second"), which is the model's business, not the sim's. Without this a tower
    * would be gated forever on a heading it can never reach, and never fire at all.
    */
-  private facesTarget(u: SimUnit, eps: number, swing = true): boolean {
-    // A script's propulsion window of 0 disarms the unit too (jassdoc on SetUnitPropWindow:
-    // "setting a unit's prop window to 0 will prevent it from attacking"). A SWING only — a
-    // cast passes `swing` false, as nothing says the window stops a spell.
-    if (swing && u.propWindow !== undefined && u.propWindow <= 0) return false;
+  private facesTarget(u: SimUnit, swing = true): boolean {
+    // A propulsion window of 0 disarms the unit too (jassdoc on SetUnitPropWindow: "setting a
+    // unit's prop window to 0 will prevent it from attacking"). A SWING only — a cast passes
+    // `swing` false, as nothing says the window stops a spell.
+    if (swing && turnRateOf(u) > 0 && this.propWindowOf(u) <= 0) return false;
     // Tank Turret (`Attu`, "Tank Turret", no columns): the gun turns, not the hull, so a swing
     // never waits on the body coming round. No stock unit carries it.
     if (swing && u.abilities.some((a) => a.code === "Attu" && a.level >= 1)) return true;
-    return u.turnRate <= 0 || Math.abs(angleDiff(u.facing, u.desiredFacing)) <= eps;
+    return turnRateOf(u) <= 0 || Math.abs(angleDiff(u.facing, u.desiredFacing)) <= ATTACK_HALF_ANGLE();
+  }
+
+  /** The PROPULSION WINDOW this unit walks by, radians: how far off its heading it may be facing
+   *  and still move. A script's own (`SetUnitPropWindow`), else the TYPE's `propWin` — read off
+   *  the type it is now, so a morph brings its own. */
+  private propWindowOf(u: SimUnit): number {
+    if (u.propWindow !== undefined) return u.propWindow;
+    return ((this.unitReg?.get(u.typeId)?.propWin ?? PROP_WINDOW_DEFAULT) * Math.PI) / 180;
   }
 
   /** Close to weapon range, then face + swing at the damage point. Shared by
@@ -26131,7 +27106,7 @@ export class SimWorld {
     // ordered attack, not a Hold, not an attack-move, and not an auto-acquire. The unit stands
     // where it is, faces its target and swings the instant it is actually hidden — this gate
     // is the one door every one of those routes comes through.
-    if (!this.facesTarget(u, FACING_EPS) || u.cooldownLeft > 0 || u.swingLeft >= 0 || this.fading(u)) return;
+    if (!this.facesTarget(u) || u.cooldownLeft > 0 || u.swingLeft >= 0 || this.fading(u)) return;
     // Begin the attack: the cooldown starts now, but the strike/projectile only
     // lands at the weapon's damage point (a fraction into the swing animation) —
     // matching WC3 so e.g. the Archmage's fireball leaves at the right moment.
@@ -26143,7 +27118,7 @@ export class SimWorld {
     u.swingTargetId = t.id;
     // …and WHERE IT STANDS, for the missile this swing may loose (see SimUnit.swingTeleports).
     u.swingTeleports = t.teleports;
-    // The heading is LOCKED for the attack point: the unit is within FACING_EPS of its
+    // The heading is LOCKED for the attack point: the unit is within ATTACK_HALF_ANGLE of its
     // target (the gate above), and that is the angle the blow goes out at — the shared
     // turning pass has nothing left to add, and neither wind-up branch (engage's or
     // tickAttackMove's) re-aims it until tickSwing has fired the strike.
@@ -26168,6 +27143,10 @@ export class SimWorld {
     // something it may target: AHbh's targs1 is "ground,air" with no `friend`, so a
     // force-attack on your own unit never bashes.
     u.swingBash = this.hostile(u, t) && !t.invulnerable && this.rollBash(u);
+    // Pulverize (Awar) rolls here too: `[Awar]` and `[ACpv]` both carry `Animnames=slam`
+    // (OrcAbilityFunc / NeutralAbilityFunc), so a swing that will pulverize is SHOWN as one —
+    // the Tauren's and the Sea Giants' "Attack Slam". Spent in dealDamage, so a melee swing's.
+    u.swingPulverize = !w.ranged && this.hostile(u, t) && !t.invulnerable && this.rollPulverize(u);
 
     // A blow out of Wind Walk shows the same strike: the fade breaks at the damage point
     // (tickSwing) and that blow carries the Backstab Damage, so a swing begun while the unit
@@ -26180,7 +27159,7 @@ export class SimWorld {
     // and swung at an enemy from under one the Blademaster struck his "Attack Slam" for a
     // blow that did nothing extra.
     const backstab = u.invisible && u.buffs.some((b) => b.kind === "invisible" && b.delay <= 0 && b.value > 0);
-    u.swingSlam = u.swingCrit || (u.swingBash && !w.ranged) || backstab;
+    u.swingSlam = u.swingCrit || (u.swingBash && !w.ranged) || u.swingPulverize || backstab;
     // …and a blow an ABILITY strikes shows the model's spell swing: the Chimaera breathes its
     // Corrosive Breath at a building with "attack spell", and the lightning at everything else
     // with its plain "Attack" (Chimaera.mdx authors exactly those two).
@@ -26219,7 +27198,7 @@ export class SimWorld {
       let t = hadTarget ? this.units.get(u.targetId!) : undefined;
       // Drop the target if it died, turned friendly, went invulnerable (Divine Shield resets aggro), fled past the leash
       // or went into the fog (teleported away — see the same rule in tickAttack).
-      if (t && (!this.hostile(u, t) || t.invulnerable || t.magicSleep || Math.hypot(t.x - u.x, t.y - u.y) - u.radius - t.radius > acq || !this.visibleToTeam(u.team, t.x, t.y))) t = undefined;
+      if (t && (!this.hostile(u, t) || t.invulnerable || t.magicSleep || Math.hypot(t.x - u.x, t.y - u.y) - u.radius - t.radius > acq || !this.visibleToTeam(u.team, t.x, t.y, u.owner))) t = undefined;
       // Holding something the ladder ranks BELOW the army — the Farm that was in range
       // before its defenders were, the Peasant standing in front of the Grunt. Ranking the
       // pick is worth nothing unless it is re-asked, because on the way into a base the
@@ -26317,7 +27296,7 @@ export class SimWorld {
         // is genuinely out of reach, and only then does the attack-move end (issue #108).
         this.holdOrGiveUp(u, u.amDestX, u.amDestY);
       }
-    } else if (Math.hypot(u.chaseX - u.amDestX, u.chaseY - u.amDestY) > CHASE_REPATH) {
+    } else if (Math.hypot(this.routeAim(u)[0] - u.amDestX, this.routeAim(u)[1] - u.amDestY) > CHASE_REPATH) {
       this.pathTo(u, u.amDestX, u.amDestY); // was chasing an enemy — steer back on course
     }
   }
@@ -26342,6 +27321,10 @@ export class SimWorld {
     if (gap <= w.range + ATTACK_LEASH && !this.meleeApart(u, t, w)) {
       u.stallT = 0; // in the fight — nothing to watch
       u.attackStalls = 0;
+      return false;
+    }
+    if (u.turnHeld) {
+      u.stallT = 0; // turning round to set off (turnHeld), not failing to close
       return false;
     }
     if (u.stallT === 0) {
@@ -26529,7 +27512,7 @@ export class SimWorld {
     // handed the Kodo straight back to it, swinging at nothing until it was digested.
     if (isOffField(t)) return false;
     if (Math.hypot(t.x - u.x, t.y - u.y) - t.radius > this.sightOf(u)) return false;
-    if (!this.visibleToTeam(u.team, t.x, t.y)) return false;
+    if (!this.visibleToTeam(u.team, t.x, t.y, u.owner)) return false;
     return this.lineOfSight(u.x, u.y, t.x, t.y, u.flying || t.flying);
   }
 
@@ -27654,7 +28637,8 @@ export class SimWorld {
     // spill, and — for a spell missile — `applySpellEffect`, so a Storm Bolt would stun a unit
     // nothing is supposed to be able to touch. `landDamage`'s invulnerable check guards the
     // DAMAGE and nothing else; this guards the whole delivery.
-    if (t.invulnerable) return "fizzle";
+    // Not a Possession's soul: the ward it arrives at is the one its own spell put there.
+    if (t.invulnerable && !p.possession) return "fizzle";
     return null;
   }
 
@@ -27757,6 +28741,8 @@ export class SimWorld {
         this.dropShotWard(p, t.x - dx * edge, t.y - dy * edge); // a Meat Wagon's cloud, at the wall it struck
         if (p.visual) {
           // nothing rides it — the spell already happened (missileBack)
+        } else if (p.possession) {
+          this.completePossession(p.id, t);
         } else if (p.spell) {
           // Spell missile (Storm Bolt/Death Coil): run the ability effect on impact.
           // Resolve the exact ability by id (several abilities share a base code).
@@ -27876,6 +28862,14 @@ export class SimWorld {
    * your own army." (`splashAdmits`; the burst used to be enemies-only, which made every
    * siege weapon in the game safe to fire into a melee it was not.)
    *
+   * The list is who ELSE is caught, though, never whether the body the shell was AIMED at is: that
+   * was settled by `targs` when the shot was loosed. Every siege row may aim at `ward` and `item`
+   * and not one 1.30.4 splash list names either (UnitWeapons.slk), which read the other way
+   * would be a weapon allowed to shoot for ever at a thing it can never hurt. So the aimed body
+   * is struck if it is still in the rings (`aimedId`), as an aimed item is (tickAreaProjectile).
+   * Test of Balance is where it showed: its Sacred Pillar is `targType` ward and its Glaive
+   * Thrower's splash is `debris,ground,wall`, so it shelled the pillar for no damage at all.
+   *
    * `tree` in the list is TREES: the burst takes its ring's share off every trunk in it, which
    * is how a Mortar Team shelling a treeline opens it (and what Attack Ground is for).
    *
@@ -27913,9 +28907,20 @@ export class SimWorld {
     const hitShare = this.splashHitShare(shooter, aimedCaught ? aimed : undefined, { x: a.aimX, y: a.aimY });
     const ring = (gap: number): number => ringShare(a, gap) * hitShare;
     // What it kills SPLATTERS (the doc comment above) — an artillery rule, not a splash one.
-    const nearest = this.burstRings(p, a, source, a.aimX, a.aimY, hitShare, { splatter: true });
+    const hitsBefore = this.hits.length;
+    const nearest = this.burstRings(p, a, source, a.aimX, a.aimY, hitShare, { splatter: true, aimedId: p.targetId });
+    // ONE shell is ONE boom, where it came down and whoever it caught: the noise is the missile
+    // model's own event, parked in the Death clip it plays there once (DemolisherFireMissile.mdx's
+    // `SNDxMCAT` at frame 0 of Death). Sounded per BODY struck, a shell in a crowd asked for more
+    // copies than the row has files and each cut the last one off, and one on bare ground was
+    // silent. A burst whose weapon has a clang (a map's melee weapon made artillery) keeps those.
+    this.hits = this.hits.filter((h, i) => i < hitsBefore || h.attackerId !== p.sourceId || !!h.weaponSound);
+    if (p.art) this.hits.push({ attackerId: p.sourceId, targetId: 0, weaponSound: "", x: a.aimX, y: a.aimY, missileArt: p.art });
     if (a.targets.includes("tree")) this.shellTrees(a.aimX, a.aimY, outer, (gap) => p.damage * ring(gap));
-    this.applyShellPassives(shooter, a.aimX, a.aimY, p.attackType ?? AttackType.None); // Fragmentation Shards, Burning Oil
+    // Fragmentation Shards, Burning Oil — the shell's, so they land though the shooter has fallen:
+    // Test of Balance's Firehand Gauntlets throw theirs with a dummy on a 2-second timed life,
+    // whose rock is in the air longer than that at range (and used to come down with no fire).
+    this.applyShellPassives(this.spellCasterOf(p), a.aimX, a.aimY, p.attackType ?? AttackType.None);
     // Artillery (Line) — the Glaive Thrower — is BOTH: it bursts, and with Impaling Bolt
     // researched the bolt carries on down the line from whoever it hit (see applySpill).
     if (p.spill && nearest) this.applySpill(p, nearest);
@@ -27939,20 +28944,23 @@ export class SimWorld {
    * shot, to whoever `splashTargs` admits by kind and by allegiance (`splashAdmits`). Shared by
    * the artillery shell (applyAreaSplash) and the splash missile (applyMissileSplash), which
    * differ only in where the centre is, in `skipId` (the unit a homing missile already struck
-   * in full) and in `splatter`. Returns the first hostile body in the full ring, which is
+   * in full), in `splatter` and in `aimedId` (the unit a shell was thrown at, which the list does
+   * not have to name — see applyAreaSplash). Returns the first hostile body in the full ring, which is
    * where an `aline` shot's spill starts.
    */
   private burstRings(
     p: SimProjectile, a: SplashRings, source: SimUnit, x: number, y: number, hitShare: number,
-    opts: { skipId?: number; splatter?: boolean } = {},
+    opts: { skipId?: number; splatter?: boolean; aimedId?: number } = {},
   ): SimUnit | undefined {
     const shooter = this.units.get(p.sourceId);
     let nearest: SimUnit | undefined;
     for (const t of this.units.values()) {
       if (t.id === opts.skipId) continue;
       if (t.hp <= 0 || t.invulnerable || t.hidden || isOffField(t)) continue; // nobody there to hit
-      if (a.targets.length && !a.targets.includes(targetKeyOf(t))) continue;
-      if (!this.splashAdmits(source, t, a.targets)) continue;
+      if (t.id !== opts.aimedId) {
+        if (a.targets.length && !a.targets.includes(targetKeyOf(t))) continue;
+        if (!this.splashAdmits(source, t, a.targets)) continue;
+      }
       const gap = Math.hypot(t.x - x, t.y - y) - t.radius;
       // The outer rings' shares are the SLOT's own — a Mortar Team's "half" ring is 0.4 and
       // its "quarter" ring 0.1. Only a row that states neither takes the names literally.
@@ -28135,15 +29143,22 @@ export class SimWorld {
     if (!p) return;
     this.projectiles.delete(id);
     this.removedProjectiles.push(id);
-    // A spell missile's caster is let go with his LAST missile in the air (missileCasters).
-    if (p.spell && this.missileCasters.has(p.sourceId)) {
-      let flying = false;
-      for (const q of this.projectiles.values()) if (q.spell && q.sourceId === p.sourceId) { flying = true; break; }
-      if (!flying) {
-        this.missileCasters.delete(p.sourceId);
-        this.removedMissileCasters.delete(p.sourceId);
-      }
-    }
+    // A missile's caster is let go with his LAST missile in the air (missileCasters).
+    this.releaseBlowSource(p.sourceId);
+  }
+
+  /** Is anything of this unit's still on its way to hurting somebody: a missile in the air, a
+   *  field on the ground (Burning Oil, Flame Strike), a wave of one that is falling? */
+  private blowsPending(id: number): boolean {
+    for (const q of this.projectiles.values()) if (q.sourceId === id) return true;
+    return this.spellFields.some((f) => f.casterId === id) || this.waveImpacts.some((w) => w.casterId === id);
+  }
+
+  /** Let go of a `missileCasters` entry once nothing of its unit's is left to land. */
+  private releaseBlowSource(id: number): void {
+    if (!this.missileCasters.has(id) || this.blowsPending(id)) return;
+    this.missileCasters.delete(id);
+    this.removedMissileCasters.delete(id);
   }
 
   // Path toward the target; repath only when the target strays from the path
@@ -28281,7 +29296,8 @@ export class SimWorld {
   private chasePoint(u: SimUnit, x: number, y: number): boolean {
     if (u.repathT > 0) return true;
     const drift = Math.max(CHASE_REPATH, ChaseDrift.far * Math.hypot(x - u.x, y - u.y));
-    if (u.moving && Math.hypot(x - u.chaseX, y - u.chaseY) < drift) return true;
+    const [ax, ay] = this.routeAim(u);
+    if (u.moving && Math.hypot(x - ax, y - ay) < drift) return true;
     // A detour already being paid for toward about here: wait for it. A unit that has walked
     // its short route into the trees is standing still, so the rule above lets it re-plan
     // every step — and each re-plan at a leader or a target that had drifted a few units threw
@@ -28390,6 +29406,11 @@ export class SimWorld {
           // toward the drop-off (forming the mine→hall line) whatever side it
           // entered from. `mine` is still a valid object even if just depleted.
           [u.x, u.y] = this.mineApproach(u, mine);
+          // …and facing OUT, for the same reason: it walked in facing the rock, and what it
+          // did about that in the dark is nobody's business. Left on its old heading it would
+          // stand at the mouth turning round on every trip (the propulsion window).
+          u.facing = u.desiredFacing = Math.atan2(u.y - mine.y, u.x - mine.x);
+          snapBody(u);
         }
         // Emerging from the mine with gold: ghost through other units for the
         // whole auto back-and-forth (WC3), until the player takes manual control.
@@ -28877,7 +29898,7 @@ export class SimWorld {
       if (back > 0) this.landDamage(attacker, back, target.id, false);
     }
     if (dealt > 0) this.applyFrostArmorChill(attacker, target); // Frost Armor: the struck shield slows the striker
-    if (dealt > 0) this.applyPulverize(attacker, target); // Tauren passive: chance for a splash
+    if (dealt > 0 && attacker.swingPulverize) this.applyPulverize(attacker, target); // rolled when the swing began (see engage)
     this.applyOrbEffect(attacker, target, orb, dealt, connected); // the one orb this swing carried
     this.applyStrikePassives(attacker, target, w.attackType); // War Club's strikes, Freezing Breath
     this.applyPillage(attacker, target, dealt); // Pillage: gold off a struck enemy building
@@ -28896,18 +29917,31 @@ export class SimWorld {
     this.stashOf(attacker.owner).gold += dealt * this.dataOf(lvl, 0, 0.5);
   }
 
-  /** Pulverize (Tauren passive Awar): dataA% chance that a landed attack also deals dataB
-   *  damage around the struck target — in full inside `War3 "Full Damage Radius"` (DataC,
-   *  250) and HALF between that and `War4 "Half Damage Radius"` (DataD, 350). The outer ring
-   *  used to be dropped altogether (issue #290). Who it reaches is the row's own `targs1 =
-   *  ground,enemy,neutral`, so not a flyer and not a building. */
+  /**
+   * Pulverize (`Awar` — the Tauren's, and `ACpv` on the Sea Giants and the Earth pandaren):
+   * DataA % chance for a swing about to begin, rolled at its START as a crit's is, because the
+   * swing it modifies has a clip of its own (`Animnames=slam`, see swingSlam).
+   *
+   * What it waits on is the ROW's own `Requires` and nothing named here (gatedPassive). In
+   * 1.30.4 that is `[Awar] Requires=Rows`, the Pulverize research; 1.31.0 dropped it ("Tauren now
+   * start with a reduced Pulverize that deals 20 damage", Liquipedia's Pulverize page) and made
+   * the research a second RANK of 60; and `[ACpv]` never had one. Asking for `Rows` by name here
+   * left every un-upgraded Tauren and every creep in the game without the ability.
+   */
+  private rollPulverize(u: SimUnit): boolean {
+    const p = this.gatedPassive(u, "Awar");
+    if (!p) return false;
+    const chance = this.dataOf(p.lvl, 0, 25) / 100; // dataA — % chance
+    return chance > 0 && this.rng() < chance;
+  }
+
+  /** …and the blow that landed: DataB damage around the struck target — in full inside `War3
+   *  "Full Damage Radius"` (DataC, 250) and HALF between that and `War4 "Half Damage Radius"`
+   *  (DataD, 350). The outer ring used to be dropped altogether (issue #290). Who it reaches is
+   *  the row's own `targs1 = ground,enemy,neutral`, so not a flyer and not a building. */
   private applyPulverize(attacker: SimUnit, target: SimUnit): void {
-    const lvl = this.passiveLevelData(attacker, "Awar");
-    // Pulverize is granted by the Pulverize upgrade (Rows, Awar's Requires) — the ability
-    // sits on the Tauren from birth but only splashes once researched.
-    if (!lvl || !this.tech || this.tech.researchLevel(attacker.owner, "Rows") <= 0) return;
-    const chance = this.dataOf(lvl, 0, 25) / 100; // dataA — % chance
-    if (chance <= 0 || this.rng() >= chance) return;
+    const lvl = this.gatedPassive(attacker, "Awar")?.lvl;
+    if (!lvl) return;
     const dmg = this.dataOf(lvl, 1, 60); // dataB — splash damage
     const full = this.dataOf(lvl, 2, 250) || 250; // dataC — Full Damage Radius
     const half = Math.max(full, this.dataOf(lvl, 3, 0)); // dataD — Half Damage Radius
@@ -29227,7 +30261,7 @@ export class SimWorld {
         if (extra > 0) this.landDamage(target, extra, attacker.id, false);
         this.applyBuffInternal(target, {
           kind: "slow", group: "coldarrow", timeLeft: dur || 4,
-          value: this.dataOf(lvl, 1, 0.3), value2: this.dataOf(lvl, 2, 0.3), sourceId: attacker.id, ...this.buffArtOf(def),
+          value: this.dataOf(lvl, 1, 0.3), value2: this.dataOf(lvl, 2, 0.3), sourceId: attacker.id, ...this.buffArtOf(def, orb.rank),
         });
         break;
       }
@@ -29243,7 +30277,7 @@ export class SimWorld {
         // kills, the blow's own arrow (arrowBlow) still raises the minion.
         if (target.hp > 0 && this.blackArrowTakes(target, lvl)) {
           target.blackArrow = { abilityId: def.id, rank: orb.rank, sourceId: attacker.id, owner: attacker.owner, team: attacker.team };
-          this.applyBuffInternal(target, { kind: "mark", group: "blackarrow", timeLeft: dur || 2, sourceId: attacker.id, ...this.buffArtOf(def) });
+          this.applyBuffInternal(target, { kind: "mark", group: "blackarrow", timeLeft: dur || 2, sourceId: attacker.id, ...this.buffArtOf(def, orb.rank) });
         }
         break;
       }
@@ -29260,7 +30294,7 @@ export class SimWorld {
         if (target.hp > 0) {
           this.applyBuffInternal(target, {
             kind: "mark", group: "incinerate", timeLeft: dur || 4, value: 0, value2: stacks,
-            sourceId: attacker.id, ...this.buffArtOf(def),
+            sourceId: attacker.id, ...this.buffArtOf(def, orb.rank),
           });
           target.incinerate = { abilityId: def.id, rank: orb.rank, sourceId: attacker.id };
         }
@@ -29513,9 +30547,10 @@ export class SimWorld {
   /** The persistent models a buff-carrying orb hangs on its victim — its own `buffid1` row's
    *  art, exactly as every other buff resolves it. Never the ability's `Targetart`: for an
    *  orb that field is the model worn by the CARRIER (see orbAttachments). */
-  private buffArtOf(def: AbilityDef, rank = 1): { art?: string; fx?: BuffFx[]; buffId: string } {
+  private buffArtOf(def: AbilityDef, rank?: number): { art?: string; fx?: BuffFx[]; buffId: string; level?: number } {
     const buffId = buffIdOf(def, rank);
-    return def.buffFx?.length ? { art: def.buffArt, fx: def.buffFx, buffId } : { buffId };
+    const level = rank === undefined ? undefined : buffLevel(def, rank); // never a guess: no rank, no "Level:"
+    return def.buffFx?.length ? { art: def.buffArt, fx: def.buffFx, buffId, level } : { buffId, level };
   }
 
   /**
@@ -29652,7 +30687,7 @@ export class SimWorld {
     let blow: DamageBlow | null = null;
     let damageType: number = DamageType.Normal;
     if (this.damageHook) {
-      blow = { target: eventInfo(target), source: attacker ? eventInfo(attacker) : null, amount: rawDamage, attackType, damageType: DAMAGE_TYPE_NORMAL, weaponSound, isAttack: true };
+      blow = { target: eventInfo(target), source: this.blowSource(attackerId), amount: rawDamage, attackType, damageType: DAMAGE_TYPE_NORMAL, weaponSound, isAttack: true };
       this.lastAttackBlow = blow;
       if (!this.raiseDamage("damaging", blow)) return 0;
       rawDamage = blow.amount;
@@ -30074,7 +31109,7 @@ export class SimWorld {
     // re-stamps it without re-testing visibility — because the reveal itself is what's
     // making the attacker visible, and re-testing would refuse to refresh it, leaving the
     // attacker to blink out every second while it kept firing.
-    if (!this.attackReveals.has(key) && this.visibleToTeam(target.team, attacker.x, attacker.y)) return;
+    if (!this.attackReveals.has(key) && this.visibleToTeam(target.team, attacker.x, attacker.y, target.owner)) return;
     this.attackReveals.set(key, {
       x: attacker.x,
       y: attacker.y,
@@ -30332,8 +31367,7 @@ export class SimWorld {
     // an orb's — damage the engine lands as it is, so its "before resistances" is this amount.
     let blow = raised;
     if (this.damageHook && !blow) {
-      const src = attackerId ? this.units.get(attackerId) : undefined;
-      blow = { target: eventInfo(target), source: src ? eventInfo(src) : null, amount, attackType: AttackType.Spells, damageType: 0, weaponSound, isAttack: false };
+      blow = { target: eventInfo(target), source: this.blowSource(attackerId), amount, attackType: AttackType.Spells, damageType: 0, weaponSound, isAttack: false };
       if (!this.raiseDamage("damaging", blow)) return 0;
       amount = blow.amount;
       weaponSound = blow.weaponSound;
@@ -30387,8 +31421,7 @@ export class SimWorld {
     // EVENT_UNIT_DAMAGED: the amount that actually landed (after mana shield), with
     // the source. Captured before the hp subtraction so the target snapshot is live.
     if (this.captureDamage && !this.damageHook) {
-      const src = attackerId ? this.units.get(attackerId) : undefined;
-      this.damageEvents.push({ target: eventInfo(target), source: src ? eventInfo(src) : null, amount });
+      this.damageEvents.push({ target: eventInfo(target), source: this.blowSource(attackerId), amount });
     }
     target.hp -= amount;
     // Dead at the engine's threshold, about 0.405 life, and not at 0 (data/life.ts — Hive
@@ -30702,7 +31735,14 @@ export class SimWorld {
     if (slot < 0) return false;
     const ankh = this.itemAbility(u, "AIrc");
     if (!ankh) return false;
+    const held = u.inventory[slot]!;
     u.inventory[slot] = null; // spent — `uses` 1, `perishable` 1
+    // Spending it IS a use: the game raises EVENT_PLAYER_UNIT_USE_ITEM for the Ankh as the hero
+    // goes down, with the Ankh as GetManipulatedItem — WarChasers' "Player N Reincarnates"
+    // triggers hang their "You have been reincarnated" text and the 8-second vision around the
+    // body off exactly that event, and the Hive's "detecting reincarnation" threads give the
+    // same answer ("Unit - A unit Uses an item" + "Item being manipulated equal to Ankh").
+    this.noteItem(u, held, "use");
     // Its own three columns, through the same window the ability uses: DataA "Delay After
     // Death" 7, DataB "Restored Life" 500, DataC "Restored Mana (-1 for current)".
     this.goDown(u, ankh.def, this.dataOf(ankh.level, 0, 7), this.dataOf(ankh.level, 1, 500), this.dataOf(ankh.level, 2, -1));
@@ -31072,7 +32112,8 @@ export class SimWorld {
     // Artillery attacks splatter and do not leave corpses behind", Liquipedia's Weapon Types).
     // Not a building: a shelled Town Hall still collapses through its own Death clip.
     // …and a body TRANSMUTE melted goes the same way, minus the burst: it turned into the coins
-    // transmuteInternal puts where it stood (issue #204).
+    // transmuteInternal puts where it stood (issue #204). A Banshee's does too, spent on the
+    // body she took (completePossession).
     const melted = this.meltId === u.id;
     const corpseBefore = this.nextCorpseId; // did spawnCorpse below lay one? (unitLeftGame)
     // …and so does a body INCINERATE burned up ("it is incinerated", the ability's Ubertip): it
@@ -31101,7 +32142,6 @@ export class SimWorld {
       this.noteAlert({
         kind: "herodeath", player: u.owner, x: u.x, y: u.y,
         hero: { properName: u.properName, typeId: u.typeId, level: u.level },
-        killer: killer?.isHero ? { properName: killer.properName, typeId: killer.typeId } : undefined,
       });
       this.recordFallenHero(u);
       // …and on the READ-ONLY log a computer player reads (`heroKills`), because the alert above
@@ -31128,6 +32168,9 @@ export class SimWorld {
     // The body goes on seeing while it falls — read off the unit here, one line before it
     // stops existing (issue #126; see revealDyingUnit).
     this.revealDyingUnit(u);
+    // A shot already loosed lands as its shooter's (missileCasters), whatever has become of it.
+    // …and a field he laid burns on as his.
+    if (this.blowsPending(u.id)) this.missileCasters.set(u.id, u);
     this.units.delete(u.id); // Map delete during values() iteration is safe
     this.unitsVersion++; // see unitsInOrder
     this.teleportChannels.delete(u.id); // a caster that leaves mid-teleport takes its channel with it
@@ -33383,9 +34426,12 @@ export class SimWorld {
    *
    *  The trapped hero is taken OFF THE FIELD rather than killed — `vanished`, which is the
    *  same state a Blademaster spends mid-Mirror-Image: hidden, untargetable, unorderable —
-   *  and held by whoever is carrying the gem. Kept on the world rather than on the HeldItem
-   *  so the record survives the item moving between slots, and released the moment the
-   *  carrier dies OR stops carrying a gem (which covers dropping and selling it too). */
+   *  and held by the BEARER, not by the item. The stock gem (`gsou`) is perishable with one
+   *  use, so the press itself uses it up; what holds the soul after that is the bearer's
+   *  `Asou`, "Soul Gem Hero soul-carying ability - remove this to release the soul"
+   *  (ItemAbilityStrings.txt). Orc08 is built on exactly that: its script hands Thrall a
+   *  `soul` item with NO abilities in the spent gem's place, and only re-arms a fresh gem
+   *  once Thrall REVIVES (`Thrall Dead New Gem`) — Grom stays trapped until his bearer dies. */
   private itemSoulGem(u: SimUnit, held: HeldItem, targetId: number): boolean {
     const t = this.units.get(targetId);
     if (!t || !t.isHero || t.hp <= 0 || !this.hostile(u, t) || t.vanished) return false;
@@ -33397,14 +34443,15 @@ export class SimWorld {
     return true;
   }
 
-  /** Let a trapped hero out — when the carrier falls, or stops carrying the gem. */
+  /** Let a trapped hero out — when the bearer falls (or is taken off the map). Not when the
+   *  gem leaves his belt: a used gem is GONE (perishable, one use) and the bearer still holds
+   *  the soul — released on the next tick, Orc08's Grom walked straight back out of it. */
   private tickSoulGems(): void {
     if (!this.soulGems.length) return;
     for (let i = this.soulGems.length - 1; i >= 0; i--) {
       const g = this.soulGems[i];
       const carrier = this.units.get(g.carrierId);
-      const stillHeld = !!carrier && carrier.hp > 0 && carrier.inventory.some((h) => h?.itemId === g.itemId);
-      if (stillHeld) continue;
+      if (carrier && carrier.hp > 0) continue;
       this.soulGems.splice(i, 1);
       const hero = this.units.get(g.heroId);
       if (!hero) continue;
@@ -33928,7 +34975,11 @@ export class SimWorld {
    *  auto-acquire. Beyond plain hostility it must be (a) VISIBLE to the acquirer's
    *  team — WC3 units never aggro a target hidden in the fog of war — and (b) not
    *  an un-triggered neutral-hostile creep camp: you only pull a camp by attacking
-   *  it or walking into its own aggro range, never by an idle unit noticing it. */
+   *  it or walking into its own aggro range, never by an idle unit noticing it.
+   *
+   *  A BUILDING is taken only when there is nobody else: the nearest body in range comes first,
+   *  however much nearer the building stands — the bottom rung of `attackMoveTier`, which is the
+   *  same question asked by an army on the march. */
   private acquireTarget(u: SimUnit, range: number, strikeOnly = false, airOnly = false): SimUnit | null {
     if (u.swarm) return null; // a locust bites what its swarm hands it (tickLocustSwarms)
     // A Gargoyle on PRIORITIZE takes the nearest enemy FLYER in reach before anything on the
@@ -33939,13 +34990,16 @@ export class SimWorld {
     }
     let best: SimUnit | null = null;
     let bestGap = range;
+    let hall: SimUnit | null = null; // the nearest BUILDING, kept for when nothing else is in range
+    let hallGap = range;
     // A siege unit does not pick what it cannot shoot: an enemy inside its minimum range is
     // not a target of its own choosing (deadZone). Read off the primary slot — `minRange` is
     // the unit's, and every slot of the siege four is a thrown one.
     const dz = u.weapon ? this.deadZone(u.weapon) : 0;
     for (const t of this.units.values()) {
       if (t === u) continue;
-      if (distSkip(u, t, bestGap)) continue; // the cheapest thing there is to know — see nearestEnemy
+      if (t.building && best) continue; // outranked already
+      if (distSkip(u, t, t.building ? hallGap : bestGap)) continue; // the cheapest thing there is to know — see nearestEnemy
       if (airOnly && !t.flying) continue;
       if (!this.hostile(u, t)) continue;
       if (t.invulnerable) continue; // invulnerable enemies (goblin merchant, gold mine, Divine Shield, …) aren't attackable (issue #26)
@@ -33959,10 +35013,15 @@ export class SimWorld {
       if (strikeOnly && this.meleeApart(u, t)) continue;
       const gap = Math.hypot(t.x - u.x, t.y - u.y) - u.radius - t.radius;
       if (dz > 0 && gap < dz) continue;
+      if (t.building) {
+        hallGap = gap;
+        hall = t;
+        continue;
+      }
       bestGap = gap;
       best = t;
     }
-    return best;
+    return best ?? hall;
   }
 
   /**
@@ -34005,6 +35064,8 @@ export class SimWorld {
     }
     let best: SimUnit | null = null;
     let bestGap = range;
+    let hall: SimUnit | null = null; // acquireTarget's: a building only when there is nobody else
+    let hallGap = range;
     let assist: SimUnit | null = null;
     let assistGap = assistRange;
     const dz = u.weapon ? this.deadZone(u.weapon) : 0;
@@ -34012,7 +35073,8 @@ export class SimWorld {
       if (t === u) continue;
       // --- the acquire half: acquireTarget's loop body, clause for clause ---
       if (
-        !distSkip(u, t, bestGap) &&
+        !(t.building && best) &&
+        !distSkip(u, t, t.building ? hallGap : bestGap) &&
         this.hostile(u, t) &&
         !t.invulnerable &&
         !t.critterGuise &&
@@ -34023,12 +35085,17 @@ export class SimWorld {
       ) {
         const gap = Math.hypot(t.x - u.x, t.y - u.y) - u.radius - t.radius;
         if (!(dz > 0 && gap < dz)) {
-          bestGap = gap;
-          best = t;
+          if (t.building) {
+            hallGap = gap;
+            hall = t;
+          } else {
+            bestGap = gap;
+            best = t;
+          }
           continue; // the assist half is moot from here on
         }
       }
-      if (best) continue;
+      if (best || hall) continue;
       // --- the assist half: the old assistTarget, clause for clause ---
       if (t.team !== u.team) continue;
       if (t.order !== "attack" || t.targetId === null) continue;
@@ -34041,7 +35108,7 @@ export class SimWorld {
       assistGap = gap;
       assist = enemy;
     }
-    return best ?? assist;
+    return best ?? hall ?? assist;
   }
 
   /** True while a neutral-hostile creep is in its aggroed (fighting) state — it has
@@ -34780,7 +35847,7 @@ export class SimWorld {
     simProfile.begin("sim.world.move.walk.reroute");
     try {
       if (!this.pathAheadBlocked(u)) return;
-      if (this.repathsThisStep >= REPATH_BUDGET_PER_STEP) return; // …next poll, then
+      if (this.repathsThisStep >= REPATH_BUDGET_PER_STEP * this.stepMul) return; // …next poll, then
       this.repathsThisStep++;
       // `pathAheadBlocked` is "bodies have stopped across my route", which is the same event
       // the blocked branch answers a moment later — so it gets the same answer first: MEND
@@ -34988,6 +36055,31 @@ export class SimWorld {
       arrived = pathArrived();
       searchedGoal = pathGoal();
     }
+    // Shut in by our OWN idle units? Warcraft III moves your idle units out of the way of your
+    // other units (makeWay), but makeWay is asked by a unit WALKING into one — and a search
+    // that counts every stopped body as a wall never sends it walking: a hero in a nook whose
+    // only way out is a row of his own idle army is told "no route" and parks for good
+    // (Undead05, Arthas behind two Crypt Fiends, a Necromancer and a Shade). So when the plan
+    // goes nowhere and the ground does connect, plan once more with those bodies lifted —
+    // exactly the ones makeWay may move — and walk it: the first one bumped steps aside.
+    // Only a plan that could not take a single step pays for this, which is rare.
+    let liftedOwn = false;
+    if ((!cells || cells.length <= 1) && !crowdWalls && blocked && this.terrainReachable(u, tx, ty, approach)) {
+      const lifted: SimUnit[] = [];
+      for (const o of this.units.values()) {
+        if (!o.hasReservation || !this.mayMakeWay(o, u)) continue;
+        if (Math.hypot(o.x - u.x, o.y - u.y) > LIFT_OWN_RADIUS) continue;
+        this.grid.release(o.resX, o.resY, o.footprint);
+        lifted.push(o);
+      }
+      if (lifted.length) {
+        cells = findPath(this.grid, start, goal, blocked, first, domain, ring, u.footprint);
+        arrived = pathArrived();
+        searchedGoal = pathGoal();
+        for (const o of lifted) this.grid.reserve(o.resX, o.resY, o.footprint);
+        liftedOwn = !!cells && cells.length > 1;
+      }
+    }
     // A CROWD-AVOIDING search never escalates, because the licence to flood is a proof about
     // the wrong graph. `escalate` reads the static region labels, and those are built on
     // `footprintClear` — terrain and building stamps, with bodies deliberately not in them.
@@ -35023,7 +36115,9 @@ export class SimWorld {
         if (shared) cells = shared;
       }
     }
-    if (mayEscalate && !crowdWalls && this.escalate(u, cells, start, goal, domain, ring, arrived, searchedGoal)) {
+    // (Not a route planned through our own idle units: the detour would be searched with them
+    // standing again, and could only hand back the nook.)
+    if (mayEscalate && !crowdWalls && !liftedOwn && this.escalate(u, cells, start, goal, domain, ring, arrived, searchedGoal)) {
       cells = this.beginDetour(u, tx, ty, approach, start, goal, blocked, domain, ring) ?? cells;
     }
     simProfile.gauge("pathSearch", perfNow() - searchAt);
@@ -35578,28 +36672,47 @@ export class SimWorld {
     return true;
   }
 
+  /** May `o` be asked to step out of `u`'s way (makeWay)? One of `u`'s OWN units, standing idle
+   *  or parked mid-order, and able to walk. Also who pathTo plans THROUGH when nothing else
+   *  gets `u` out of where it stands. */
+  private mayMakeWay(o: SimUnit, u: SimUnit): boolean {
+    // …and a ghosting worker is never what corked us, so it is never asked to move: it
+    // holds no cell, and shuffling a mining Peon out of a doorway it is not standing in
+    // would only take it off its round trip.
+    if (o === u || o.moving || o.building || o.speed <= 0 || o.footprint <= 0 || ghosting(o)) return false;
+    // Only the mover's OWN units make way. Warcraft III shuffles your idle units aside for your
+    // other units and never an ALLY's — which is why an allied body blocks a lane, and why a
+    // team game's base traffic jams on a teammate's idle Footman. Asking the whole team moved
+    // things a map had placed to stand still: on Extreme Candy War an Alliance hero walking out
+    // past its Candy Vault shoved the Candy Mages (Player 11, the same force) off their posts,
+    // one step across the rect `Basic_Movement_Alliance_Middle` watches — and that trigger
+    // orders every Player 11 unit entering it to attack down the middle lane.
+    if (o.owner !== u.owner || o.team !== u.team || o.hp <= 0 || isOffField(o)) return false;
+    return o.waitT > 0 || o.order === "idle"; // otherwise busy with something of its own
+  }
+
   private makeWay(u: SimUnit): void {
     const n = u.footprint;
     if (n <= 0 || u.waypoint >= u.path.length) return;
     const [wx, wy] = u.path[u.waypoint];
     const d = Math.hypot(wx - u.x, wy - u.y);
     if (d < 1e-3) return;
-    // The block we just failed to take: one cell further along the way we were heading.
-    const [bx0, by0] = this.grid.footprintOrigin(u.x + ((wx - u.x) / d) * PATHING_CELL, u.y + ((wy - u.y) / d) * PATHING_CELL, n);
+    // The block we just failed to take: the FIRST block along the way we were heading that is
+    // not the one we hold — which is the block claimStep refused, because a step is a few
+    // world units and the footprint origin changes on whichever axis crosses a cell line
+    // first. It used to be the block a whole cell further on, and on a diagonal heading the
+    // two differ: Kael, a 3×3 body teleported out of the Dalaran cave (HumanX03) a couple of
+    // units inside his cell, failed to take the block one cell WEST of his own while this
+    // looked one cell NORTH-west of it — and the idle Priest standing in the first was "not
+    // in our way", so he was never asked to move and Kael stood under his order for good.
+    const ux = (wx - u.x) / d, uy = (wy - u.y) / d;
+    const [hx0, hy0] = u.hasClaim ? [u.claimX, u.claimY] : this.grid.footprintOrigin(u.x, u.y, n);
+    let bx0 = hx0, by0 = hy0;
+    for (let t = 1; t <= PATHING_CELL * 2 && bx0 === hx0 && by0 === hy0; t++) {
+      [bx0, by0] = this.grid.footprintOrigin(u.x + ux * t, u.y + uy * t, n);
+    }
     for (const o of this.units.values()) {
-      // …and a ghosting worker is never what corked us, so it is never asked to move: it
-      // holds no cell, and shuffling a mining Peon out of a doorway it is not standing in
-      // would only take it off its round trip.
-      if (o === u || o.moving || o.building || o.speed <= 0 || o.footprint <= 0 || ghosting(o)) continue;
-      // Only the mover's OWN units make way. Warcraft III shuffles your idle units aside for your
-      // other units and never an ALLY's — which is why an allied body blocks a lane, and why a
-      // team game's base traffic jams on a teammate's idle Footman. Asking the whole team moved
-      // things a map had placed to stand still: on Extreme Candy War an Alliance hero walking out
-      // past its Candy Vault shoved the Candy Mages (Player 11, the same force) off their posts,
-      // one step across the rect `Basic_Movement_Alliance_Middle` watches — and that trigger
-      // orders every Player 11 unit entering it to attack down the middle lane.
-      if (o.owner !== u.owner || o.team !== u.team || o.hp <= 0 || isOffField(o)) continue;
-      if (!(o.waitT > 0 || o.order === "idle")) continue; // busy with something of its own
+      if (!this.mayMakeWay(o, u)) continue;
       const m = o.footprint;
       const [ox0, oy0] = this.grid.footprintOrigin(o.x, o.y, m);
       if (!(ox0 < bx0 + n && bx0 < ox0 + m && oy0 < by0 + n && by0 < oy0 + m)) continue; // not in our way
@@ -35611,7 +36724,24 @@ export class SimWorld {
       // away from what is coming. Nearest ring still wins a tie, so the shuffle stays small.
       let best: [number, number] | null = null;
       let bestD = -1;
-      for (let r = 1; r <= 2 && !best; r++) {
+      let bestR = 0;
+      // Out to a whole block of its OWN size. The ally still reserves the block it stands on, so
+      // blockClaimable refuses any block overlapping it, and the first ring wholly clear of it
+      // is `m` cells out: two for a 2×2 body, THREE for a 3×3 one (collision 32–47 — a Grunt, a
+      // Raider, every hero), whose rings 1 and 2 all overlap itself. Stopped at two, an idle
+      // 3×3 unit could never make way for anybody: on Orc07 (The Oracle) Thrall's route to the
+      // King's key ran through his own idle Grunt in a lane, and he stood re-planning at its
+      // mouth for the rest of the match.
+      //
+      // …and past that, when every block that close is taken, a few rings FURTHER
+      // (`MAKE_WAY_REACH`), which the ally then WALKS to rather than steps to. A body boxed in by
+      // its own neighbours used to answer "no room" and nobody budged: in Into the Shadow Web
+      // Caverns (UndeadX07a) Arthas stood in a four-cell pocket whose mouth held an idle Crypt
+      // Fiend, itself hemmed in by the second Fiend, the Meat Wagon and the pocket's walls —
+      // the nearest block it could take was FOUR cells out, so Arthas re-planned into its back
+      // for the rest of the match, with open ground a few steps beyond it.
+      const near = Math.max(2, m);
+      for (let r = 1; r <= near + MAKE_WAY_REACH && !best; r++) {
         for (let dy = -r; dy <= r; dy++) {
           for (let dx = -r; dx <= r; dx++) {
             if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
@@ -35621,12 +36751,27 @@ export class SimWorld {
             if (!this.blockClaimable(o, cx0, cy0)) continue;
             const [sx, sy] = this.grid.footprintCenter(cx0 + (m >> 1), cy0 + (m >> 1), m);
             const dist = Math.hypot(sx - u.x, sy - u.y);
-            if (dist > bestD) { bestD = dist; best = [sx, sy]; }
+            if (dist > bestD) { bestD = dist; best = [sx, sy]; bestR = r; }
           }
         }
       }
       if (!best) continue; // boxed in — somebody else may still have room
       const [sx, sy] = best;
+      if (bestR > near) {
+        // A FAR block is past the bodies hemming the ally in, so the straight line to it runs
+        // into them: it is planned like any walk. A WAITING ally (parked mid-order) gets its
+        // own destination back afterwards, as the direct errand below leaves it untouched.
+        const keep = o.order === "idle" ? null : [o.chaseX, o.chaseY, o.chaseHX, o.chaseHY];
+        this.unsettle(o);
+        if (!this.pathTo(o, sx, sy)) {
+          if (o.order === "idle") this.settle(o);
+          continue;
+        }
+        if (keep) [o.chaseX, o.chaseY, o.chaseHX, o.chaseHY] = keep;
+        o.waitT = 0;
+        o.stuckT = 0;
+        return;
+      }
       // Written onto the path directly rather than through pathTo(), so the ally's
       // OWN destination (chaseX/chaseY) survives the errand: it steps out of the way
       // and then carries straight on with the order it was already under.
@@ -35881,6 +37026,8 @@ export class SimWorld {
    *  than in step() because tickMovement is the only pass that spends it, and a counter reset
    *  next to what spends it cannot drift away from it. */
   private repathsThisStep = 0;
+  /** 60 Hz steps per step (tick): 1, or 3 on a phone's 20 Hz sim. Read by the AI's order budget too. */
+  stepMul = 1;
 
   private tickMovement(dt: number): void {
     this.repathsThisStep = 0;
@@ -35910,6 +37057,7 @@ export class SimWorld {
     }
     simProfile.end("sim.world.move.walk.claims");
     for (const u of this.units.values()) {
+      if (u.turnHeld) u.turnHeld = undefined;
       if (!u.moving || !u.path.length) continue; // parked units hold a claim but walk nowhere
       // Still materializing: a raised Skeleton is climbing out of the ground and has no feet
       // to walk on yet. The order switch already skips a `spawning` unit (tickUnits), but an
@@ -35927,6 +37075,8 @@ export class SimWorld {
         continue;
       }
       let budget = u.speed * dt;
+      // A thing with no turn rate (a structure's "-") has no heading to wait for.
+      const propWindow = turnRateOf(u) > 0 ? this.propWindowOf(u) : Infinity;
       let dirX = 0;
       let dirY = 0;
       let blocked = false;
@@ -35950,8 +37100,8 @@ export class SimWorld {
         // parked there for good. The snap goes through claimStep like any other move — a
         // body that has since taken the cell blocks it, exactly as it would the step.
         if (dist <= ARRIVE_EPS) {
-          // A script's propulsion window of 0 holds even this settle: "unable to move at all".
-          if (dist > 0 && u.propWindow !== undefined && u.propWindow <= 0 && u.turnRate > 0) break;
+          // A propulsion window of 0 holds even this settle: "unable to move at all".
+          if (dist > 0 && propWindow <= 0) break;
           if (dist > 0 && !this.claimStep(u, wx, wy)) {
             blocked = true;
             break;
@@ -35961,15 +37111,29 @@ export class SimWorld {
         }
         const ux = dx / dist;
         const uy = dy / dist;
-        // The PROPULSION WINDOW a script set (`SetUnitPropWindow`): the unit walks only while it
-        // faces within that angle of where it is going, and turns on the spot until it does.
-        // jassdoc: "A propulsion window of 0 makes the unit unable to move at all", and one of
-        // 180° (π) "will force it to start moving as soon as the command is given". Only a
-        // SCRIPT's window is enforced: the type's own `propWin` is the default the sim's steering
-        // was tuned without, and laying it over every unit is a change to every walk in the game.
-        if (u.propWindow !== undefined && u.turnRate > 0) {
-          u.desiredFacing = Math.atan2(uy, ux); // …so the turning pass brings it round
-          if (u.propWindow <= 0 || Math.abs(angleDiff(u.facing, u.desiredFacing)) > u.propWindow) break;
+        // The PROPULSION WINDOW (UnitData `propWin`, 60° for most, 30° for siege, 15° for
+        // ships): the unit walks only while it faces within that angle of where it is going, and
+        // turns on the spot until it does — jassdoc on SetUnitPropWindow: it "determines at which
+        // facing angle difference to the target command's location … a unit will begin to move …
+        // or if it will turn without movement". Without it a unit told to go back the way it came
+        // ran backwards at full speed while its body came round, a third of a second to the good
+        // on every reversal. "A propulsion window of 0 makes the unit unable to move at all."
+        //
+        // A leg shorter than a cell is not a heading — it is the settle onto the footprint's
+        // corner, along an arbitrary axis (the same legs the steering below ignores) — so no
+        // unit stops and turns round for one.
+        if (propWindow <= 0) {
+          dirX = ux;
+          dirY = uy;
+          break;
+        }
+        const from = u.waypoint > 0 ? u.path[u.waypoint - 1] : null;
+        const leg = from ? Math.hypot(wx - from[0], wy - from[1]) : dist;
+        if (leg >= PATHING_CELL && Math.abs(angleDiff(u.facing, Math.atan2(uy, ux))) > propWindow) {
+          dirX = ux; // …so the turning pass brings it round
+          dirY = uy;
+          u.turnHeld = true;
+          break;
         }
         const step = Math.min(budget, dist);
         // The tile has to be OURS before we glide onto it (issue #108). claimStep takes the
@@ -36040,7 +37204,7 @@ export class SimWorld {
             // Under the per-step reroute budget too: its own note says it exists for "a
             // hundred units shoved into the same corridor by the same event, all blocked
             // on the same step", and this is that step. A skipped repair is not a lost one.
-            if (this.repathsThisStep < REPATH_BUDGET_PER_STEP) {
+            if (this.repathsThisStep < REPATH_BUDGET_PER_STEP * this.stepMul) {
               this.repathsThisStep++;
               this.repairPath(u);
             }
@@ -36594,6 +37758,10 @@ const ATTACK_KIND_ERRORS: Readonly<Record<string, string>> = {
   item: "Noitem", // "Unable to target items."
 };
 
+/** Every answer `targetKeyOf` can give — the KIND half of a weapon's Targets Allowed
+ *  (`UI\UnitEditorData.txt` [targetList]); the rest of the list is allegiance and state. */
+const WEAPON_KIND_WORDS: ReadonlySet<string> = new Set(["ground", "air", "structure", "ward", "item", "debris", "tree", "wall", "bridge", "decoration"]);
+
 function targetKeyOf(t: SimUnit): string {
   // …and a WEBBED flyer answers to `ground`, because that is where it is. Web's whole point is
   // that it "forces the target to the ground, where it can be attacked by melee units"
@@ -36607,8 +37775,19 @@ function targetKeyOf(t: SimUnit): string {
   return t.targClass || (t.building ? "structure" : t.flying ? "air" : "ground");
 }
 
+/** The turn rate a unit turns BY: its own, or `TURN_RATE_ZERO` for a walker that states 0. Still 0
+ *  for a thing that neither walks nor turns — a structure, a ward: UnitData's "-". */
+function turnRateOf(u: SimUnit): number {
+  if (u.turnRate > 0) return u.turnRate;
+  return u.baseSpeed > 0 && !u.building ? TURN_RATE_ZERO : 0;
+}
+
+/** Radians a second. The editor's value is radians per 0.03 s frame (Dr Super Good, hiveworkshop
+ *  300224), and there is no ceiling on it: his 381.95°/s is how fast the BODY comes round, the top
+ *  speed of orientInterp 0 (sim/orient.ts). Measured off the real client: a unit at 0.6 told to walk
+ *  back the way it came aims 34.4° further round every frame. */
 function turnSpeed(turnRate: number): number {
-  return Math.min(turnRate, TURN_RATE_CAP) / TURN_FRAME;
+  return turnRate / ORIENT_FRAME;
 }
 
 // Rotate `from` toward `to` by at most `maxDelta` radians, shortest direction.
@@ -36616,13 +37795,5 @@ function turnToward(from: number, to: number, maxDelta: number): number {
   const diff = angleDiff(from, to);
   if (Math.abs(diff) <= maxDelta) return to;
   return from + Math.sign(diff) * maxDelta;
-}
-
-// Signed shortest angular distance from `from` to `to`, in (-π, π].
-function angleDiff(from: number, to: number): number {
-  let diff = to - from;
-  while (diff > Math.PI) diff -= 2 * Math.PI;
-  while (diff < -Math.PI) diff += 2 * Math.PI;
-  return diff;
 }
 

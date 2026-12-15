@@ -539,5 +539,129 @@ console.log("an ally shuffled aside by makeWay is reserved where it stands, not 
   check(`without ever standing inside anybody (${overlap ?? "clean"})`, overlap === null);
 }
 
+// A unit shut in by its OWN idle army is not shut in. Undead05 (The Fall of Silvermoon): two
+// Crypt Fiends, a Necromancer and a Shade stood idle in a row across the one way out of the
+// nook Arthas was standing in, and every move order he was given came back "no route" — the
+// search counts a stopped body as a wall, so it never left the nook, and makeWay (which
+// shuffles an idle unit aside) only ever runs for a unit that is already WALKING into one.
+// He stood there under a move order for the rest of the chapter. Warcraft III moves your
+// idle units out of the way of your other units; the plan has to see through them for that
+// to ever be asked.
+console.log("a unit corked in by its own idle units gets them to make way");
+{
+  const grid = gridOf(wallWithGaps(30, [20, 22])); // a four-row gap, rows 20–23
+  const w = new SimWorld(grid, 1);
+  // Two idle bodies of the mover's own fill the gap exactly (2×2 each).
+  const plugs = [addUnit(w, 2, 0, 992, 672), addUnit(w, 3, 0, 992, 736)];
+  w.tick(SIM_DT);
+  check("the plugs stand settled in the gap", plugs.every((p) => p.hasReservation && p.order === "idle"));
+  const u = addUnit(w, 1, 0, 500, 704);
+  w.tick(SIM_DT);
+  w.issueMove(1, 1600, 704);
+  const overlap = runWatched(w, grid, 20);
+  check(`the mover got through (x ${Math.round(u.x)})`, u.x > 1500);
+  check(`…and the plugs only stepped aside (${plugs.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join(" ")})`,
+    plugs.every((p) => Math.hypot(p.x - 992, p.y - 704) < 6 * PATHING_CELL));
+  check(`without ever standing inside anybody (${overlap ?? "clean"})`, overlap === null);
+}
+
+// The same, with 3×3 bodies (collision 32–47: a Grunt, a Raider, every hero) in a corridor only
+// one of them wide. The plug must step a WHOLE block out of the lane — three cells, into the
+// alcove above it — and every block near it overlaps the cells it already reserves. Orc07 (The
+// Oracle): Thrall's route to the King's key ran through his own idle Grunt, which never moved,
+// and Thrall stood re-planning at the corridor mouth for the rest of the match.
+console.log("an idle 3×3 body steps a whole block out of a one-body lane");
+{
+  const flags = new Uint8Array(W * H).fill(PathingFlag.Unwalkable);
+  for (let cy = 20; cy <= 22; cy++) for (let cx = 5; cx < 90; cx++) flags[cy * W + cx] = 0; // the lane
+  for (let cy = 23; cy <= 25; cy++) for (let cx = 40; cx <= 46; cx++) flags[cy * W + cx] = 0; // the alcove
+  const grid = gridOf(flags);
+  const w = new SimWorld(grid, 1);
+  const plug = addUnit(w, 2, 0, 42 * PATHING_CELL + 16, 21 * PATHING_CELL + 16, { radius: 32 });
+  w.tick(SIM_DT);
+  check(`the plug is 3×3 and settled in the lane (fp ${plug.footprint})`, plug.footprint === 3 && plug.hasReservation && plug.order === "idle");
+  const u = addUnit(w, 1, 0, 900, 21 * PATHING_CELL + 16, { radius: 32 });
+  w.tick(SIM_DT);
+  w.issueMove(1, 2400, 21 * PATHING_CELL + 16);
+  const overlap = runWatched(w, grid, 20);
+  check(`the mover got through (x ${Math.round(u.x)})`, u.x > 2300);
+  check(`…the plug stepped into the alcove (${Math.round(plug.x)},${Math.round(plug.y)})`, plug.y > 23 * PATHING_CELL);
+  check(`without ever standing inside anybody (${overlap ?? "clean"})`, overlap === null);
+}
+
+// makeWay asks about the block the step FAILED to take, not a block a whole cell further on.
+// A step is a few world units, so the footprint origin moves on whichever axis crosses a cell
+// line first; on a diagonal heading that is not the block a full cell along it. HumanX03 (The
+// Dungeons of Dalaran): Kael, teleported out of the cave a couple of units inside his cell,
+// set off north-north-west and was refused the block one cell WEST of his own — an idle Priest
+// stood in its corner — while makeWay looked a cell north-west, found nobody in the way, and
+// he stood under his order for the rest of the chapter.
+console.log("a diagonal first step asks the ally in the block it actually failed to take");
+{
+  const grid = gridOf();
+  const w = new SimWorld(grid, 1);
+  const priest = addUnit(w, 2, 0, 38 * PATHING_CELL, 39 * PATHING_CELL); // 2×2, corner of the hero's west block
+  const hero = addUnit(w, 1, 0, 1296, 1296, { radius: 32 });
+  w.tick(SIM_DT);
+  const hx = 40 * PATHING_CELL + 1.9, hy = 40 * PATHING_CELL + 25.5; // where the cave put him
+  w.setUnitPosition(1, hx, hy, true);
+  w.tick(SIM_DT);
+  check(`the hero is 3×3 and stands where he was put (fp ${hero.footprint})`, hero.footprint === 3 && Math.abs(hero.x - hx) < 0.01);
+  check("the priest stands settled and idle", priest.hasReservation && priest.order === "idle");
+  w.issueMove(1, hx - 500, hy + 865);
+  const overlap = runWatched(w, grid, 10);
+  check(`the hero walked away (${Math.round(Math.hypot(hero.x - hx, hero.y - hy))} units)`, Math.hypot(hero.x - hx, hero.y - hy) > 900);
+  check(`…the priest only stepped aside (${Math.round(priest.x)},${Math.round(priest.y)})`, Math.hypot(priest.x - 38 * PATHING_CELL, priest.y - 39 * PATHING_CELL) < 4 * PATHING_CELL);
+  check(`without ever standing inside anybody (${overlap ?? "clean"})`, overlap === null);
+}
+
+// …but only the mover's OWN idle units: an ally's, or an own unit told to HOLD, is still a wall
+// (the corked-gap tests above, and makeWay's own rule).
+console.log("an ally's idle units in the gap are still a wall");
+{
+  const grid = gridOf(wallWithGaps(30, [20, 22]));
+  const w = new SimWorld(grid, 1);
+  addUnit(w, 2, 1, 992, 672, { team: 0 });
+  addUnit(w, 3, 1, 992, 736, { team: 0 });
+  w.tick(SIM_DT);
+  const u = addUnit(w, 1, 0, 500, 704);
+  w.tick(SIM_DT);
+  w.issueMove(1, 1600, 704);
+  run(w, 10);
+  check(`the mover waits on the near side (x ${Math.round(u.x)}, order ${u.order})`, u.x < 960 && u.order === "move");
+}
+
+// …and an ally boxed in by its OWN neighbours still makes way: it walks to the nearest free
+// block a few rings out (MAKE_WAY_REACH). Into the Shadow Web Caverns (UndeadX07a): Arthas
+// (3×3) stood in a four-cell pocket whose mouth held an idle Crypt Fiend (3×3), hemmed in by
+// the second Fiend, the Meat Wagon (4×4) and the pocket's walls. Every block within three cells
+// of the Fiend was taken, so makeWay found "no room", nobody budged, and Arthas re-planned into
+// its back for the rest of the match. The layout below is that pocket, cell for cell.
+console.log("an ally hemmed in by its own neighbours still makes way");
+{
+  const flags = new Uint8Array(W * H);
+  const wall = (x, y) => { flags[y * W + x] = PathingFlag.Unwalkable; };
+  for (let y = 41; y <= 44; y++) for (let x = 30; x <= 55; x++) if (x < 40 || x > 43) wall(x, y); // the pocket's sides
+  for (let y = 45; y <= 46; y++) for (let x = 30; x <= 55; x++) wall(x, y); // …and its back
+  const grid = gridOf(flags);
+  const w = new SimWorld(grid, 1);
+  const at = (ox, oy, n) => grid.footprintCenter(ox + (n >> 1), oy + (n >> 1), n);
+  const [fx, fy] = at(41, 38, 3);
+  const fiend = addUnit(w, 2, 0, fx, fy, { radius: 32 });
+  addUnit(w, 3, 0, ...at(45, 37, 3), { radius: 32 });
+  addUnit(w, 4, 0, ...at(40, 34, 4), { radius: 48 });
+  const [hx, hy] = at(40, 41, 3);
+  const hero = addUnit(w, 1, 0, hx, hy, { radius: 32 });
+  w.tick(SIM_DT);
+  const where = (u) => grid.footprintOrigin(u.x, u.y, u.footprint).join(",");
+  check(`the pocket is laid out as in the chapter (hero ${where(hero)}, fiend ${where(fiend)}, wagon ${where(w.units.get(4))})`,
+    where(hero) === "40,41" && where(fiend) === "41,38" && where(w.units.get(3)) === "45,37" && where(w.units.get(4)) === "40,34");
+  w.issueMove(1, 20 * PATHING_CELL, 20 * PATHING_CELL);
+  const overlap = runWatched(w, grid, 12);
+  check(`the hero walked out of the pocket (${Math.round(Math.hypot(hero.x - hx, hero.y - hy))} units)`, Math.hypot(hero.x - hx, hero.y - hy) > 500);
+  check(`…the fiend made way (${Math.round(fiend.x)},${Math.round(fiend.y)})`, Math.hypot(fiend.x - fx, fiend.y - fy) > PATHING_CELL);
+  check(`without ever standing inside anybody (${overlap ?? "clean"})`, overlap === null);
+}
+
 console.log(failures ? `\npathing: ${failures} check(s) FAILED` : "\npathing: all checks passed");
 process.exit(failures ? 1 : 0);

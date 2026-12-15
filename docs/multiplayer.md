@@ -161,6 +161,12 @@ Three rules it lives by, each of which is a way to lose every game on it:
   ($0.05/GB). Once a link opens, that player's match traffic stops crossing it entirely. A snapshot is ~190 bytes per unit on
   the wire (`tools/sim-wire-test.cjs`: 240 units + 60 projectiles = 45 KB), so at 60 Hz a non-host
   player costs roughly 4–12 Mbit/s — and so does the host's upload, per player.
+- **A room seats up to 24** (`MAX_ROOM_PLAYERS`, `rooms.mjs`) — what a room gets is its host's
+  `maxPlayers`, the map's slots plus the bench. The relay does not mind; the HOST's upload is the
+  limit, since every player gets a payload of their own 20 times a second. Measured with 23 people
+  on Risk Europe (2026-12-14, `?dev&lan=host&peers=23` and node peers): 10 KB a payload while each
+  saw ~55 units (36 Mbit/s for all 22), 44 KB once each saw ~300 (157 Mbit/s), and 134 KB with the
+  whole map revealed (~470 Mbit/s, which never kept up — the backlog grew for as long as it ran).
 
 On the client: `LanLobby.addRelay(url, "official")` (main.ts `lanSession`, once per entry of
 `OFFICIAL_SERVERS`, EU first) watches each as a Servers List row with no ✕, listed first in that
@@ -520,6 +526,16 @@ re-dial used to be all it got, and a two-second dip lost the game.
   world still loading would drop it. **No** is a leave (`abandon`), said to the room now rather
   than left to the hold, so the team learns at once that nobody is coming.
 
+**Which maps can be come back to** (`supportsReconnect`, `src/world/reconnect.ts`; the developer's
+rule): a melee map — the all-random "ATR" ones and the ladder's included, whose script runs the
+whole melee init — and every map Blizzard shipped, known by the signature in the file
+(`world/mapSignature.ts`), so an edited WarChasers is not one. On any other custom map the host
+holds no seat: at zero the player has left, whoever is on their side, and nobody reads "Time to
+reconnect". Their main menu then says "Reconnect is only supported for Melee games." where it would
+have asked, as long as the room is still open on the relay. The ten-second wait and the dropped
+client's own re-dial are the same on every map: that is a wire blinking in a world that is still
+standing, not a return to the game.
+
 What makes the menu prompt possible is that a client's `RejoinSession` carries the MATCH beside
 the token (`match`: the relay URL, the start message, its own peer and the host's), and that the
 session is KEPT when the match ends because the wire could not be got back (`giveUp(…, true)`)
@@ -568,6 +584,91 @@ A LAN client learns all of this from the host's `control`/`allyCommanded` lane. 
 the grants, a full grantor's research, and which of its own units an ally is driving. The
 grantor's bank arrives through the `allies` lane, written into the ledger the client's authority
 prices against.
+
+### The map's screen
+
+A client runs a map's `config()` and `main()` and then never pumps the script again (Phase G), so
+whatever a timer or a trigger draws LATER used to exist on the host's monitor alone: the
+scoreboard, the countdown windows, "The Game will start in 8". The host now works out what each
+other player would be seeing and sends it to them. No relay change and no protocol bump: the
+messages are opaque game-channel ones.
+
+**Whose copy.** In WC3 every machine has its own copy of every board, and a block guarded by
+`if GetLocalPlayer() == p` writes p's alone. [`src/jass/seatScreens.ts`](../src/jass/seatScreens.ts)
+keeps those copies on the host (`rt.screens`): the board in the handle table is what THIS machine
+draws, and another player's copy is made the first time it differs. `writes` is the one place that
+knows who a setter reaches: everybody, the player whose pass it is (`presentationOnly`), or the
+host's player alone (`ownPass`, the host's own pass of such a block). A board native must go
+through it, and read through `asked`. A call whose ARGUMENTS ask
+(`MultiboardDisplay(mb, GetLocalPlayer() == p)`) is run once per player by the interpreter
+(`perSeat`), like the block is.
+
+**What is sent.** [`src/game/mapScreen.ts`](../src/game/mapScreen.ts): `scr`, host to one client,
+holds the PICTURE and never the script's calls. `MapScreens` looks four times a second and sends
+the board's changed cells, the leaderboard when it changed, the timer windows when one came, went
+or drifted (a client counts the seconds down by itself), and the map's frames that changed. A map that
+rewrites the same board every 0.03 s costs nothing. Lines of text are each said once and in order,
+so they leave on the step they were written. `scrreq`, client to host, is a page that came back
+to its seat asking for all of it again; a rejoin does the same.
+
+**What the client draws.** `MapScreenView`, instead of its own script's boards. Folding a board
+with its corner button stays the player's own.
+
+**The map's own frames** (`BlzCreateFrame`: panels, bars, buttons) go the same way. Every setter in
+[`src/compat/frames.ts`](../src/compat/frames.ts) writes the copies `writes` gives it and notes the
+handle as changed (`screens.changed`), since a map holds up to eighteen thousand of them and none
+can be searched for. [`src/compat/frameWire.ts`](../src/compat/frameWire.ts) is both ends:
+`FrameFeed` sends one player what changed on each frame since they were last told, 600 frames to a
+message, and `FrameMirror` builds it up as the same `FrameModel` the drawing reads, under the HOST's
+handles. Templates and art are never sent: a client is told which FDF files to read and takes them
+from its own map and install. Direct Strike's whole screen is 1 MB, once; a click on it is 500 bytes.
+
+**A click on one** is `scrfr`, client to host: the frame and the `FRAMEEVENT`, with the player taken
+from the relay's word and never the message. `mayPress` refuses a frame that player does not have in
+front of them, one that is disabled for them, and an event no trigger asked for; then it is
+`fireFrameEvent` as that player, which is also what a replay records. `BlzSendSyncData` reached in a
+player's pass is sent as THEM: a map's button usually answers through it.
+
+**Which player is watching, kept in a variable.** Half the maps write `set me = GetLocalPlayer()`
+once and compare against that for ever. The JASS interpreter remembers what each other player's
+machine holds in a variable whose value came from that question (`Runtime.seatVars`, `Frame.seats`,
+`Interpreter.keepSeats`); reading one counts as asking, so the block is run per player. An expression
+that DOES something is not worked out again for them, and theirs is then an empty value.
+
+**A LUA map's frames.** Its blocks run once, as the host, so the host's own panels must be told from
+everybody's, and showing one player's panel to another is worse than showing nothing.
+[`src/compat/lua/localFlow.ts`](../src/compat/lua/localFlow.ts) reads off the bytecode which calls
+depend on who is watching, through locals, upvalues, fields, helpers and coroutines. Then
+(`SeatScreens.born`, `decidedHere`, `hideElsewhere`):
+
+- what such a call writes stays on the host's screen, and a frame it shows or makes is WITHHELD:
+  never sent, nor anything that hangs on it, nor its tooltip;
+- frames made at one and the same place in the script, one of which is shown that way, are one per
+  player, and the whole lot is withheld (Risk Europe's Fight Bonus bars);
+- `if GetLocalPlayer() ~= p then Hide(f) end` hides it from the others though the host never runs it;
+- every other frame is everybody's.
+
+**Limits, each known:**
+
+- **A LUA map's per-player panels are the host's alone.** A joined player gets what is shown to
+  everybody and not a panel of their own (Risk Europe: the version label and the ally-colour button,
+  but no Fight Bonus bar). Boards are the host's view for everyone, `DisplayTextToPlayer(
+  GetLocalPlayer(), …)` reaches the host alone, and a click whose handler answers inside
+  `if GetLocalPlayer() == GetTriggerPlayer()` does nothing for a joined player.
+- Two ways the answer can travel in Lua are not followed: a table key worked out at run time, and a
+  value a decided block put in an upvalue (W3Champions' clock, which is everybody's).
+- A Lua map's own marks on the minimap are never sent: it places them by what the HOST can see.
+- A JASS condition that asks AND stores into the map's variables is not run per player.
+- What a script reads off the console (a portrait's hit points) is the host's console.
+- A player who comes back is sent the whole screen again, but what a custom map's own triggers did
+  when they left is not undone.
+- An observer gets the common copy; there is no pass of a `GetLocalPlayer` block for one.
+
+Pinned by [`tools/map-screen-test.cjs`](../tools/map-screen-test.cjs) and the last section of
+[`tools/jass-lua-test.cjs`](../tools/jass-lua-test.cjs). Checked with two real clients on Risk
+Europe (Lua: the 26-row board, its late updates, the countdown, shared and private frames), Survival
+Chaos (JASS: a board per player and a timer window) and Direct Strike (JASS: a draft panel per
+player, and a joined player's reroll).
 
 ## Where we are
 
@@ -1226,7 +1327,8 @@ creeps currently aggro through fog and will stop), so it is last and gets its ow
    per-player in the data model; `mapViewer` picks `this.localPlayer` out of them because the
    renderer renders for the local player. That is the client question, correctly answered —
    the same category as the ~35 `execute(this.localPlayer, …)` calls. Nothing there was
-   client-by-construction.
+   client-by-construction. (What a block guarded by `GetLocalPlayer` writes on a board is the
+   exception, found later: [The map's screen](#the-maps-screen).)
 
    **Still coupled, and Phase E owns it:** `dots` and `creepCamps` iterate `this.entries`, the
    local client's render records. A viewpoint parameter makes them answer *the fog question*
@@ -2061,6 +2163,14 @@ enumerated by body rather than by name.
    stated because it is real:** only the conditions are watched, and a later branch's condition
    that was never reached is unknown rather than assumed.
 
+   **A condition that stores does not fan out, and a pass leaves no variable behind** (added for
+   Survival Chaos Reborn). Asking a condition again for every seat is only right when it is a
+   question. One that writes the map's own globals (`mapStores`; blizzard.j's `bj_` counters are
+   not that) is work, and a compiled map runs its whole start-up that way. And in WC3 each machine
+   has its own copy of the variables, so whatever a pass for seat p assigns is undone when the pass
+   ends (`asSeat`, `noteForUndo`). A `return` in somebody else's pass ends that pass, not our
+   function. A pass that sleeps is its seat only while it runs, not while other threads do.
+
    **The developer's decision on world writes, and it was a third option neither side of the
    original question had.** The entry framed it as enforce-the-contract vs accept-the-risk.
    Sizing the work turned up a better answer: **the HOST's own pass runs exactly as it always
@@ -2079,6 +2189,12 @@ enumerated by body rather than by name.
    Refusal costs nothing at the call site either — every native already writes
    `hooks?.x?.(…) ?? fallback`, so a muzzled entry takes the same path as one the host never
    implemented, and says so once in the console.
+
+   **Only the WRITERS of that table are refused** (added for Mini Dota). The whole key set used to
+   be, lookups included, so in every pass but the host's `IsPlayerAlly` was false, a unit stood at
+   0,0 and an icon had no path: a map that asks before it draws drew the wrong thing for every
+   other player. `worldWriterNames` (game/jassHooks.ts) takes the readers out, and a hook it does
+   not know counts as a writer.
 
    **Two guards that are not obvious and are each pinned by an injection.** The fan-out is
    skipped when `rt.audience !== null` — inside a `forAudience` the runtime has already resolved
@@ -3512,7 +3628,8 @@ rather than an expedition.
      region triggers and victory checks run only on the authority; what they produce
      reaches a client over the wire, which items F7/G1 already built (dialogs and the
      `over`-stamped verdict). Melee loses nothing; a custom map's local presentation now
-     plainly waits on 2e's relay rather than half-running against a wrong world.
+     plainly waits on 2e's relay rather than half-running against a wrong world. (That relay
+     exists now: [The map's screen](#the-maps-screen).)
 
    **Verified live, two windows through the relay:** the client draws its full base, its
    readout says **6 units** — the record store holding exactly its own hall and five
@@ -3599,8 +3716,9 @@ refactor can pass every suite while showing an enemy base through the fog.
   `runMapScript` executes on every machine — that is why `GetLocalPlayer` had to be made
   per-recipient (item 7b). A client that stops simulating has a JASS interpreter still mutating a
   world that no longer exists, so the script's world-writing half must be muzzled on clients, and
-  anything it drives locally then has to arrive over the wire instead. Item F7 is the first
-  instance of exactly that, done for the victory/defeat dialog. The half-populated-record risk in
+  anything it drives locally then has to arrive over the wire instead. Item F7 was the first
+  instance of exactly that, done for the victory/defeat dialog; boards, timer windows and texts
+  followed ([The map's screen](#the-maps-screen)). The half-populated-record risk in
   option 2 is bounded and testable, and sizing it is the first move.
 - **Host input delay.** Handicap the host to the room's median RTT, or accept the advantage in v1?
 - ~~**NAT traversal.**~~ **Done — direct WebRTC links to the host, the relay as signaling and

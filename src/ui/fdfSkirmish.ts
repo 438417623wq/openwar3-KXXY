@@ -1,10 +1,11 @@
 import { MELEE_NORMAL } from "../ai/ids";
+import { soloComputerSeats } from "../ai/plus/customMaps";
 import { computerPlusDefault } from "../data/options";
 import { ADVANCED_OPTIONS_OVERRIDE, OW3_STRINGS } from "../overrides";
 import type { DataSource } from "../vfs/types";
 import { RACES, RACE_LABEL, type Race } from "../data/races";
 import type { MapInfo } from "../world/mapInfo";
-import { PLAYER_COLORS } from "./hud";
+import { SEAT_COLORS } from "./hud";
 import type { FdfFrame } from "./fdf/parser";
 import type { FdfLibrary } from "./fdf/library";
 import { mountFdfScreen, type FdfScreen } from "./fdf/render";
@@ -12,13 +13,13 @@ import { profilePlayerName } from "../data/profiles";
 import { VISIBILITY_ITEMS, mapFlagsOf, visibilityFog, type Visibility } from "../net/advancedOptions";
 import { startsExplored } from "../world/mapKind";
 import { freeColorsFor, swapColors } from "../net/lobbySetup";
-import { OBSERVER_PLAYER, meleeSeat, type Controller, type FogMode, type MeleeConfig, type SlotConfig } from "./lobby";
+import { meleeSeat, observerBase, type Controller, type FogMode, type MeleeConfig, type SlotConfig } from "./lobby";
 import {
-  BLURB_SCROLLBAR_FDF, MapBrowser, adopt, findFrame, layoutInfoPane, nudgeX, nudgeY, num,
+  BLURB_SCROLLBAR_FDF, MapBrowser, adopt, rememberHostedMap, findFrame, layoutInfoPane, nudgeX, nudgeY, num,
   setProp, size, str,
 } from "./mapBrowser";
 import {
-  HANDICAPS, PLAYER_SLOT_FDF, buildSlotRows, dropdownButtonNames, fillForceLabels,
+  HANDICAPS, PLAYER_SLOT_FDF, adoptSlotRows, dropdownButtonNames, fillForceLabels,
   forceGroups, labelOf, slotOption, slotOptionValue, slotOptionsFor, teamOptions, type Group,
 } from "./playerSlots";
 import { widescreen } from "./widescreen";
@@ -72,7 +73,7 @@ interface Slot {
   team: number;
   handicap: number;
   /**
-   * The colour the seat plays in — a PLAYER_COLORS index (ui/hud.ts), and the match's
+   * The colour the seat plays in — a SEAT_COLORS index (ui/hud.ts), and the match's
    * `SetPlayerColor` for this slot through `SlotConfig.color`.
    *
    * Opens on the slot's own index, which is WC3's default (player 6 is green because it is
@@ -93,7 +94,7 @@ export async function mountSkirmish(
   maps: Map<string, File>,
   h: SkirmishHandlers,
 ): Promise<FdfScreen> {
-  const browser = new MapBrowser(vfs, maps);
+  const browser = new MapBrowser(vfs, maps, container);
 
   // Screen state. The FDF screen rebuilds its DOM on every resize, so this — not the DOM —
   // is the source of truth; `onBuild` re-fills the widgets from it each time. The map list
@@ -174,6 +175,10 @@ export async function mountSkirmish(
     observerMode: false,
   };
 
+  /** What the Computer+ switch said before a map turned it on by itself (`soloComputerSeats`), to
+   *  put back when another map is picked; null while the switch is the player's own. */
+  let plusBefore: boolean | null = null;
+
   /** A map was picked (or its folder finished reading): reseat the player rows on it. */
   let lastInfo: MapInfo | undefined;
   browser.onChange = () => {
@@ -206,10 +211,31 @@ export async function mountSkirmish(
         color: s.id,
         locked: s.controller === "computer",
       }));
+      // Mini Dota opens as a three-a-side against Computer+ (Normal), ready to start. The switch
+      // is the whole match's, so it comes on with the seats and goes back with the next map.
+      const computers = soloComputerSeats(info.classification, new Set(slots.filter(isSeated).map((s) => s.id)));
+      if (computers) {
+        for (const s of slots) if (computers.has(s.id)) s.controller = "computer";
+        plusBefore ??= advanced.computerPlus;
+        advanced.computerPlus = true;
+      } else if (plusBefore !== null) {
+        advanced.computerPlus = plusBefore;
+        plusBefore = null;
+      }
       groups = forceGroups(info, slots.map((s) => s.id));
+    } else {
+      // Nothing picked: the folder is still being read, or the picked map was just deleted off the
+      // list — and its seats go with it.
+      slots = [];
+      groups = [];
+      maxSlots = 0;
     }
     // The whole screen is rebuilt: the rows and their headings are frames, and there are now
-    // a different number of them. (MapBrowser saves the list's scroll across this.)
+    // a different number of them. (MapBrowser saves the list's scroll across this.) The player
+    // rows are another map's now, so they start from the top rather than where the last one's
+    // were left — a rebuild otherwise keeps its place (ui/fdf/render.ts `scrollAt`).
+    const rows = screen.element.querySelector('[data-frame="TeamSetupPanel"] > .fdf-scroll-view');
+    if (rows) rows.scrollTop = 0;
     screen.relayout();
   };
   browser.onActivate = () => start();
@@ -278,6 +304,7 @@ export async function mountSkirmish(
     const picked = browser.selected;
     if (!picked || browser.busy) return;
     const fog = visibilityFog(advanced.visibility, startsExplored(picked.info.classification.flags));
+    rememberHostedMap(picked.path);
     h.onStart(picked.file, picked.info, toConfig(slots, picked.info, {
       fog,
       mapFlags: mapFlagsOf(advanced, fog),
@@ -290,7 +317,7 @@ export async function mountSkirmish(
   const dispose = screen.dispose.bind(screen);
   screen.dispose = (): void => { browser.dispose(); dispose(); };
 
-  void browser.refresh();
+  void browser.openInitial(); // native map scan/refresh, then the last map started or hosted, if any
 
   return screen;
 
@@ -373,12 +400,12 @@ export async function mountSkirmish(
         // on this screen), so it is live on any seated row; picking a colour an empty row
         // holds swaps the two, which re-fills every row's menu and swatch.
         const free = freeColorsFor(slots, i, isSeated);
-        colour.setOptions(free.map((c) => ({ value: PLAYER_COLORS[c], label: `Player ${c + 1}` })));
-        colour.value = PLAYER_COLORS[slot.color % PLAYER_COLORS.length];
+        colour.setOptions(free.map((c) => ({ value: SEAT_COLORS[c], label: `Player ${c + 1}` })));
+        colour.value = SEAT_COLORS[slot.color % SEAT_COLORS.length];
         colour.onChange = (v) => {
           // Validated at the pick, not only in the menu: a colour another SEATED row wears
           // by now is refused (swapColors answers null) and the row keeps the colour it had.
-          const next = swapColors(slots, i, PLAYER_COLORS.indexOf(v), isSeated);
+          const next = swapColors(slots, i, SEAT_COLORS.indexOf(v), isSeated);
           if (!next) return false;
           slots = next;
           fill(s);
@@ -440,7 +467,7 @@ export async function mountSkirmish(
     const plus = s.checkBox("ComputerPlusCheckBox");
     if (plus) {
       plus.checked = advanced.computerPlus;
-      plus.onChange = (on) => { advanced.computerPlus = on; fill(s); };
+      plus.onChange = (on) => { advanced.computerPlus = on; plusBefore = null; fill(s); };
     }
     const observer = s.checkBox("ObserverModeCheckBox");
     if (observer) {
@@ -477,9 +504,10 @@ function buildSkirmishRoot(lib: FdfLibrary, groups: Group[]): FdfFrame {
     adopt(root, "AdvancedOptionsPaneContainer", [advanced]);
   }
 
-  // The player rows, stacked down the team-setup frame under the map's own force headings
-  // (ui/playerSlots.ts — the LAN game lobby builds the same rows out of the same file).
-  adopt(root, "TeamSetupContainer", buildSlotRows(lib, groups, "TeamSetupContainer"));
+  // The player rows, stacked down the team-setup frame under the map's own force headings and
+  // scrolling when there are more than fit (ui/playerSlots.ts — the LAN game lobby builds the
+  // same rows out of the same file).
+  adoptSlotRows(root, lib, groups, "TeamSetupContainer");
 
   // The right-hand chrome is a 3D model (render/menuScene.ts) stretched to frame a 16:9
   // screen, so its two panels sit a little left of where Skirmish.fdf's 4:3 anchors put
@@ -604,7 +632,7 @@ function toConfig(
     forces: info.forces.map((f) => ({ allied: f.allied, sharedVision: f.sharedVision })),
     seed: 1 + Math.floor(Math.random() * 2147483645),
     // Advanced Options → Observer Mode: nobody in `playing` is us, so the match is told which
-    // seat this machine watches from — one that is nobody's (ui/lobby.ts OBSERVER_PLAYER).
-    ...(opts.observer ? { observer: true, localPlayer: OBSERVER_PLAYER } : {}),
+    // seat this machine watches from — one that is nobody's (ui/lobby.ts observerBase).
+    ...(opts.observer ? { observer: true, localPlayer: observerBase(playing) } : {}),
   };
 }

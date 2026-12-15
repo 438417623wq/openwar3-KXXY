@@ -8,6 +8,7 @@ import type { TechRegistry } from "../data/techtree";
 import type { UpgradeRegistry } from "../data/upgrades";
 import type { Command } from "./commands";
 import { ApmMeter } from "./apm";
+import { mineAsUnit } from "./jassHooks";
 import { engineFoodCeiling, gameNum, heroReviveCost, upgradeCost, type ReviveMode } from "../data/gameplayConstants";
 
 // The authority half of the bridge (docs/multiplayer.md Phase B): the questions whose
@@ -375,6 +376,10 @@ export class Authority {
       // that says "this widget is a destructable" (RtsController.addDestructible); the local
       // player's own right-click already routes this way, and this is the same rule for a
       // trigger's `IssueTargetOrder(u, "smart", …)` and for a networked command.
+      // smart at a friendly HOLD boards it, as the same right-click does ("smart" IS the
+      // right-click: ORDER_IDS.smart). Risk Europe's Auto-Load sends every soldier near the ship
+      // that way, and a follow left them all standing beside it.
+      else if (s === "smart" && u && t && t.garrisonCap > 0 && this.sim.issueGarrison(unitId, targetId)) ok = true;
       else if (u && t?.targetKey) ok = this.sim.issueAttack(unitId, targetId, true, true, true);
       else if (u && t) ok = this.sim.hostile(u, t) ? this.sim.issueAttack(unitId, targetId, false, true, true) : this.sim.issueFollow(unitId, targetId);
     } else {
@@ -410,8 +415,9 @@ export class Authority {
    * (`IssueTargetDestructableOrder(u, "harvest", tree)`; a gate or a crate has a stand-in unit
    * and goes through `issueUnitOrder`). A tree is known to the sim only by where it stands, so
    * the .doo record's own spot is what finds it. `smart` and `harvest` gather, as a worker's
-   * right-click does; `attack` swings the weapon at it (SimWorld.issueAttackTree). Each is the
-   * sim's own judgement of who may — a Footman told to harvest answers false.
+   * right-click does; `attack` swings the weapon at it (SimWorld.issueAttackTree) or, for a
+   * siege unit, shells it (SimWorld.issueAttackGround with the tree's id). Each is the sim's own
+   * judgement of who may — a Footman told to harvest answers false.
    */
   issueTreeOrder(unitId: number, orderId: number, order: string, x: number, y: number): boolean {
     const s = order || orderIdToString(orderId);
@@ -421,7 +427,21 @@ export class Authority {
     if (!tree) return false;
     let ok = false;
     if (s === "smart" || s === "harvest") ok = this.sim.issueHarvest(unitId, "lumber", tree.id);
-    else if (s === "attack") ok = this.sim.issueAttackTree(unitId, tree.id);
+    else if (s === "attack") {
+      ok = this.sim.issueAttackTree(unitId, tree.id);
+      // …or SHELLS it, as the player's Attack on a trunk does (RtsController.attackTreeAt): the
+      // siege units name `tree` in their ARTILLERY slot (`[umtw] targs1 = ground,debris,tree,
+      // wall,item,ward`), and a shot at a tree is Attack Ground at the trunk, over when the tree
+      // is. Undead03's opening is three Meat Wagons told `IssueTargetDestructableOrder(…,
+      // "attack", gg_dest_LTlt_0203)` — the tree whose death fells the rest of the wall around
+      // Arthas's camp; refused, the camp stayed sealed and the chapter could not be played.
+      const u = this.sim.units.get(unitId);
+      if (!ok && u && this.sim.groundWeapon(u)?.targets.includes("tree")) {
+        const ground = this.sim.issueAttackGround(unitId, tree.x, tree.y, tree.id);
+        if (ground) this.sim.noteOrder(unitId, orderId, "target", tree.x, tree.y, 0, 0, tree.id);
+        return ground;
+      }
+    }
     if (ok) this.sim.noteOrder(unitId, orderId, "target", tree.x, tree.y, 0, 0, tree.id);
     return ok;
   }
@@ -443,7 +463,7 @@ export class Authority {
     if (!mine) return false;
     let ok = false;
     if (s === "smart" || s === "harvest") ok = this.sim.issueHarvest(unitId, "gold", mine.id);
-    if (ok) this.sim.noteOrder(unitId, orderId, "target", mine.x, mine.y, 0);
+    if (ok) this.sim.noteOrder(unitId, orderId, "target", mine.x, mine.y, mineAsUnit(mine));
     return ok;
   }
 
@@ -527,7 +547,13 @@ export class Authority {
     // `dispatch`, not `execute`: the gates are wanted, the bookkeeping is not — a script's
     // purchase is an effect of the authoritative sim, not a command anybody sent (see
     // issueUnitOrder), so it is neither an action for the APM meter nor an applied input.
-    if (this.registry.get(code)) return this.dispatch(player, { c: "train", buildingId: unitId, unitId: code });
+    if (this.registry.get(code)) {
+      // A unit type a BUILDING turns into is its upgrade, and the order is the same one: 'hkee'
+      // to a Town Hall. Survival Chaos gives a player who picked no bonus a random one this way.
+      const from = this.sim.units.get(unitId);
+      if (from && this.tech.upgradesTo(from.typeId).includes(code)) return this.dispatch(player, { c: "upgradebuilding", buildingId: unitId, toTypeId: code });
+      return this.dispatch(player, { c: "train", buildingId: unitId, unitId: code });
+    }
     if (this.upgrades.get(code)) return this.dispatch(player, { c: "research", buildingId: unitId, upgradeId: code });
     return this.dispatch(player, { c: "buyitem", shopId: unitId, itemId: code });
   }
@@ -835,6 +861,30 @@ export class Authority {
       case "stop":
         this.sim.noteOrder(id, ORDER_IDS.stop, "immediate", 0, 0, 0);
         break;
+      // Gathering is `smart`, the right-click's order, aimed at the mine or the tree: the Gather
+      // button's own `harvest` (852018) leaves through this same command and reads the same.
+      // Never announced, a worker sent to a mine was an order no trigger heard: W3Champions'
+      // worker count listens for exactly this, and never showed.
+      case "harvest": {
+        const mine = o.res === "gold" ? this.sim.mines.get(o.nodeId) : undefined;
+        const tree = o.res === "lumber" ? this.sim.trees.get(o.nodeId) : undefined;
+        if (mine) this.sim.noteOrder(id, ORDER_IDS.smart, "target", mine.x, mine.y, mineAsUnit(mine));
+        else if (tree) this.sim.noteOrder(id, ORDER_IDS.smart, "target", tree.x, tree.y, 0, 0, tree.id);
+        break;
+      }
+      case "attacktree": {
+        const tree = this.sim.trees.get(o.treeId);
+        if (tree) this.sim.noteOrder(id, ORDER_IDS.attack, "target", tree.x, tree.y, 0, 0, tree.id);
+        break;
+      }
+      case "attackitem":
+        this.sim.noteOrder(id, ORDER_IDS.attack, "target", 0, 0, 0, o.itemId);
+        break;
+      case "returnresources":
+        // A right-click on a depot names it; the button names nothing.
+        if (o.depotId) this.sim.noteOrder(id, ORDER_IDS.smart, "target", 0, 0, o.depotId);
+        else this.sim.noteOrder(id, orderStringToId("returnresources"), "immediate", 0, 0, 0);
+        break;
     }
   }
 
@@ -937,6 +987,12 @@ export class Authority {
       case "follow":
         return ORDER_IDS.move;
       case "attack":
+        // A fight the unit picked up BY ITSELF is not an order, and reads 0 like the idling it
+        // came out of. Wave maps are written on it: Test of Balance walks its whole enemy side
+        // every 2 s and sends in whoever's current order is OrderId("") (`Trig_Order_Creeps_Obelisk`).
+        // Answered "attack", an enemy that had stopped at the pillar and turned on it was skipped for
+        // good. Read off that script, not measured.
+        return u.attackOrdered ? ORDER_IDS.attack : 0;
       case "attackmove":
         return ORDER_IDS.attack;
       case "patrol":
@@ -1044,13 +1100,19 @@ export class Authority {
         // at all — pressing one must not throw away what the unit was told to do next.
         if (cmd.queued) return this.applyOrder(player, cmd.unitId, { kind: "cast", code: cmd.code, targetId: cmd.targetId, x: cmd.x, y: cmd.y, itemId: cmd.itemId }, true);
         else {
-          const ok = this.sim.issueCast(cmd.unitId, cmd.code, cmd.targetId, cmd.x, cmd.y, false, cmd.itemId ?? 0);
+          const before = this.sim.units.get(cmd.unitId)?.pendingCast;
+          // A press during another spell's wind-up is KEPT for a person (SimWorld.keepCast). A
+          // computer looks again in a moment and decides on what it sees then.
+          const ok = this.sim.issueCast(cmd.unitId, cmd.code, cmd.targetId, cmd.x, cmd.y, false, cmd.itemId ?? 0, !this.sim.computerPlayers.has(player));
           if (ok) this.noteCastOrder(cmd.unitId, cmd.code, cmd.targetId, cmd.x, cmd.y);
           // An unqueued cast REPLACES what the unit was told to do next, exactly as an unqueued
           // move does — but only when it actually became the unit's order. That test is what
           // keeps an immediate ability out of it: Avatar and Uproot never touch `order`, and a
-          // hero who buffs himself mid-route must not lose the rest of his route for it.
-          if (ok && this.sim.units.get(cmd.unitId)?.order === "cast") this.sim.clearQueue(cmd.unitId);
+          // hero who buffs himself mid-route must not lose the rest of his route for it. A cast
+          // that was already running is not this press's either: the same buff pressed in the
+          // middle of a spell, or a spell kept for after it, leaves the queue as it is.
+          const now = this.sim.units.get(cmd.unitId);
+          if (ok && now?.order === "cast" && now.pendingCast !== before) this.sim.clearQueue(cmd.unitId);
           return ok;
         }
       case "garrison":
@@ -1226,12 +1288,14 @@ export class Authority {
       }
       case "train": {
         const b = this.sim.units.get(cmd.buildingId);
-        if (!b?.building || b.hp <= 0) return false;
+        // …or a SHOP that is a unit rather than a building (SimWorld.enqueueTrain): it trains
+        // nothing, so only a sale can reach it — `isSold` below refuses anything else.
+        if (!b || b.hp <= 0 || (!b.building && !this.sim.isShopUnit(cmd.buildingId))) return false;
         // A building still going up produces nothing — the same guard `revive` makes, and for
         // the same reason. It has always been reachable over the wire, and it became reachable
         // from the card the moment a train click started going to the WHOLE selected sub-group
         // (MapViewerScene.trainUnit): a finished Barracks and a half-built one group together.
-        if (b.building.constructionLeft > 0) return false;
+        if ((b.building?.constructionLeft ?? 0) > 0) return false;
         // A SHOP is deliberately exempt from ownership — a Tavern is Neutral Passive, so
         // nobody owns the building you hire your first hero from. Anything else must be
         // yours. (Same carve-out the command card makes for a foreign shop.) The exemption
@@ -1249,7 +1313,7 @@ export class Authority {
         // SOLD = on its `Sellunits` list, or on its shelf because a script stocked it there
         // (AddUnitToStock — SimWorld.stockedUnits), which no object-data list records.
         const isSold = this.tech.get(b.typeId).sellunits.includes(cmd.unitId) || this.sim.shopStockInfo(cmd.buildingId, cmd.unitId)?.kind === "unit";
-        if (!isSold && !this.tech.trains(b.typeId).includes(cmd.unitId)) return false;
+        if (!isSold && (!b.building || !this.tech.trains(b.typeId).includes(cmd.unitId))) return false;
         if (this.sim.queueFull(cmd.buildingId)) return false; // 7-deep — before charging
         // WC3's hero rules — BOTH of which are tech caps a script sets, not engine law
         // (issue #127). Blizzard.j's MeleeStartingHeroLimit is the only thing in the game that
@@ -1294,7 +1358,7 @@ export class Authority {
         // job stands at the head with its bar at 0 and the player is told then (SimWorld.
         // foodStalls). A HIRE has no later turn at all (SHOP_HIRE_TIME = 0), so for it this is
         // the only test there is, queue or no queue.
-        if (isSold || b.building.queue.length === 0) {
+        if (isSold || !b.building?.queue.length) {
           const food = this.foodFor(payer);
           if (def.foodUsed > 0 && food.used + def.foodUsed > food.made) return false;
         }
@@ -1506,11 +1570,22 @@ export class Authority {
         // Both ends gated: the transport is the one being ordered, and the passenger is
         // ordered too (it walks to meet it) — an ally's Footman is not yours to send anywhere,
         // however friendly the hold's `targs` call it.
-        return this.commands(player, cmd.transportId) && this.commands(player, cmd.unitId) && this.sim.issueLoad(cmd.transportId, cmd.unitId);
+        //
+        // All three are ORDERS a map's triggers hear, under the engine's own numbers: 852046
+        // "load" and 852047 "unload" aimed at the passenger, 852048 "unloadall" at the point
+        // (UI\TriggerData.txt: UnitOrderUnload is a unit-target order, UnitOrderUnloadAll a
+        // point one). Risk Europe remembers the ship's load and unload targets from them.
+        if (!this.commands(player, cmd.transportId) || !this.commands(player, cmd.unitId) || !this.sim.issueLoad(cmd.transportId, cmd.unitId)) return false;
+        this.sim.noteOrder(cmd.transportId, orderStringToId("load"), "target", 0, 0, cmd.unitId);
+        return true;
       case "unloadone":
-        return this.commands(player, cmd.buildingId) && this.sim.unloadOne(cmd.buildingId, cmd.unitId);
+        if (!this.commands(player, cmd.buildingId) || !this.sim.issueUnloadOne(cmd.buildingId, cmd.unitId)) return false;
+        this.sim.noteOrder(cmd.buildingId, orderStringToId("unload"), "target", 0, 0, cmd.unitId);
+        return true;
       case "unloadat":
-        return this.commands(player, cmd.unitId) && this.sim.issueUnloadAt(cmd.unitId, cmd.x, cmd.y);
+        if (!this.commands(player, cmd.unitId) || !this.sim.issueUnloadAt(cmd.unitId, cmd.x, cmd.y)) return false;
+        this.sim.noteOrder(cmd.unitId, orderStringToId("unloadall"), "point", cmd.x, cmd.y, 0);
+        return true;
       case "buyitem": {
         // No ownership gate ON PURPOSE — a Goblin Merchant is Neutral Passive and an ally's
         // Vault is shoppable (Aall). Who may buy is `purchaseItem`'s own judgement: it checks

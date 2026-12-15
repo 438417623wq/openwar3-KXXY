@@ -23,6 +23,7 @@
 // 31 of its script-created records match a .doo record position for position.
 
 import { intToRawcode, rawcodeToInt } from "../lexer";
+import { destructableLifeDead } from "../../data/life";
 import { evalBoolExpr, type BoolExpr, type DestructableSnapshot, type NativeCtx, type RectObj, type Runtime } from "../runtime";
 import { asInt, asNum, asStr, jBool, jHandle, jInt, JNULL, jReal, jStr, truthy, type JassValue } from "../values";
 
@@ -40,6 +41,8 @@ export interface JassDestructable {
   life: number;
   maxLife: number;
   invulnerable?: boolean;
+  /** Set by SetDestructableOccluderHeight; until then the type's own `occH` answers. */
+  occluderHeight?: number;
 }
 
 const dest = (c: NativeCtx, v: JassValue): JassDestructable | undefined => c.rt.data<JassDestructable>(v);
@@ -144,11 +147,22 @@ export function registerDestructableNatives(rt: Runtime): void {
     }
     return JNULL;
   });
+  // A RESURRECT always resurrects. The World Editor's GUI action writes its life as "Max life of
+  // (Last created destructible)", and a destructible the map PLACED was never "created" through a
+  // BJ call — bj_lastCreatedDestructable is null, GetDestructableMaxLife(null) is 0, and the life
+  // the native is handed is 0. Blizzard's own chapters lean on that being a revive: Orc07's
+  // Spectral Bridge (gg_dest_DTsb_0099, the only way to the Oracle), Orc05's trees, NightElfX01's
+  // and UndeadX07a/b/c's platforms and gates — all `GetDestructableMaxLife(GetLastCreatedDestructable())`
+  // on a map that made none. Taken at its word, the bridge stayed dead and The Oracle could not
+  // be won. What life a dead-on-arrival value comes back with is not documented anywhere we have;
+  // the type's full life is OUR reading (the GUI author's evident intent), not a measured one.
   def(rt, "DestructableRestoreLife", (c, a) => {
     const d = dest(c, a[0]);
     if (d) {
-      d.life = asNum(a[1]);
-      if (d.mapId > 0) c.rt.hooks?.restoreDestructable?.(d.mapId, asNum(a[1]), truthy(a[2]));
+      const asked = asNum(a[1]);
+      const life = destructableLifeDead(asked) ? info(c, d)?.maxLife ?? d.maxLife ?? asked : asked;
+      d.life = life;
+      if (d.mapId > 0) c.rt.hooks?.restoreDestructable?.(d.mapId, life, truthy(a[2]));
     }
     return JNULL;
   });
@@ -198,9 +212,21 @@ export function registerDestructableNatives(rt: Runtime): void {
     return JNULL;
   });
   // Occluder height is the "how tall is this for line-of-sight" knob a gate toggles with its
-  // state. We have no per-destructible LOS blocker, so it is accepted and reported back.
-  def(rt, "SetDestructableOccluderHeight", () => JNULL);
-  def(rt, "GetDestructableOccluderHeight", () => jReal(0));
+  // state. We have no per-destructible LOS blocker, but the number is STATE a script reads
+  // back: blizzard.j keeps an ELEVATOR's level in it (ChangeElevatorHeight sets
+  // `bj_CLIFFHEIGHT*(level-1)`, GetElevatorHeight reads `1 + occH / bj_CLIFFHEIGHT`). Answering
+  // 0 put every lift at level 1 for good — UndeadX07c's elevator grid re-rolls its heights every
+  // 5 s and opens the walls between lifts on equal levels, and with every lift "at 1" the grid
+  // never opened a way across. Before a script sets one, the type's `occH` answers.
+  def(rt, "SetDestructableOccluderHeight", (c, a) => {
+    const d = dest(c, a[0]);
+    if (d) d.occluderHeight = asNum(a[1]);
+    return JNULL;
+  });
+  def(rt, "GetDestructableOccluderHeight", (c, a) => {
+    const d = dest(c, a[0]);
+    return jReal(d?.occluderHeight ?? info(c, d)?.occH ?? 0);
+  });
 
   // --- identity -------------------------------------------------------------
   def(rt, "GetDestructableTypeId", (c, a) => jInt(rawcodeToInt(dest(c, a[0])?.typeId ?? "\0\0\0\0")));

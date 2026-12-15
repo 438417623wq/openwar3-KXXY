@@ -150,6 +150,24 @@ function burst(splashTargets, ally = true) {
   check("a row that SAYS enemy still spares the shooter's side", foe.hp < 1000 && friend.hp === 1000, `friend hp ${friend.hp}`);
 }
 
+// Test of Balance: the Sacred Pillar is `targType` ward, and its Glaive Thrower may aim at wards
+// (`targs1`) while its burst names only `debris,ground,wall`. Ten shells, no damage.
+console.log("\nTHE AIM: splashTargs says who ELSE is caught, not whether the aimed body is");
+{
+  const w = new SimWorld(grid(), 2);
+  const gun = addUnit(w, 1, 0, 1000, 1000, mortar({ splashTargets: ["debris", "ground", "wall"] }));
+  const pillar = addUnit(w, 2, 1, 1600, 1000, []);
+  const nearby = addUnit(w, 3, 1, 1640, 1000, []);
+  const footman = addUnit(w, 4, 1, 1600, 1040, []);
+  pillar.targClass = nearby.targClass = "ward";
+  w.issueOrder(gun.id, { kind: "attack", targetId: pillar.id, force: true });
+  let launched = false;
+  run(w, 600, () => launched && w.projectiles.size === 0, (w) => { if (w.projectiles.size) launched = true; });
+  check("a ward the shell was aimed at is hit, though the burst names no ward", pillar.hp < 1000, `hp ${pillar.hp}`);
+  check("…a ward that only stood beside it is not", nearby.hp === 1000, `hp ${nearby.hp}`);
+  check("…and what the burst does name is", footman.hp < 1000 && footman.hp > pillar.hp, `hp ${footman.hp}`);
+}
+
 console.log("\nSPLATTER: what a burst kills leaves no corpse");
 {
   const w = new SimWorld(grid(), 2);
@@ -235,6 +253,29 @@ console.log("\nATTACK GROUND: shells a spot until told otherwise");
   check("the tree came down", !w.trees.has(tree.id));
   check("…and the order ended with it", m.order !== "attackground", m.order);
   check("the burst's outer ring hurt the tree beside it and left it standing", w.trees.has(near.id) && near.hp < 80, `hp ${near.hp}`);
+}
+
+{
+  // …and a SCRIPT's attack on a tree reaches the same order: IssueTargetDestructableOrder(…,
+  // "attack", tree) lands in Authority.issueTreeOrder, which used to try only the MELEE swing
+  // (issueAttackTree) and so refused every siege unit. Undead03's opening is three Meat Wagons
+  // told to shell the trees walling Arthas's camp in; refused, the camp stayed sealed.
+  const { Authority } = require(join(REPO, ".sim-build", "src", "game", "authority.js"));
+  const stub = { get: () => undefined };
+  const w = new SimWorld(grid(), 2);
+  const authority = new Authority(w, stub, stub, null, stub);
+  const m = addUnit(w, 1, 0, 1000, 1000, mortar());
+  const tree = w.addTree(1600, 1000);
+  tree.hp = 50;
+  check("a script's attack on a tree is taken by a mortar", authority.issueTreeOrder(m.id, 0, "attack", tree.x, tree.y) === true);
+  check("…as Attack Ground at the trunk", m.order === "attackground" && m.groundAim?.treeId === tree.id, m.order);
+  run(w, 60 * 12, () => m.order !== "attackground");
+  check("…and the tree came down", !w.trees.has(tree.id));
+  const footman = addUnit(w, 2, 0, 900, 900, weaponsFromDef({
+    weapons: [mortarSlot({ weaponType: "normal", targets: ["ground", "structure"], range: 90 })], acquireRange: 500, launchX: 0, launchY: 0, launchZ: 60, impactZ: 60,
+  }));
+  const other = w.addTree(1300, 1300);
+  check("a unit with no weapon that names `tree` still refuses it", authority.issueTreeOrder(footman.id, 0, "attack", other.x, other.y) === false);
 }
 
 console.log("\nMINIMUM RANGE: nothing inside 250 is shot at");
@@ -389,6 +430,24 @@ function breath(over = {}, setup = () => {}) {
 {
   const r = breath({ damage: 5000 });
   check("what it kills does NOT splatter — that is the Artillery type's rule", !r.w.units.has(r.ids.foe.id) && !r.w.diedExploded(r.ids.foe.id));
+}
+
+console.log("\nONE BOOM: a shell is heard once, where it came down, whoever it caught");
+{
+  const w = new SimWorld(grid(), 2);
+  const gun = addUnit(w, 1, 0, 1000, 1000, mortar());
+  const foe = addUnit(w, 2, 1, 1600, 1000, []);
+  for (let i = 0; i < 5; i++) addUnit(w, 3 + i, 1, 1600, 1040 + i * 8, []);
+  w.issueOrder(gun.id, { kind: "attack", targetId: foe.id, force: true });
+  const hits = [];
+  for (let i = 0, flown = false; i < 600 && !(flown && !w.projectiles.size); i++) {
+    w.tick(SIM_DT);
+    if (w.projectiles.size) flown = true;
+    hits.push(...w.drainHits());
+  }
+  check("several bodies were caught", [...w.units.values()].filter((u) => u.owner === 1 && u.hp < 1000).length >= 4);
+  check("…for one hit to sound", hits.length === 1, `${hits.length} hits`);
+  check("…carrying the shell's own art, at the burst", /MortarMissile/.test(hits[0]?.missileArt ?? "") && Math.hypot(hits[0].x - 1600, hits[0].y - 1000) < 64, JSON.stringify(hits[0]));
 }
 
 console.log(failures ? `\nartillery: ${failures} FAILED` : "\nartillery: all checks passed");

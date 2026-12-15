@@ -95,12 +95,23 @@ const menu = load('src/ui/mapBrowser.ts', {
   '../assets/opfs': { MAPS_PREFIX: 'Maps\\' },
   '../world/mapInfo': { parseMapInfo: infoFor },
   '../world/mapPreview': { readMapPreview: () => null },
+  '../world/mapRead': {
+    readMapInfoOf: async (file, name) => infoFor(new Uint8Array(await file.arrayBuffer())),
+    readMapPreviewOf: async () => null,
+    decodeMinimap: async () => null,
+  },
+  './contextMenu': { closeContextMenu() {}, openContextMenu() {} },
+  './glueDialog': { showGlueDialog() {} },
+  './workingIndicator': { mountWorking() {} },
+  './plusBadge': { clearPlusBadge() {}, markPlusMap() {} },
+  '../game/chat': { stripMarkup: text => text },
   '../compat/mapFormat': { unsupportedReason: () => null },
   '../data/units': { loadUnitRegistry: () => new Map() },
   './gameFont': { gameFontsReady: () => true },
   './mapFind': { MapFind: class { skin() {} dispose() {} }, findSkinVars: () => ({}) },
-  './mapSitesPanel': { MapSitesEntry: class { dispose() {} } },
-}, { document, window, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) } });
+  './mapSites': {}, './modal': { modalOver() {} },
+  './mapSitesPanel': { MapSitesEntry: class { dispose() {} place() {} } },
+}, { document, window, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) } });
 const makeFile = byte => ({ arrayBuffer: async () => new Uint8Array([byte]).buffer });
 const mapA = 'Maps\\Download\\A.w3x', mapB = 'Maps\\Download\\B.w3x';
 const menuMaps = new Map([[stockPath, makeFile(1)], [mapA, makeFile(2)], [mapB, makeFile(3)]]);

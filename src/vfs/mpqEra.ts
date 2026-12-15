@@ -1,3 +1,4 @@
+import type { LazyBytes } from "../assets/syncRange";
 import { MpqDataSource } from "./mpq";
 import { RangedMpqDataSource, type RangedInstallFile } from "./rangedMpq";
 import { type DataSource, type LoadProgress, normalizeMpqPath } from "./types";
@@ -50,7 +51,7 @@ export class MpqEraDataSource implements DataSource {
   /** The archives mounted, lowest first, as the folder spells them. */
   mounted: string[] = [];
 
-  static async open(files: Map<string, { name?: string; arrayBuffer(): Promise<ArrayBuffer> }>, onProgress?: LoadProgress): Promise<MpqEraDataSource> {
+  static async open(files: Map<string, { name?: string; arrayBuffer(): Promise<ArrayBuffer>; lazy?: LazyBytes }>, onProgress?: LoadProgress): Promise<MpqEraDataSource> {
     const source = new MpqEraDataSource();
     const byName = new Map([...files].map(([key, file]) => [key.toLowerCase(), file]));
     const present = MPQ_ERA_ORDER.filter((name) => byName.has(name));
@@ -58,10 +59,15 @@ export class MpqEraDataSource implements DataSource {
       const file = byName.get(name)!;
       const label = file.name ?? name;
       onProgress?.(`Mounting ${label}…`, i / present.length);
+      const lazy = (file as { lazy?: LazyBytes }).lazy;
       const reader = (file as RangedInstallFile).mpqReader;
-      source.layers.unshift(reader
-        ? await RangedMpqDataSource.open(label, reader)
-        : new MpqDataSource(label, new Uint8Array(await file.arrayBuffer())));
+      // The Android app reads an archive ON DEMAND (assets/syncRange.ts), mounted as one
+      // (upstream); the iOS and KXXY Android hosts can instead supply a ranged reader.
+      source.layers.unshift(lazy
+        ? new MpqDataSource(label, lazy)
+        : reader
+          ? await RangedMpqDataSource.open(label, reader)
+          : new MpqDataSource(label, new Uint8Array(await file.arrayBuffer())));
       source.mounted.push(label);
     }
     if (!source.layers.length) throw new Error("No Warcraft III archives in this folder.");

@@ -63,10 +63,14 @@ public final class GameActivity extends BridgeActivity {
             "window.AndroidHost = Object.freeze({controlsState:()=>" + JSONObject.quote(controls.snapshot()) +
             ",controlsVisible:on=>kxxyInput.postMessage(on?'show':'hide')," +
             "controlsFeedback:()=>kxxyInput.postMessage('feedback'),returnToLauncher:()=>kxxyInput.postMessage('launcher')});}", origin);
+        // The install's synchronous reads (InstallSyncReader). Added before the page has loaded
+        // so the first document already sees window.ow3InstallSync.
+        web.addJavascriptInterface(new InstallSyncReader(this), "ow3InstallSync");
         // Capacitor's explicit ServerPath posts its first loadUrl. This installs our client before
         // that navigation, instead of trying to reload a page whose initial fetches already ran.
         bridgeBuilder.setServerPath(new ServerPath(ServerPath.PathType.ASSET_PATH, "public"));
         super.load();
+        PerfProfiler.install(this, web); // a profiling build only
         getBridge().setWebViewClient(new OW3WebViewClient(getBridge()));
         WebSettings settings = web.getSettings();
         settings.setAllowFileAccess(false);

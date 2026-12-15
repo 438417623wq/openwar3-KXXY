@@ -27,6 +27,32 @@ import type { UnitDef } from "../data/units";
 export const MINE_ID_BASE = 1_000_000;
 
 /**
+ * The entries of the world table that only LOOK (docs/multiplayer.md item 7b): every `get…` and
+ * `is…`, and these. A `GetLocalPlayer` block is re-run once per recipient with the world's
+ * WRITERS refused, and looking changes nothing: refused along with them, `IsPlayerAlly` answered
+ * "no" and a unit stood at 0,0 for every player but the first (Mini Dota's team panels).
+ * `drainHeroEvents` and its family are not here: they empty the list they read.
+ */
+const WORLD_READERS = new Set([
+  "waygateDestination", "waygateIsActive", "playerTechCount", "unitStat", "unitName", "unitRace",
+  "unitAbilityRef", "unitAbilityAt", "unitAbilityCooldownLeft", "unitAbilityRankData", "abilityRankData", "abilityField",
+  "itemAbilityIds", "itemInfo", "itemText", "enumItems", "countBuffs", "xpHandicap", "playerHandicap", "terrainCliffLevel",
+  "unitTransport", "unitInventorySize", "unitItemInSlot", "unitIgnoresAlarm", "unitSleepPerm", "unitCollisionSize",
+  "unitsOwnedBy", "playerScore", "enumUnits", "unitTypePropWindow", "unitTypeDefault", "unitTypeField", "findPlacedUnit",
+  "playerStructureCount", "playerUnitCount", "playerTypedUnitCount", "abilityText", "abilityIcon", "abilityArt",
+  "abilitySound", "abilityFace", "unitOrderCount", "unitAnimationDuration",
+]);
+
+/** The names in a world table that WRITE. Anything not known to be a reader counts as a writer,
+ *  which is the safe way round. */
+export function worldWriterNames(table: object): string[] {
+  return Object.keys(table).filter((k) => !/^(get|is)[A-Z]/.test(k) && !WORLD_READERS.has(k));
+}
+
+/** A mine as the unit a script sees (see MINE_ID_BASE). */
+export const mineAsUnit = (m: SimMine): UnitSnapshot => ({ id: MINE_ID_BASE + m.id, typeId: "ngol", owner: neutralSlot(PlayerSlot.NeutralPassive), x: m.x, y: m.y, facing: 0 });
+
+/**
  * The mine behind a script's unit handle, or undefined if that handle is a real unit.
  *
  * Takes the narrowest thing that can answer — a map of mines — rather than `SimWorld`, so the
@@ -144,6 +170,10 @@ export function simHooks(sim: SimWorld, teamOf: (player: number) => number): Par
     // hall/worker clump off `GetUnitLoc(nearestMine)`. `undefined` (not 0) when the unit is
     // gone — the native then reads the handle's last-known value instead of the map origin.
     // See SimWorld.getUnitX.
+    getUnitOwner: (id) => {
+      const u = sim.units.get(id);
+      return u ? jassOwnerOf(u) : undefined;
+    },
     getUnitX: (id) => mineForScript(sim, id)?.x ?? sim.getUnitX(id),
     getUnitY: (id) => mineForScript(sim, id)?.y ?? sim.getUnitY(id),
     getResourceAmount: (id) => mineForScript(sim, id)?.gold ?? 0,
@@ -196,7 +226,7 @@ export function simHooks(sim: SimWorld, teamOf: (player: number) => number): Par
     },
     // --- unit-mutation effects (7.7 cont.) — a trigger visibly moves/alters a unit ---
     setUnitPosition: (id, x, y, pathed) => sim.setUnitPosition(id, x, y, pathed),
-    setUnitFacing: (id, rad, instant) => sim.setUnitFacing(id, rad, instant),
+    setUnitFacing: (id, rad, instant, duration) => sim.setUnitFacing(id, rad, instant, duration),
     pauseUnit: (id, flag) => sim.pauseUnit(id, flag),
     isUnitPaused: (id) => sim.isUnitPaused(id),
     getUnitFlyHeight: (id) => sim.getUnitFlyHeight(id),
@@ -322,7 +352,7 @@ export function simHooks(sim: SimWorld, teamOf: (player: number) => number): Par
     isUnitIllusion: (id) => sim.units.get(id)?.isIllusion ?? false,
     unitTransport: (id) => sim.units.get(id)?.garrisonHost ?? 0,
     isHeroXpSuspended: (id) => sim.units.get(id)?.xpSuspended ?? false,
-    unitRace: (id) => sim.units.get(id)?.race ?? "",
+    unitRace: (id, typeId) => sim.units.get(id)?.race ?? sim.raceOfType(typeId), // …the dead by their type
     // `IsTerrainPathable` — and remember its polarity: TRUE means NOT pathable, which the
     // install states outright (natives/predicates.ts quotes `UI\TriggerStrings.txt`). So each
     // branch here asks the grid the POSITIVE question and the native's own `true` is the
@@ -632,12 +662,22 @@ export function unitSnapshots(sim: {
     // `GetUnitsOfPlayerAll(Player(PLAYER_NEUTRAL_PASSIVE))` meant to find a map's shops would
     // otherwise list every crate and barrel with them.
     if (u.targetKey) continue;
-    snap.push({ id: u.id, typeId: u.typeId, owner: jassOwnerOf(u), x: u.x, y: u.y, facing: u.facing, locust: u.locust, hidden: isOffField(u) });
+    snap.push({ id: u.id, typeId: u.typeId, owner: jassOwnerOf(u), x: u.x, y: u.y, facing: u.bodyFacing, locust: u.locust, hidden: isOffField(u) });
   }
   for (const m of sim.mines.values()) {
-    snap.push({ id: MINE_ID_BASE + m.id, typeId: "ngol", owner: neutralSlot(PlayerSlot.NeutralPassive), x: m.x, y: m.y, facing: 0 });
+    snap.push(mineAsUnit(m));
   }
   return snap;
+}
+
+/** The units the region pump has not met yet (`known` says no), as the script sees them — what
+ *  `Interpreter.enterNewUnits` takes at the top of the pump. Built lazily, so a tick with no
+ *  newborns builds nothing but the walk. */
+export function* newUnitSnapshots(sim: { readonly units: ReadonlyMap<number, SimUnit> }, known: (id: number) => boolean): Generator<UnitSnapshot> {
+  for (const u of sim.units.values()) {
+    if (u.targetKey || known(u.id)) continue;
+    yield { id: u.id, typeId: u.typeId, owner: jassOwnerOf(u), x: u.x, y: u.y, facing: u.bodyFacing, locust: u.locust, hidden: isOffField(u) };
+  }
 }
 
 /** One sim unit as the script sees it — the single-unit twin of `unitSnapshots`, for the
@@ -645,7 +685,7 @@ export function unitSnapshots(sim: {
  *  the unit has left the world between the event and the drain. */
 export function unitSnapshot(sim: { readonly units: ReadonlyMap<number, SimUnit> }, id: number): UnitSnapshot | null {
   const u = sim.units.get(id);
-  return u ? { id: u.id, typeId: u.typeId, owner: jassOwnerOf(u), x: u.x, y: u.y, facing: u.facing } : null;
+  return u ? { id: u.id, typeId: u.typeId, owner: jassOwnerOf(u), x: u.x, y: u.y, facing: u.bodyFacing } : null;
 }
 
 /** How far a pre-placed unit may sit from the coordinates its own script row names. They should
@@ -694,6 +734,7 @@ function unitTypeField(def: TypeDef, field: string): number | boolean | string |
     // UnitData `deathType`: 0 none, 1 raise, 2 decay, 3 both (UI\UnitEditorData.txt [deathType]).
     case "raisable": return ((def.deathType ?? 3) & 1) !== 0;
     case "decayable": return ((def.deathType ?? 3) & 2) !== 0;
+    case "hideOnMinimap": return def.hideOnMinimap ?? false;
     case "minimumAttackRange": return def.minRange ?? 0;
     case "pointValue": return def.points; // UnitBalance `points`, as GetUnitPointValue reads it
     case "goldBountyBase": return def.bountyPlus;
@@ -773,6 +814,14 @@ export function rosterHooks(
       case 14: return def.race === "undead"; // UNIT_TYPE_UNDEAD
       case 15: return def.classification.includes("mechanical"); // UNIT_TYPE_MECHANICAL
       case 16: return def.classification.includes("peon"); // UNIT_TYPE_PEON
+      // The rest of the UnitBalance `type` words. A victory trigger asks them of the DYING unit —
+      // `IsUnitType(GetDyingUnit(), UNIT_TYPE_TOWNHALL)` — which a destroyed building has already
+      // left the sim for by then; W3Champions' Eternal Strife never ended a match over it.
+      case 9: return def.classification.includes("giant"); // UNIT_TYPE_GIANT
+      case 17: return def.classification.includes("sapper"); // UNIT_TYPE_SAPPER
+      case 18: return def.classification.includes("townhall"); // UNIT_TYPE_TOWNHALL
+      case 19: return def.classification.includes("ancient"); // UNIT_TYPE_ANCIENT
+      case 20: return def.classification.includes("tauren"); // UNIT_TYPE_TAUREN
       default: return false;
     }
   };
@@ -815,7 +864,7 @@ export function rosterHooks(
         if (t) return { x: t.x, y: t.y, unit: t };
       } else if (b.rallyKind === "mine") {
         const m = sim.mines.get(b.rallyTargetId);
-        if (m) return { x: m.x, y: m.y, unit: { id: MINE_ID_BASE + m.id, typeId: "ngol", owner: neutralSlot(PlayerSlot.NeutralPassive), x: m.x, y: m.y, facing: 0 } };
+        if (m) return { x: m.x, y: m.y, unit: mineAsUnit(m) };
       }
       return { x: b.rallyX, y: b.rallyY };
     },
@@ -839,6 +888,9 @@ export function rosterHooks(
         case "pointValue": return def.points;
         case "foodUsed": return def.foodUsed; // UnitBalance `fused`
         case "foodMade": return def.foodMade; // UnitBalance `fmade`
+        case "goldCost": return def.goldCost; // UnitBalance `goldcost`
+        case "lumberCost": return def.lumberCost; // UnitBalance `lumbercost`
+        case "buildTime": return def.buildTime; // UnitBalance `bldtm`
       }
     },
     // THIS unit's value where it has one of its own (a script's BlzSetUnit…Field, or the per-unit
@@ -924,8 +976,19 @@ export function rosterHooks(
     // fountain. A pair the SCRIPT has written itself (`SetPlayerAlliance` on Player(15)) is
     // read off the matrix instead. Neutral Victim and Extra (`neutralSlot`) are their own
     // players and keep the rule above.
-    isUnitAlly: (id, player) => {
+    //
+    // A unit that has just DIED is out of `sim.units` already, and it is the one a death trigger
+    // asks about: MiniDota 0.49's `Trig_Revive_Hero_L_Conditions` is `IsUnitAlly(GetTriggerUnit(),
+    // Player(5))` on EVENT_PLAYER_UNIT_DEATH. Answered "no" for want of a body, neither side's
+    // trigger ever ran and no hero on that map came back. Whose it was does not change with its
+    // death, so the handle's own player answers — as its type does for `isUnitType` above.
+    isUnitAlly: (id, player, owner) => {
       const u = sim.units.get(id);
+      if (!u && owner !== undefined) {
+        if (owner === neutralSlot(PlayerSlot.NeutralPassive)) return sim.passiveWritten(owner, player) ? sim.passivePlayers(owner, player) === true : true;
+        if (isNeutralSlot(owner)) return false;
+        return owner === player || (sim.alliedPlayers(owner, player) ?? teamOf(owner) === teamOf(player));
+      }
       if (u?.neutralPassive && u.neutralSlot < 0) {
         const slot = jassOwnerOf(u);
         return sim.passiveWritten(slot, player) ? sim.passivePlayers(slot, player) === true : true;

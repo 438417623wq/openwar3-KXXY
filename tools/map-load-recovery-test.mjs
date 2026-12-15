@@ -26,7 +26,7 @@ async function run(failAt, beforeScene = false) {
     preloadForStart: async () => fail('preload'),
     waitForInitialRender: async () => fail('render'),
     holdAtStart: value => events.push(['hold', value]),
-    setLoadingScreen() {}, setPendingSave() {}, setReplayKeyframes() {}, setReplayMap() {},
+    setLoadingScreen() {}, setPendingSave() {}, setReplayKeyframes() {}, setReplayMap() {}, hostFor() {},
   };
   const loading = {
     setProgress() {}, setMinimapPreview() {}, finish() {},

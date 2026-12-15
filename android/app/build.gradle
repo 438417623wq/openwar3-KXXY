@@ -23,6 +23,9 @@ android {
         versionCode ow3VersionCode
         versionName ow3Version
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        // A profiling build (OW3_PERF_CONSOLE): the page's timings in logcat and a CPU profiler
+        // on a broadcast (PerfProfiler, docs/android.md "Performance on a phone"). Never a release.
+        buildConfigField "boolean", "OW3_PROFILER", (System.getenv('OW3_PERF_CONSOLE') ? "true" : "false")
     }
     buildFeatures { buildConfig = true }
     androidResources {

@@ -1,12 +1,16 @@
 import { pickInstall, requestPersistence, storedInstall, type PickedInstall } from "../assets/opfs";
 import { hasLocalInstallPicker, isDesktopApp, loadNativeInstall, pickLocalNativeInstall, pickNativeInstall, rememberedInstall } from "../assets/nativeInstall";
 import { loadProfile } from "../vfs/loader";
-import { RECOMMENDED_INSTALL, refusedFolderMessage, SUPPORTED_BUILDS, UnsupportedBuildError, wrongVersionMessage } from "../vfs/version";
+import { refusedFolderMessage, UnsupportedBuildError, wrongVersionMessage } from "../vfs/version";
 import { DEFAULT_PROFILE } from "../vfs/profiles";
 import type { DataSource } from "../vfs/types";
 import { bindHotkeys, createGlueButton, createPanel, createProgressBar } from "@openwar3/ui/dom";
 import { isIOSApp } from "../platform/kxxy";
 import { mountIOSLauncher } from "./iosLauncher";
+// `art/openwar3-logo.png` cropped to the mark and scaled to 880×440, four times the size it is drawn
+// at (`.load-gate-logo`), so it halves cleanly. LOSSLESS on purpose: lossy WebP keeps colour at half
+// resolution, which smeared every yellow/red/black edge of it.
+import logoUrl from "./openwar3-logo.webp";
 
 // The load-files gate (issue #54). WC3's menus are constructed from the game's own
 // UI\FrameDef\*.fdf files and textures, so the install must be mounted before the
@@ -62,23 +66,28 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
   const panel = createPanel("div", "load-gate-panel");
 
   const title = document.createElement("h1");
-  title.className = "ow3-heading load-gate-title";
-  title.textContent = "OpenWar3";
+  title.className = "ow3-heading load-gate-title load-gate-logo";
+  const logo = document.createElement("img");
+  logo.src = logoUrl;
+  logo.alt = "OpenWar3";
+  logo.width = 880;
+  logo.height = 440;
+  logo.draggable = false;
+  title.append(logo);
 
   const sub = document.createElement("p");
   sub.className = "load-gate-sub";
   // Any classic Warcraft III will do (issue #319): the mount brings every build's game data to
   // the same patch (src/vfs/normalize.ts), so what is NAMED here is the one a player can still
   // get — the Legacy install Battle.net offers to everybody who owns the game.
-  sub.textContent = native
-    ? `Select your Warcraft III folder. We recommend ${RECOMMENDED_INSTALL}; almost any classic install with The Frozen Throne works (${SUPPORTED_BUILDS}), and its game data is brought to the current patch for you. You will only be asked once: the game remembers where it is. Nothing is uploaded; your install is read from your own disk.`
-    : `Select your Warcraft III folder to begin. We recommend ${RECOMMENDED_INSTALL}; almost any classic install with The Frozen Throne works (${SUPPORTED_BUILDS}), and its game data is brought to the current patch for you. The menu is built from the game's own files, so they're loaded first. Nothing is uploaded — your install is read locally in the browser.`;
+  sub.append(
+    "Select your classic Warcraft III folder.",
+    document.createElement("br"),
+    "We recommend Warcraft III (Legacy) from Battle.net.",
+  );
 
-  /** What the button says when it is not busy. The desktop app changes it once — a player who
-   *  is being asked a SECOND time is choosing a folder, not loading files — so a failure has to
-   *  restore this rather than the original wording. */
   let idleLabel = "Load Game Files";
-  const btn = createGlueButton({ label: idleLabel, hotkey: "L", size: "lg", bordered: true });
+  const btn = createGlueButton({ label: idleLabel, hotkey: "C", size: "lg", bordered: true });
 
   // The bar takes the button's place while the install mounts: there is nothing left to press,
   // and the mount is the one wait on this screen worth watching.
@@ -109,13 +118,18 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
   localLink.hidden = !hasLocalInstallPicker();
   localLink.disabled = true;
 
-  /** `cancelable` puts the Cancel link under the bar — a player watching "Loading game data…" may
+  /** The bar takes the button's place, and the "Select your…" lines go with the button: they ask
+   *  for a folder, and while one is loading there is nothing to select. Both come back together on
+   *  a failure or a Cancel.
+   *
+   *  `cancelable` puts the Cancel link under the bar — a player watching "Loading game data…" may
    *  have realised it is the WRONG folder (or the desktop app went straight into the one it
    *  remembered), and the way out is back to this screen's choice, not a wait for a menu they did
    *  not want. */
   const showBar = (on: boolean, cancelable = false): void => {
     bar.root.hidden = !on;
     btn.root.hidden = on;
+    sub.hidden = on;
     cancelLink.hidden = !on || !cancelable;
     localLink.hidden = on || !hasLocalInstallPicker();
   };
@@ -243,8 +257,7 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
       if (stale()) return;
       mounting = false;
       // An unsupported build is not a failure to read the folder, and its message already says
-      // what to do instead. On the desktop the button then CHOOSES a folder, after either kind of
-      // failure, as it does for a remembered one that cannot be used (it always opens the picker).
+      // what to do instead.
       const unsupported = err instanceof UnsupportedBuildError;
       if (native) idleLabel = "Choose Warcraft III Folder";
       fail(unsupported ? err.message : `Couldn't load that folder: ${err instanceof Error ? err.message : String(err)}`);
@@ -265,9 +278,7 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
     stopMount?.();
     stopMount = undefined;
     mounting = false;
-    // Back to the choice this screen exists for. On the desktop the button now picks a folder
-    // (the shell's dialog), so it says so, as it does for a remembered folder that failed.
-    if (native) idleLabel = "Choose Warcraft III Folder";
+    // Back to the choice this screen exists for.
     showBar(false);
     // The screen as it was before the load, with nothing to say about it: the player chose this.
     status.classList.remove("error");
@@ -325,8 +336,10 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
 
   // The desktop app's ordinary launch: it already knows where the install is, so nothing here is
   // ever seen — this screen exists for the first run and for the day the folder moves.
+  // The words wait for the answer too, or they would flash up in front of every such launch.
   if (native) {
     btn.setDisabled(true);
+    sub.hidden = true;
     void rememberedInstall().catch(() => ({ path: null, valid: false, present: false, version: null })).then(({ path, valid, present, version }) => {
       if (disposed) return;
       if (valid) return mount(loadNativeInstall);
@@ -335,9 +348,9 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
       // folder that is still exactly where it was but has been PATCHED is not a folder that
       // moved. The game checks the version at every launch (src/vfs/version.ts), so this is the
       // screen a player who updated Warcraft III between sessions arrives at.
-      if (path) idleLabel = "Choose Warcraft III Folder";
       btn.setDisabled(false);
       localLink.disabled = false;
+      sub.hidden = false;
       btn.setLabel(idleLabel);
       if (path && !present) fail(`Your Warcraft III folder is no longer at ${path}.`);
       else if (path) fail(wrongVersionMessage(version));
@@ -348,10 +361,12 @@ export function mountLoadGate(root: HTMLElement, onLoaded: (r: GateLoad) => void
   // origin's storage is this browser's install, so it is mounted without asking (src/assets/opfs.ts).
   if (!native) {
     btn.setDisabled(true);
+    sub.hidden = true;
     void storedInstall().catch(() => null).then((install) => {
       if (disposed) return;
       if (install) return mount(async () => install);
       btn.setDisabled(false);
+      sub.hidden = false;
     });
   }
 

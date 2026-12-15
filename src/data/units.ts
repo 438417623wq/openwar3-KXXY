@@ -1,4 +1,5 @@
 import { MappedData } from "mdx-m3-viewer/dist/cjs/utils/mappeddata";
+import { SKIN_FILES, backfillStrings, loadProfile } from "./reforgedProfiles";
 import { layCustomKeys } from "./customKeys";
 import { versionIndex } from "./edition";
 import type { DataSource } from "../vfs/types";
@@ -18,6 +19,10 @@ import {
   toWeaponType,
 } from "./enums";
 import { decodeGameText } from "../vfs/gameText";
+import { gameNum } from "./gameplayConstants";
+
+/** An armour value with the float noise of the Agility fold cleared (13 × 0.3 is 3.9000000000000004). */
+export const snapArmor = (v: number): number => Math.round(v * 1e6) / 1e6;
 
 // Unit data registry (plan §4). Merges WC3's split unit SLK tables into one
 // lookup keyed by unit id — our own data layer, independent of the renderer.
@@ -236,6 +241,14 @@ export interface UnitDef {
    *  `[hfoo] Specialart=…\HumanLargeDeathExplode.mdl`. Played by SimWorld.kill for a unit a script
    *  marked with `SetUnitExploded`. "" for a row that names none (optional, as on a stub row). */
   specialArt?: string;
+  /** A CASTER's Rank block on the info panel (hud.ts `rankStat`) — the card icon (UnitFunc
+   *  `Casterupgradeart`, `infocard-banshee.blp`), and per research level the rank's name and
+   *  the spells it has (UnitStrings `Casterupgradename=Initiate, Adept, Master`,
+   *  `Casterupgradetip="- Curse","- Curse|n- Anti-magic Shell",…`). Nineteen stock rows state
+   *  them, level 0 first. Absent on every other type (optional, as on a stub row). */
+  casterUpgradeArt?: string;
+  casterUpgradeNames?: string[];
+  casterUpgradeTips?: string[];
   description: string; // command-card tooltip body (UnitStrings "Ubertip"), WC3 markup intact
   // The command-card tooltip TITLE, exactly as the game writes it (UnitStrings
   // "Tip"): "Train |cffffcc00P|reasant" / "Build |cffffcc00F|rarm". It already
@@ -328,6 +341,9 @@ export interface UnitDef {
   // (murloc/gnoll/troll huts, city buildings, centaur tents). Only the former get a
   // house glyph on the minimap.
   minimapIcon: boolean;
+  /** unitUI `hideOnMinimap` ("Art - Hide Minimap Display", `uhom`) — no dot on anybody's minimap.
+   *  Set on no stock unit; W3Champions' Risk Europe draws its own marks and sets it. */
+  hideOnMinimap?: boolean;
   // Unit shadow blob (unitUI shadow columns) — WC3's cheap "shadow system": a soft,
   // directional shadow decal painted on the terrain under the unit. `unitShadow` names a
   // texture in ReplaceableTextures\Shadows\ (Shadow, ShadowFlyer, …); "" = none (SLK "_"),
@@ -342,6 +358,17 @@ export interface UnitDef {
   shadowX: number;
   shadowY: number;
   speed: number; // world units / second
+  /** UnitBalance `minSpd` / `maxSpd` ("Movement - Speed Minimum / Maximum", `umis`/`umas` in a
+   *  map's w3u): this TYPE's own speed floor and ceiling. **0 means the gameplay constant**
+   *  (`MinUnitSpeed`/`MaxUnitSpeed`, or the building pair), and a non-zero value REPLACES it in
+   *  either direction — the stock table says so twice: every critter carries `minSpd` equal to
+   *  its own `spd` (19 rows at 100, `ntor` 75), which the 150 floor would otherwise eat, and
+   *  the Goblin Alchemist's three Chemical Rage forms carry `maxSpd` 522, above the 400
+   *  ceiling. HumanX04 (The Search for Illidan) is why it matters: its w3u sets `umis` 40 on
+   *  the Prison Wagon (`eilw`), Maiev and her guards, so the script's SetUnitMoveSpeed(40)
+   *  crawls the caravan as written instead of racing it to Maiev at 150. */
+  minSpeed: number;
+  maxSpeed: number;
   /** UnitData `turnRate` (a 0..1 scale, see sim turnSpeed()). **0 means the unit CANNOT turn** —
    *  which is what the SLK's "-" says, and every structure row carries it: a Guard Tower, a
    *  Ziggurat and a Phoenix Egg all read `turnRate="-", orientInterp=0`. A tower shoots
@@ -349,10 +376,14 @@ export interface UnitDef {
    *  its own attack clip, but the model never rotates). The uprootable Ancients are the
    *  structures that DO turn, and the data says so: `etol`/`etoa` carry turnRate 0.4. */
   turnRate: number;
+  /** UnitData `orientInterp` — which of nine curves the BODY comes round to a new facing along
+   *  (sim/orient.ts). How it looks turning, never how soon it walks or swings. */
+  orientInterp: number;
   moveHeight: number; // fly altitude above ground (0 for ground units)
   /** UnitData `propWin` — the propulsion window, DEGREES: how far off its heading a unit may be
-   *  and still move forward. What `GetUnitDefaultPropWindow` answers (in degrees, as the file has
-   *  it — Blizzard.j's GetUnitDefaultPropWindowBJ passes it through unconverted). */
+   *  and still move forward; past it, it turns on the spot (SimWorld.propWindowOf). What
+   *  `GetUnitDefaultPropWindow` answers (in degrees, as the file has it —
+   *  Blizzard.j's GetUnitDefaultPropWindowBJ passes it through unconverted). */
   propWin: number;
   collision: number;
   // Fog-of-war sight radii (UnitBalance.slk `sight`/`nsight`, world units). Night
@@ -609,16 +640,26 @@ export class UnitRegistry {
     return this.defs.get(id);
   }
   /** ChooseRandomCreep(level) (common.j) — a random creep TYPE of that level, or undefined.
-   *  Nothing in the install states the pool, so it is the one the World Editor's own
-   *  random-creep placement offers: the Neutral Hostile palette (`hostilePal`) less the hidden
-   *  `special` rows, the campaign-only ones, buildings and heroes — 272 stock rows, every
-   *  level 1..10 represented. A map's custom creep joins it by keeping its base's flags, as a
-   *  w3u copy does. `level` < 0 is any level (the rule common.j states for its item twin).
+   *  Nothing in the install states the pool, so it was read off the real 1.30.4 client: 4000
+   *  draws at each level on a Lordaeron Summer map gave exactly the rows below, all 28 of them.
+   *   - Neutral Hostile palette (`hostilePal`), not a hidden `special` row, not a building or hero;
+   *   - RACE `creeps`, whatever the palette says. Every `*`-tileset palette row of another race
+   *     (the Zombie `nzom`, undead level 1; the Chaos orcs; the naga) was never drawn. A map
+   *     relies on it: Test of Balance turns each stock unit it wants in its waves to `creeps`
+   *     and keeps its scripted monsters `undead`, so without this day 1 could send `h01M`, a
+   *     level-2 Mortar Team that hits for 1100;
+   *   - on the map's TILESET (UnitBalance `tilesets`, "*" for anywhere), as jassdoc says: "the
+   *     base tileset of the map". `tileset` undefined skips the filter (no map loaded yet).
+   *  The `campaign` flag is NOT asked: the one `*` creep that carries it (`nglm`) was drawn.
+   *  A map's custom creep joins it by keeping its base's flags, as a w3u copy does.
+   *  `level` < 0 is any level (the rule common.j states for its item twin).
    *  The order is the registry's own (base rows, then the map's), so a seeded RNG draws the
    *  same type on every client. */
-  chooseRandomCreep(level: number, rng: () => number): UnitDef | undefined {
-    const pool = this.all().filter((d) => d.hostilePal && !d.special && !d.campaign && !d.isBuilding && !d.isHero
-      && (level < 0 || d.level === level));
+  chooseRandomCreep(level: number, rng: () => number, tileset?: string): UnitDef | undefined {
+    const ts = tileset?.toUpperCase();
+    const pool = this.all().filter((d) => d.hostilePal && d.race === "creeps" && !d.special && !d.isBuilding && !d.isHero
+      && (level < 0 || d.level === level)
+      && (!ts || d.tilesets.includes("*") || d.tilesets.includes(ts)));
     return pool.length ? pool[Math.floor(rng() * pool.length)] : undefined;
   }
   /**
@@ -681,6 +722,12 @@ export function loadUnitRegistry(vfs: DataSource): UnitRegistry {
   const data = table(SLK.data);
   const balance = table(SLK.balance);
   const ui = table(SLK.ui);
+  // A map in Reforged's layout files the model, sound and scale columns in UnitSkin.txt
+  // (data/reforgedProfiles.ts); the row is UnitUI's either way.
+  if (ui) for (const path of SKIN_FILES.unit) {
+    const bytes = vfs.rawBytes(path);
+    if (bytes) loadProfile(ui, decodeGameText(bytes));
+  }
   const weapons = table(SLK.weapons);
   const abilities = table(SLK.abilities);
 
@@ -694,6 +741,11 @@ export function loadUnitRegistry(vfs: DataSource): UnitRegistry {
     const bytes = vfs.rawBytes(path);
     if (bytes) funcs.load(decodeGameText(bytes));
   }
+  for (const path of SKIN_FILES.unit) {
+    const bytes = vfs.rawBytes(path);
+    if (bytes) loadProfile(funcs, decodeGameText(bytes));
+  }
+  backfillStrings(names, funcs);
   // …and the player's own hotkeys/tips/slots over the top of both, when Options → Gameplay →
   // "Hotkeys:" is on Custom (data/customKeys.ts). Here, at the table, rather than on each
   // `UnitDef` below: everything that reads a unit's Hotkey, Tip, Revivetip or Buttonpos reads
@@ -717,19 +769,22 @@ export function loadUnitRegistry(vfs: DataSource): UnitRegistry {
     const fn = funcs.getRow(id) as Row | undefined;
     const [bx, by] = fn ? parseButtonPos(str(fn, "buttonpos")) : [0, 0];
 
-    // Heroes: the base hp/mana/def fields are level-1 BASE values; the game
-    // precomputes the real level-1 stats (base + attributes) into realhp/realm/
-    // realdef — Paladin: hp 100 → realhp 650 (100 + STR 22×25). Their attack base
-    // also gets the primary attribute (Paladin dmg 0 + STR 22 + 2d6 = 24–34).
-    // Verified against the real MPQ UnitBalance.slk.
+    // Heroes: the base hp/manaN/def fields are the BASE values, and what a level-1 hero has is
+    // base + attributes — Paladin: hp 100 + STR 22×25 = 650, manaN 0 + INT 17×15 = 255,
+    // def 2 − 2 + AGI 13×0.3 = 3.9. Their attack base also gets the primary attribute
+    // (Paladin dmg 0 + STR 22 + 2d6 = 24–34).
+    //
+    // The sum is done HERE and never read off `realhp`/`realm`/`realdef`. Those three columns are
+    // Blizzard's own spreadsheet showing that same sum (all 264 hero rows of the install's four
+    // UnitBalance tables agree with it to the last digit) and nothing the game needs — which is why
+    // a map OPTIMISER that ships its own table drops them along with `mindmg1`/`avgdmg1`/`maxdmg1`.
+    // Reading them gave every hero of such a map its base alone: MiniDota 0.49's Paladin was born
+    // with 90 hit points and no mana at all.
     const primary = toPrimaryAttribute(b ? str(b, "primary") : "");
     const isHero = primary !== PrimaryAttribute.None; // only heroes carry a primary attribute
     const strAttr = b ? num(b, "STR", 0) : 0;
     const agiAttr = b ? num(b, "AGI", 0) : 0;
     const intAttr = b ? num(b, "INT", 0) : 0;
-    const realhp = b ? num(b, "realhp", 0) : 0;
-    const realm = b ? num(b, "realm", 0) : 0;
-    const realdef = b ? num(b, "realdef", 0) : 0;
     const primaryVal =
       primary === PrimaryAttribute.Strength ? strAttr
       : primary === PrimaryAttribute.Agility ? agiAttr
@@ -770,6 +825,13 @@ export function loadUnitRegistry(vfs: DataSource): UnitRegistry {
       armorSound: soundBase(u ? str(u, "armor") : ""),
       icon: fn ? str(fn, "art") : "",
       specialArt: fn ? mdxPath(str(fn, "specialart")) : "",
+      ...(fn && str(fn, "Casterupgradeart")
+        ? {
+            casterUpgradeArt: str(fn, "Casterupgradeart"),
+            casterUpgradeNames: casterNames(strings ? str(strings, "Casterupgradename") : ""),
+            casterUpgradeTips: casterTips(strings ? str(strings, "Casterupgradetip") : ""),
+          }
+        : {}),
       // Tooltip text (Name/Tip/Ubertip/Hotkey) lives in the per-race *UnitStrings*
       // INI, NOT the *UnitFunc* INI (which only holds art/buttonpos/missile). The
       // description was previously read from `fn` → always empty → generic fallback.
@@ -794,6 +856,7 @@ export function loadUnitRegistry(vfs: DataSource): UnitRegistry {
       requirePlace: ((b ? str(b, "requirePlace") : "") || "").toLowerCase().trim().replace(/^[-_]$/, ""),
       uberSplat: u ? str(u, "uberSplat") : "", // building ground-texture code (UberSplatData.slk)
       minimapIcon: (u ? num(u, "nbmmIcon", 0) : 0) === 1,
+      hideOnMinimap: (u ? num(u, "hideOnMinimap", 0) : 0) === 1,
       // Shadow decal art + geometry (see UnitDef). "_" (SLK "none") → "".
       unitShadow: u ? shadowName(str(u, "unitShadow")) : "",
       buildingShadow: u ? shadowName(str(u, "buildingShadow")) : "",
@@ -802,6 +865,8 @@ export function loadUnitRegistry(vfs: DataSource): UnitRegistry {
       shadowX: u ? num(u, "shadowX", 0) : 0,
       shadowY: u ? num(u, "shadowY", 0) : 0,
       speed: b ? num(b, "spd", 0) : 0,
+      minSpeed: b ? num(b, "minSpd", 0) : 0,
+      maxSpeed: b ? num(b, "maxSpd", 0) : 0,
       // "-" is NOT a missing value here, it is "no turn rate" — so it must not fall back to
       // the 0.5 default the way `num` would. See UnitDef.turnRate: 0 = this thing never rotates.
       // Neither is an EMPTY cell in a row that exists: a map optimizer (the "widgetizer" that
@@ -811,6 +876,7 @@ export function loadUnitRegistry(vfs: DataSource): UnitRegistry {
       // Ziggurat-based tower on the map toward what it shot at. Only a unit with NO UnitData
       // row at all takes the default.
       turnRate: d ? num(d, "turnrate", 0) : 0.5,
+      orientInterp: d ? num(d, "orientInterp", 0) : 0,
       moveHeight: d ? num(d, "moveheight", 0) : 0,
       propWin: d ? num(d, "propWin", 60) : 60,
       // Layering quirk: collision lives in UnitBalance.slk in the
@@ -824,16 +890,16 @@ export function loadUnitRegistry(vfs: DataSource): UnitRegistry {
       deathTime: d ? num(d, "death", 0) : 0,
       points: d ? num(d, "points", 0) : 0,
       deathType: d ? num(d, "deathType", 3) : 3,
-      hitPoints: isHero && realhp > 0 ? realhp : b ? num(b, "hp", 0) : 0,
+      hitPoints: (b ? num(b, "hp", 0) : 0) + (isHero ? strAttr * gameNum("StrHitPointBonus") : 0),
       hpRegen: b ? num(b, "regenHP", 0) : 0,
       regenType: toRegenType(b ? str(b, "regenType") : ""),
-      mana: isHero && realm > 0 ? realm : b ? num(b, "manaN", 0) : 0,
+      mana: (b ? num(b, "manaN", 0) : 0) + (isHero ? intAttr * gameNum("IntManaBonus") : 0),
       manaStart: b ? num(b, "mana0", 0) : 0,
       manaRegen: b ? num(b, "regenMana", 0) : 0,
       // NOT rounded: armour is a real in WC3 and a hero's is fractional off its Agility
-      // (`realdef` 2.6 on a Death Knight — 1 − 2 + 12×0.3). The info panel prints 3, and the
+      // (2.6 on a Death Knight — 1 − 2 + 12×0.3). The info panel prints 3, and the
       // Armor slab's "Damage Reduction: 13%" is only right off the 2.6.
-      armor: isHero && realdef > 0 ? realdef : b ? num(b, "def", 0) : 0,
+      armor: snapArmor((b ? num(b, "def", 0) : 0) + (isHero ? gameNum("AgiDefenseBase") + agiAttr * gameNum("AgiDefenseBonus") : 0)),
       defUp: b ? num(b, "defUp", 0) : 0,
       stockMax: b ? num(b, "stockMax", 0) : 0,
       stockRegen: b ? num(b, "stockRegen", 0) : 0,
@@ -973,6 +1039,18 @@ function soundBase(v: string): string {
   return s === "_" || s === "-" ? "" : s;
 }
 
+/** `Casterupgradename=Initiate, Adept, Master` — one name per research level, level 0 first. */
+export function casterNames(v: string): string[] {
+  return v.split(",").map((s) => s.replace(/^\s*"|"\s*$/g, "").trim()).filter(Boolean);
+}
+
+/** `Casterupgradetip="- Curse","- Curse|n- Anti-magic Shell",…` — one QUOTED body per level. The
+ *  seam is the `","` between them, as in upgrades.ts `quotedList`: a spell's name may hold a
+ *  comma of its own. */
+export function casterTips(v: string): string[] {
+  return v ? v.split(/"\s*,\s*"/).map((s) => s.replace(/^\s*"|"\s*$/g, "").trim()) : [];
+}
+
 // WC3 tooltip text (Tip/Ubertip) uses |cAARRGGBB…|r colour codes and |n line
 // breaks. That markup IS the tooltip's formatting, so only the surrounding quotes
 // the reader leaves on come off here; the HUD renders the rest (src/ui/wc3Text.ts).
@@ -1056,6 +1134,21 @@ function weaponSlots(w: Row | undefined, fn: Row | undefined, primaryVal: number
     });
   }
   return out;
+}
+
+/**
+ * A slot the table leaves UNDECLARED, as the object editor shows it when a map fills one in
+ * (objectData.ts `declareSlots`). These are the stock rows' own values for such a slot, the same
+ * on every one of them: no number at all except one target, `atkType` "normal" and `showUI` 1.
+ */
+export function undeclaredSlot(slot: 0 | 1, primaryVal: number): WeaponSlotDef {
+  return {
+    slot, enabled: false, targets: [], damage: primaryVal, dice: 0, sides: 0, cooldown: 0,
+    damagePoint: 0, backswing: 0, range: 0, rangeBuffer: 250, weaponType: WeaponType.None,
+    attackType: AttackType.Normal, weaponSound: "", missileArt: "", missileSpeed: 900, missileArc: 0,
+    spillDist: 0, spillRadius: 0, damageLoss: 0, areaFull: 0, areaHalf: 0, areaQuarter: 0,
+    areaHalfFactor: 0.5, areaQuarterFactor: 0.25, splashTargets: [], targetCount: 1, showUI: true,
+  };
 }
 
 /** A comma-separated token list, minus the SLK's "-"/"_" empties, lowercased. */
@@ -1234,7 +1327,10 @@ export function destructibleUnitDef(d: {
     shadowX: 0,
     shadowY: 0,
     speed: 0,
+    minSpeed: 0,
+    maxSpeed: 0,
     turnRate: 0,
+    orientInterp: 0,
     moveHeight: 0,
     propWin: 60,
     collision: d.radius,

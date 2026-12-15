@@ -51,6 +51,10 @@ export interface MapDestructible {
    * the riverbed the bridge spans, i.e. underneath it.
    */
   walkable: boolean;
+  /** `occH` — "Occlusion Height" (WESTRING_BEVAL_OCCH), the height the type starts with for
+   *  `GetDestructableOccluderHeight`. 0 on an elevator: blizzard.j's GetElevatorHeight reads the
+   *  lift's level back out of this number (`1 + occH / bj_CLIFFHEIGHT`), so it starts at level 1. */
+  occH: number;
   /** `targType` verbatim — the weapon-target class this destructible presents. The stock data
    *  uses five: `tree` (27 types), `debris` (77), `wall` (15), `bridge` (100), `decoration` (28).
    *  It is matched against a weapon's own Targets Allowed, and that list really does name them:
@@ -101,6 +105,39 @@ export interface MapDestructible {
 
 /** Read one destructible's row. Returns undefined for a plain doodad (no DestructableData row). */
 export type DestructableRow = (typeId: string) => { string(col: string): string | undefined } | undefined;
+
+/**
+ * The row a PLACED destructible reads: the install's, unless the map's own `war3map.w3b`
+ * touched the type — or invented it.
+ *
+ * A map's destructible table is laid over the viewer's `doodadsData` at load (the same pass
+ * that applies `.w3u` to the units), but the placed records were read off a fresh copy of the
+ * install's `Units\DestructableData.slk`, so every edit a map made to a destructible it PLACED
+ * was thrown away: a CUSTOM type had no row at all and was taken for scenery, and a stock type
+ * kept its stock numbers. The Flight from Lordaeron (UndeadX02) is both at once — its city
+ * exit is `B000`, a "Big Elf Gate" made from `ATg1` (1000 hit points, `Gate1Path`), whose
+ * death is what clears the line-of-sight blockers barring the exit
+ * (`LOS Clear ExitDoor`: `TriggerRegisterDestDeathInRegionEvent`), so with no body to break
+ * the chapter could not be finished; and its gates `DTg5`/`LTe1` are written down to 150
+ * hit points from the table's 500.
+ *
+ * `touched` says whether the map changed a type the install has (the caller compares the
+ * live row against the snapshot it took before the map's edits — `rowTouched`). An untouched
+ * type keeps reading `base`, which is the edition-aware table the rest of the loader uses.
+ */
+export function mapDestructableRows(base: DestructableRow, edited: DestructableRow, touched: (typeId: string) => boolean): DestructableRow {
+  return (id) => (touched(id) ? (edited(id) ?? base(id)) : (base(id) ?? edited(id)));
+}
+
+/** Whether a map's object data changed a row: its fields now against the copy taken before
+ *  the map's files were laid over the table. A row with no snapshot is one the map invented. */
+export function rowTouched(before: Record<string, unknown> | undefined, now: Record<string, unknown> | undefined): boolean {
+  if (!now) return false;
+  if (!before) return true;
+  const keys = new Set([...Object.keys(before), ...Object.keys(now)]);
+  for (const k of keys) if (before[k] !== now[k]) return true;
+  return false;
+}
 
 export function collectMapDestructibles(
   doodads: DoodadInstance[],
@@ -158,6 +195,7 @@ export function destructibleRecord(
     pathTexDeath,
     isTree: targType === "tree",
     walkable: row.string("walkable") === "1",
+    occH: Number(row.string("occH")) || 0,
     targType,
     selectable,
     radius: Number(row.string("radius")) || 0,

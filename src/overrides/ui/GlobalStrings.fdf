@@ -25,6 +25,12 @@ StringList {
     // is a mode rather than a guest list.
     COLON_OBSERVER_MODE         "Observer Mode:",
 
+    // The right-click menu on a map and on a replay (src/ui/contextMenu.ts). Its other row is the
+    // game's own DELETE; the question that one asks of a map is worded as the game's
+    // DELETE_REPLAY_MESSAGE is, because the game never offered to delete a map.
+    OPEN_FILE_LOCATION          "Open file location",
+    DELETE_MAP_MESSAGE          "Are you sure you want to delete the map '%s'?",
+
     // Options → Gameplay, directly under AUTOSAVE_REPLAY ("Automatically Save Replays").
     COMPUTER_PLUS_DEFAULT       "Use Computer+ as default AI",
 
@@ -130,4 +136,7 @@ StringList {
     // The game names four races in this table and never a neutral one -- the World Editor's
     // palette calls that column by its PLAYER ("Neutral Passive"), which is not a race.
     NEUTRAL                     "Neutral",
+
+    // The loading screen's line under the minimap (src/overrides/ui/Loading.fdf): who made the map.
+    CREATED_BY                  "Created by: %s",
 }

@@ -108,6 +108,10 @@ console.log("\na unit that is off the field gets no dot, not even its owner's (i
   check("all five off-field friendlies are gone from the minimap", minimapDots(world, vp).length, 1);
   check("…and the one left is the unit actually standing on the map", minimapDots(world, vp)[0].x, 400);
   check("an ENEMY inside a burrow gets no dot either", minimapDots(world, vp).every((d) => d.owner === 0), true);
+  // `hideOnMinimap` (unitUI "Hide Minimap Display"): Risk Europe sets it on every unit and draws
+  // its own marks, so a dot of ours beside one would be a second, wrong one.
+  world.units.get(7).hideOnMinimap = true;
+  check("a type that asks for no dot has none, on its owner's screen either", minimapDots(world, vp), []);
 }
 
 console.log("\nunits nobody can see are hidden for everyone, whatever the fog says");
@@ -316,6 +320,24 @@ console.log("\nminimap glyphs appear on discovery and stay (#71)");
   check("the tavern draws too (nbmmIcon set)", all.filter((i) => i.icon === ICON_NEUTRAL_BUILDING).length, 1);
   check("the murloc hut does not (no nbmmIcon)", all.some((i) => i.x === 800), false);
   check("an ENEMY building is not a neutral glyph", all.some((i) => i.x === 900), false);
+
+  // Our own markers (src/ui/minimapMarkers.ts): the map's art always wins over them.
+  const { ownMarker, campBeside } = require(join(REPO, ".sim-build", "src", "ui", "minimapMarkers.js"));
+  const tavern = all.find((i) => i.icon === ICON_NEUTRAL_BUILDING), mine = all.find((i) => i.icon === ICON_GOLD_MINE);
+  const no = () => false;
+  check("a tavern wears the T house", ownMarker(tavern, [], no)?.key, "houseT");
+  check("both fountains wear the F", ["nfoh", "nmoo"].map((typeId) => ownMarker({ ...tavern, typeId }, [], no)?.key), ["houseF", "houseF"]);
+  check("a mercenary camp wears the M, a marketplace the merchant's S", ["nmer", "nmrf", "nmrk", "ngme"].map((typeId) => ownMarker({ ...tavern, typeId }, [], no)?.key), ["houseM", "houseM", "houseS", "houseS"]);
+  check("a way gate wears the W", ownMarker({ ...tavern, typeId: "nwgt" }, [], no)?.key, "houseW");
+  check("a dragon roost keeps the stock house", ownMarker({ ...tavern, typeId: "ndrr" }, [], no), null);
+  check("a gold mine wears ours", ownMarker(mine, [], no)?.key, "gold");
+  check("…unless the map ships the file", ownMarker(mine, [], (p) => p === ICON_GOLD_MINE), null);
+  check("a script's icon on the building (tile-snapped) keeps ours off it", ownMarker(tavern, [{ x: tavern.x - 127, y: tavern.y - 127 }], no), null);
+  check("…and one elsewhere does not", ownMarker(tavern, [{ x: tavern.x + 600, y: tavern.y }], no)?.key, "houseT");
+  const g = { x: 50, y: 50, r: 7 };
+  check("a camp on a building steps clear of it", Math.round(Math.hypot(campBeside({ x: 50, y: 50, r: 4 }, [g], 168, 168).x - 50, campBeside({ x: 50, y: 50, r: 4 }, [g], 168, 168).y - 50) * 10), 88);
+  check("a camp well away from it stays where it is", (({ x, y }) => [x, y])(campBeside({ x: 70, y: 50, r: 4 }, [g], 168, 168)), [70, 50]);
+  check("…and it never leaves the picture", campBeside({ x: 50, y: 166, r: 4 }, [{ ...g, y: 166 }], 168, 168).y < 168, true);
 }
 
 // ---------------------------------------------------------------------------------------

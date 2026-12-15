@@ -28,7 +28,7 @@ import War3MapW3d from "mdx-m3-viewer/dist/cjs/parsers/w3x/w3d/file";
 import { MappedData } from "mdx-m3-viewer/dist/cjs/utils/mappeddata";
 import { PrimaryAttribute, toArmorType, toAttackType, toMoveType, toPrimaryAttribute, toRegenType, toWeaponType } from "./enums";
 import { gameNum } from "./gameplayConstants";
-import { heroUnitId, syncPrimaryWeapon, type UnitDef, type UnitRegistry, type WeaponSlotDef } from "./units";
+import { casterNames, casterTips, heroUnitId, snapArmor, syncPrimaryWeapon, undeclaredSlot, type UnitDef, type UnitRegistry, type WeaponSlotDef } from "./units";
 import { emptyAbilityLevel, mdlPath, reReadAbilityBuffArt, shapeRow, normalizeTargetFlags, type AbilityDef, type AbilityLevel, type AbilityRegistry, type BuffSource } from "./abilities";
 import { blankItemDef, type ItemDef, type ItemRegistry } from "./items";
 import type { UpgradeDef, UpgradeRegistry } from "./upgrades";
@@ -106,13 +106,12 @@ function shadowName(v: string): string {
 }
 
 const bool01 = (v: Val): boolean => n(v) === 1;
-/** An armour value with the float noise of the Agility fold cleared (13 × 0.3 is 3.9000000000000004). */
-const snapArmor = (v: number): number => Math.round(v * 1e6) / 1e6;
 
-/** One weapon SLOT, addressed the way the `ua1*` / `ua2*` code families do. A row that
- *  declares no such slot simply ignores the override, exactly as the SLK loader does. */
+/** One weapon SLOT, addressed the way the `ua1*` / `ua2*` code families do — by its NUMBER, not
+ *  its place in the list, since a type may declare only its second. A type that declares no such
+ *  slot ignores the override; a map that states Targets Allowed declares it (declareSlots). */
 function slot(d: UnitDef, i: 0 | 1): WeaponSlotDef | undefined {
-  return d.weapons[i];
+  return d.weapons.find((w) => w.slot === i);
 }
 /** Write one field on both slots' worth of codes with one line each. `w1`/`w2` below. */
 function w1<T>(conv: (v: Val) => T, set: (w: WeaponSlotDef, v: T) => void) {
@@ -174,6 +173,8 @@ export const UNIT_SETTERS: Record<string, (d: UnitDef, v: Val) => void> = {
   udea: (d, v) => { d.deathType = n(v); },
   // "Art - Special": what an exploding death leaves (SetUnitExploded).
   uspa: (d, v) => { d.specialArt = normModel(s(v)); },
+  // "Art - Caster Upgrade": the info panel's Rank card (UnitDef.casterUpgradeArt).
+  ucua: (d, v) => { d.casterUpgradeArt = normIcon(s(v)); },
   ubpx: (d, v) => { d.buttonX = n(v); },
   ubpy: (d, v) => { d.buttonY = n(v); },
   // "Art - Tinting Color" — three 0–255 channels written as three separate codes. Each lands
@@ -295,7 +296,7 @@ export const UNIT_SETTERS: Record<string, (d: UnitDef, v: Val) => void> = {
   // "Attacks Enabled" (weapsOn). A custom unit may switch a slot on or off outright — the
   // same mask the `renw` upgrades write. 1 = slot 1, 2 = slot 2, 3 = both. This can MOVE which
   // slot is primary, which is the other reason the summary is re-derived rather than patched.
-  uaen: (d, v) => { d.weapons.forEach((w, i) => { w.enabled = (n(v) & (1 << i)) !== 0; }); },
+  uaen: (d, v) => { d.weapons.forEach((w) => { w.enabled = (n(v) & (1 << w.slot)) !== 0; }); },
   uacq: (d, v) => { d.acquireRange = n(v); },
   // `minRange` — the dead zone inside which the unit cannot fire at all (the siege four's
   // 250). A UNIT column, not a slot one, so it is the def's; weaponsFromDef hands it on.
@@ -315,8 +316,14 @@ export const UNIT_SETTERS: Record<string, (d: UnitDef, v: Val) => void> = {
   // --- Movement -------------------------------------------------------------------
   umvt: (d, v) => { d.moveType = toMoveType(s(v)); },
   umvs: (d, v) => { d.speed = n(v); },
+  // "Movement - Speed Minimum / Maximum": the type's own clamp, 0 = the gameplay constant
+  // (UnitDef.minSpeed). HumanX04 sets `umis` 40 on its Prison Wagon.
+  umis: (d, v) => { d.minSpeed = n(v); },
+  umas: (d, v) => { d.maxSpeed = n(v); },
   umvh: (d, v) => { d.moveHeight = n(v); },
   umvr: (d, v) => { d.turnRate = n(v); },
+  uori: (d, v) => { d.orientInterp = n(v); }, // "Art - Orientation Interpolation" (sim/orient.ts)
+  uprw: (d, v) => { d.propWin = n(v); }, // "Art - Propulsion Window (degrees)" (SimWorld.propWindowOf)
 
   // --- Pathing --------------------------------------------------------------------
   ucol: (d, v) => { d.collision = n(v); },
@@ -377,6 +384,9 @@ export const UNIT_SETTERS: Record<string, (d: UnitDef, v: Val) => void> = {
   uhos: (d, v) => { d.hostilePal = bool01(v); },
   uspe: (d, v) => { d.special = bool01(v); },
   ucam: (d, v) => { d.campaign = bool01(v); },
+  // "Editor - Tilesets" (UnitBalance `tilesets`): which tilesets ChooseRandomCreep may draw the
+  // type on (UnitRegistry.chooseRandomCreep) and the Mechanical Critter may pick it for.
+  util: (d, v) => { d.tilesets = s(v).split(",").map((x) => x.trim().toUpperCase()).filter((x) => x && x !== "_" && x !== "-"); },
   // "Stats - Transported Size" — how many SEATS this unit takes in a cargo hold, which is not
   // one for the siege roster. See UnitDef.cargoSize.
   ucar: (d, v) => { d.cargoSize = Math.max(1, n(v)); },
@@ -392,6 +402,7 @@ export const UNIT_SETTERS: Record<string, (d: UnitDef, v: Val) => void> = {
   // "Stats - Hide Minimap Display" is the OTHER neutral-building flag; this one is
   // "Show Neutral Building Icon" — the house glyph a usable neutral building wears.
   unbm: (d, v) => { d.minimapIcon = bool01(v); },
+  uhom: (d, v) => { d.hideOnMinimap = bool01(v); },
   // Economy.
   ufoo: (d, v) => { d.foodUsed = n(v); },
   ufma: (d, v) => { d.foodMade = n(v); }, // a custom Farm that supplies nothing was this
@@ -455,21 +466,19 @@ export const UNIT_FIELD_NOTES: Record<string, string> = {
   // World-Editor-only: which palette/tileset a type is offered under, and whether the editor
   // draws a placement helper for it. None of it survives into a running match.
   udro: "editor palette only (dropItems)", uine: "editor palette only (inEditor)",
-  util: "editor palette only (tilesets)",
   utss: "editor palette only (tilesetSpecific)", uuch: "editor placement helper (useClickHelper)",
   unsf: "editor palette only (EditorSuffix)",
 
   // Art we do not drive yet. Each names a real WC3 behaviour; the note is the feature that
   // has to exist before the field has anywhere to land.
   ubpr: "no per-bone art overrides (Boneprops)",
-  ucua: "no caster-upgrade art (Casterupgradeart)", ussi: "no score screen (ScoreScreenIcon)",
+  ussi: "no score screen (ScoreScreenIcon)",
   utaa: "no per-unit Targetart hook",
   uept: "no elevation sampling (elevPts)", uerd: "no elevation sampling (elevRad)",
   ufrd: "fog radius is taken from sight, not fogRad",
   ulos: "no fat line-of-sight (fatLOS)", uver: "a map's own fileVerFlags (the table's `_V1` twin is picked at load, units.ts unitModelPath)",
   umxp: "no terrain pitch/roll on models (maxPitch)", umxr: "no terrain pitch/roll on models (maxRoll)",
-  uori: "orientInterp — turnRate carries the turn; no interpolation mode",
-  uprw: "no propulsion window (propWin)", uscb: "no bull-scaling (scaleBull)",
+  uscb: "no bull-scaling (scaleBull)",
   usew: "no selection circle on water flag", ushr: "no shadow-on-water flag",
   uslz: "no selection-circle Z offset (selZ)",
   utcc: "no custom team colour (customTeamColor)", utco: "no team-colour override (teamColor)",
@@ -485,8 +494,6 @@ export const UNIT_FIELD_NOTES: Record<string, string> = {
   umh1: "missiles always home (MissileHoming)", umh2: "missiles always home (MissileHoming)",
 
   // Movement / pathing we do not model yet.
-  umas: "maxSpd — no speed clamp of either kind is applied yet, per-type or global",
-  umis: "minSpd — no speed clamp of either kind is applied yet, per-type or global",
   umvf: "no move floor (moveFloor)", uabr: "no AI buffer radius (buffRadius)",
   upap: "no placement-prevention list (preventPlace)", upaw: "no water-radius placement (requireWaterRadius)",
   urpo: "no unit repulsion (repulse)", urpg: "no unit repulsion (repulseGroup)",
@@ -502,19 +509,18 @@ export const UNIT_FIELD_NOTES: Record<string, string> = {
   ucbo: "no build-on-top (canBuildOn)", uibo: "no build-on-top (isBuildOn)",
   ufle: "canFlee — no creep flee behaviour (and only 2 stock rows clear it)", ufor: "no formation ranks (formation)",
   uhhb: "no hero bar hiding (hideHeroBar)", uhhd: "no hero death message (hideHeroDeathMsg)",
-  uhhm: "no hero minimap glyph hiding (hideHeroMinimap)", uhom: "hideOnMinimap — 0 on all 836 stock rows; no engine hook",
+  uhhm: "no hero minimap glyph hiding (hideHeroMinimap)",
   unbr: "no random neutral-building rolls (nbrandom)",
   urva: "no altar revive-at list (Reviveat)",
 
   // Text we do not print yet.
   ides: "Description — the HUD prints Ubertip (utub), which IS applied",
-  ucun: "no caster-upgrade name (Casterupgradename)", ucut: "no caster-upgrade tip (Casterupgradetip)",
   upru: "nameCount — the proper-name pool's length is taken from upro itself",
 };
 
 /** The five codes `applyMods` folds in after the loop, plus the text codes it resolves
  *  through the .wts. Listed for the coverage test — they are handled, just not in UNIT_SETTERS. */
-export const UNIT_DEFERRED_FIELDS = ["uhpm", "umpm", "udef", "ua1b", "ua2b", "unam", "upro", "utip", "utpr", "uawt", "utub", "uhot"];
+export const UNIT_DEFERRED_FIELDS = ["uhpm", "umpm", "udef", "ua1b", "ua2b", "unam", "upro", "utip", "utpr", "uawt", "utub", "uhot", "ucun", "ucut"];
 
 /**
  * Apply one modified object's field overrides onto a UnitDef (mutated in place).
@@ -543,6 +549,7 @@ function applyMods(def: UnitDef, mods: Array<{ id: string; value: Val }>, trigSt
   let rawArmor: number | undefined;
   const rawDmg: Array<number | undefined> = [undefined, undefined];
 
+  declareSlots(def, mods);
   for (const m of mods) {
     switch (m.id) {
       case "unam": def.name = trigStr(s(m.value)); continue;
@@ -558,6 +565,10 @@ function applyMods(def: UnitDef, mods: Array<{ id: string; value: Val }>, trigSt
       case "uawt": def.awakenTip = trigStr(s(m.value)); continue; // Awakentip — and the TAVERN's
       case "utub": def.description = trigStr(s(m.value)); continue;
       case "uhot": def.hotkey = (trigStr(s(m.value)).trim()[0] ?? "").toUpperCase(); continue;
+      // The caster's Rank block: a name and a spell list per research level. Resolved BEFORE
+      // splitting, as `upro` is — the whole list is one TRIGSTR_.
+      case "ucun": def.casterUpgradeNames = casterNames(trigStr(s(m.value))); continue;
+      case "ucut": def.casterUpgradeTips = casterTips(trigStr(s(m.value))); continue;
       case "uhpm": rawHp = n(m.value); continue;
       case "umpm": rawMana = n(m.value); continue;
       case "udef": rawArmor = n(m.value); continue;
@@ -583,13 +594,38 @@ function applyMods(def: UnitDef, mods: Array<{ id: string; value: Val }>, trigSt
     def.armor = snapArmor(def.armor + (def.agility - was.agi) * gameNum("AgiDefenseBonus"));
   }
   const primary = primaryVal(def);
-  def.weapons.forEach((w, i) => {
-    if (rawDmg[i] !== undefined) w.damage = rawDmg[i]! + primary;
+  def.weapons.forEach((w) => {
+    const raw = rawDmg[w.slot];
+    if (raw !== undefined) w.damage = raw + primary;
     else w.damage += primary - was.primary;
   });
+  // …and a list a map CLEARED takes its slot away again, as "_" does in the table.
+  def.weapons = def.weapons.filter((w) => w.targets.length > 0);
 
   // 2. The slots are settled; re-derive the flat attack* view from them.
   syncPrimaryWeapon(def);
+}
+
+/**
+ * A WEAPON SLOT IS MADE BY ITS TARGETS ALLOWED, wherever that list is written. The SLK loader
+ * reads it so (units.ts `weaponSlots`: a row whose `targs` is "_" declares no slot), and 250 of
+ * the 837 stock rows declare none at all — every Farm, Altar and town hall. But the object editor
+ * shows BOTH attacks on every unit, so a map may base its tower on a Farm and fill one in, and
+ * there was no slot for those `ua1*` edits to land on: they were all dropped, and the tower came
+ * up unarmed without a word. (Mini Dota's towers are `hhou` with `ua1g` "ground,structure,…,ward",
+ * `uaen` 1, `ua1b` 79 and range 700, and its Castle is an `ogre`; nothing on the map ever fired.)
+ *
+ * So a stated list DECLARES the slot before the edits are read, whatever order the map wrote them
+ * in, and the rest of the object lands on it as on any other. It comes up switched OFF — that is
+ * `uaen`'s to say, and every unarmed row's own `weapsOn` is 0.
+ */
+function declareSlots(def: UnitDef, mods: ReadonlyArray<{ id: string; value: Val }>): void {
+  for (const i of [0, 1] as const) {
+    if (slot(def, i)) continue;
+    const stated = mods.find((m) => m.id === (i === 0 ? "ua1g" : "ua2g"));
+    if (stated && targetList(s(stated.value)).length) def.weapons.push(undeclaredSlot(i, primaryVal(def)));
+  }
+  def.weapons.sort((a, b) => a.slot - b.slot);
 }
 
 /** A fresh clone of a UnitDef under a new id (arrays copied so overrides don't alias). The
@@ -812,6 +848,7 @@ export function readAbilityField(def: AbilityDef, metaId: string, level: number,
     case "levels": return def.levels;
     case "reqlevel": return def.reqLevel;
     case "levelskip": return def.levelSkip;
+    case "priority": return def.stealPriority ?? 0;
     case "hotkey": return def.hotkey;
     case "researchtip": return def.researchTip;
     case "researchubertip": return def.researchUberTip;
@@ -898,6 +935,7 @@ function applyAbilityMods(def: AbilityDef, mods: AbilMod[], meta: MappedData, tr
       case "levels": def.levels = n(m.value); break;
       case "reqlevel": def.reqLevel = n(m.value); break;
       case "levelskip": def.levelSkip = n(m.value); break;
+      case "priority": def.stealPriority = n(m.value); break;
       // A hotkey is a STRING field like any tip, so the World Editor stores it the same way: as a
       // TRIGSTR key into war3map.wts. Extreme Candy War's Concussive Shot and Wing Clip write
       // `ahky` = "TRIGSTR_1737" / "TRIGSTR_2047" ("C" / "W"), and taking the first letter of the
@@ -1176,7 +1214,7 @@ function applyUpgradeMods(def: UpgradeDef, mods: AbilMod[], meta: MappedData, tr
       case "Name": setLevel(def.names, lvl, trigStr(s(m.value))); break;
       case "Tip": setLevel(def.tips, lvl, trigStr(s(m.value))); break;
       case "Ubertip": setLevel(def.uberTips, lvl, trigStr(s(m.value))); break;
-      case "Hotkey": setLevel(def.hotkeys, lvl, s(m.value)); break;
+      case "Hotkey": setLevel(def.hotkeys, lvl, trigStr(s(m.value))); break;
       case "Art": setLevel(def.icons, lvl, s(m.value).replace(/\//g, "\\")); break;
       default: break; // Requires/Requiresamount (see above), EditorSuffix, inherit, global
     }
@@ -1196,7 +1234,7 @@ export function applyMapUpgradeData(registry: UpgradeRegistry, w3qBytes: Uint8Ar
   let count = 0;
 
   for (const obj of w3q.customTable.objects) {
-    const base = registry.base(obj.oldId) ?? registry.get(obj.oldId);
+    const base = (layer.skin ? registry.get(obj.newId) : undefined) ?? registry.base(obj.oldId) ?? registry.get(obj.oldId);
     if (!base) continue;
     const def = cloneUpgrade(base, obj.newId);
     applyUpgradeMods(def, obj.modifications as AbilMod[], meta, trigStr);
@@ -1204,7 +1242,7 @@ export function applyMapUpgradeData(registry: UpgradeRegistry, w3qBytes: Uint8Ar
     count++;
   }
   for (const obj of w3q.originalTable.objects) {
-    const base = layer.over ? registry.get(obj.oldId) : registry.base(obj.oldId);
+    const base = layer.skin || layer.over ? registry.get(obj.oldId) : registry.base(obj.oldId);
     if (!base) continue;
     const def = cloneUpgrade(base, obj.oldId);
     applyUpgradeMods(def, obj.modifications as AbilMod[], meta, trigStr);
@@ -1421,9 +1459,24 @@ function cloneTech(base: TechDef, id: string): TechDef {
   };
 }
 
+/** Lay a map's dependency equivalents (war3mapMisc.txt `[TWN2] DependencyOr=…`, see
+ *  `MapMisc.equivalents`) over the tech graph. A section the install has no row for is a group of
+ *  the map's own: a requirement may name it, and only this line says what meets it. */
+export function applyMapEquivalents(tech: TechRegistry, equivalents: ReadonlyMap<string, readonly string[]>): number {
+  for (const [id, ids] of equivalents) {
+    const base = tech.get(id);
+    const def = cloneTech(base, id);
+    if (!base.id) def.name = id;
+    def.dependencyOr = [...ids];
+    tech.setCustom(id, def);
+  }
+  return equivalents.size;
+}
+
 /** One object's tech overrides, applied onto a (already cloned) node. */
 function applyTechMods(def: TechDef, mods: AbilMod[], trigStr: (v: string) => string): boolean {
   let touched = false;
+  let tiersUsed = Infinity;
   for (const m of mods) {
     // The display name, for the yellow "Requires: …" line a gated button prints. Carried here as
     // well as on the UnitDef because a pseudo-tech (TWN2, HERO) has no unit row to read it off.
@@ -1439,12 +1492,13 @@ function applyTechMods(def: TechDef, mods: AbilMod[], trigStr: (v: string) => st
       touched = true;
       continue;
     }
-    // `Requirescount` ("Requirements - Tiers Used") only ever GROWS the tier list here: the
-    // tiers themselves arrive as their own fields, and a tier the map doesn't mention keeps
-    // whatever the base type had (WC3 stores the whole ladder, not a diff).
+    // `Requirescount` ("Requirements - Tiers Used") is how many tiers are live, as techtree.ts
+    // reads it off the install's own rows. The tiers arrive as fields of their own, in any order,
+    // and one the map doesn't mention keeps the base type's (WC3 stores the whole ladder, not a
+    // diff), so the ladder grows here and is cut to the count once every field is in.
     if (m.id === "urqc") {
-      const want = Math.max(1, n(m.value));
-      while (def.requiresTiers.length < want) def.requiresTiers.push([]);
+      tiersUsed = Math.max(1, n(m.value));
+      while (def.requiresTiers.length < tiersUsed) def.requiresTiers.push([]);
       touched = true;
       continue;
     }
@@ -1459,6 +1513,9 @@ function applyTechMods(def: TechDef, mods: AbilMod[], trigStr: (v: string) => st
     def.requiresTiers[t] = techList(m.value);
     touched = true;
   }
+  // 0 is a real answer: a vampire lord made from the Blood Mage needs no Keep for the second one
+  // (Warhammer: Eternal Strife), only `Requires`, which a count of 0 still leaves standing.
+  if (def.requiresTiers.length > tiersUsed) def.requiresTiers.length = tiersUsed;
   return touched;
 }
 

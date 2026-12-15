@@ -826,6 +826,22 @@ console.log("a target teleported out of sight");
   check(`ordered through the fog: still marching on it (target ${u.targetId}, x ${u.x.toFixed(0)})`, u.targetId === far.id && u.x > 900);
 }
 
+// ── Return fire asks the fog with the victim's OWNER, not its team alone (NightElf05) ─────
+// Player 11's woken Druid of the Claw shares a campaign force (a team) with Player 0, whose
+// eyes are nowhere near it. Asked by team, the bear turned on the Keeper hitting it and
+// dropped him the same tick as "gone into the fog". Here only the owner's eyes see anything.
+console.log("return fire sees through the owner's eyes");
+{
+  const w = new SimWorld(grid(), 1);
+  w.visibleToTeam = (team, x, y, owner) => owner === 11;
+  const bear = addUnit(w, 1, 11, 500, 500);
+  const keeper = addUnit(w, 2, 0, 900, 500);
+  w.issueOrder(2, { kind: "attack", targetId: bear.id, force: false });
+  run(w, 5);
+  check(`the struck bear fights the Keeper back (order ${bear.order}, target ${bear.targetId})`, bear.order === "attack" && bear.targetId === keeper.id);
+  check(`…and lands blows on him (hp ${keeper.hp}/${keeper.maxHp})`, keeper.hp < keeper.maxHp);
+}
+
 // A SHIFT-QUEUED attack is the next order, not the acquisition scan's business: the first
 // target dying hands the unit to the queued one, even with a nearer enemy standing beside it.
 {
@@ -865,6 +881,55 @@ console.log("a target teleported out of sight");
   check(`re-ordered onto the same target: turning with the cooldown still running (${same.toFixed(2)}s left)`, same > 0.3);
   const hold = turnsAt((w) => w.issueOrder(1, { kind: "hold" }));
   check(`Hold Position: turns to what it can strike at once (${hold.toFixed(2)}s left)`, hold > 0.3);
+}
+
+// A Targets Allowed list that names no KIND restricts no kind — the rule an ability row already
+// follows. W3Champions' Legion TD gives every wave creep `ua1g=enemies,vulnerable` and every
+// fighter `ua1g=enemies`, and in the game those creeps hit the fighters and the King's
+// structure; read as a kind allow-list they could hit nothing and every wave stood still.
+// `none` keeps meaning nothing, and a list that DOES name a kind still restricts.
+console.log("a weapon whose targets name no kind may hit any kind");
+{
+  const w = new SimWorld(grid(), 1);
+  const slot = (targets) => ({ ...WEAPON(), targets });
+  const crab = addUnit(w, 1, 0, 500, 500, { weapons: [slot(["enemies", "vulnerable"])] });
+  const nothing = addUnit(w, 2, 0, 500, 600, { weapons: [slot(["none"])] });
+  const airOnly = addUnit(w, 3, 0, 500, 700, { weapons: [slot(["air", "enemies"])] });
+  const king = addUnit(w, 4, 1, 560, 500, { weapons: [] });
+  king.targClass = "structure"; // the type's own `targType`, as the registry hands it over
+  const fighter = addUnit(w, 5, 1, 560, 600, { weapons: [] });
+  check("kind-less list hits a structure", w.weaponVs(crab, king) !== null);
+  check("kind-less list hits a ground unit", w.weaponVs(crab, fighter) !== null);
+  check("`none` hits nothing", w.weaponVs(nothing, fighter) === null);
+  check("…and a stock ground-only list still refuses a structure", w.weaponVs(addUnit(w, 6, 0, 500, 800, { weapons: [slot(["ground", "enemies"])] }), king) === null);
+  check("an air-only list still refuses the ground", w.weaponVs(airOnly, fighter) === null);
+}
+
+// ── A unit choosing for ITSELF takes a body before a building (Test of Balance: its waves stood at
+// the Sacred Pillar hitting it with the heroes a few steps away).
+console.log("picking its own target: bodies before buildings");
+{
+  const w = new SimWorld(grid(), 1);
+  const foe = addUnit(w, 1, 1, 800, 800);
+  const hall = w.add(addSpec(2, 0, 900, 800, { weapons: [], speed: 0, isBuilding: true, radius: 32 }), { constructionLeft: 0, queue: [] });
+  run(w, 1);
+  check("alone with a building, it attacks the building", foe.order === "attack" && foe.targetId === hall.id);
+  const hero = addUnit(w, 3, 0, 800, 1150, { weapons: [] });
+  run(w, 3);
+  check("an enemy body comes into reach: it turns on that", foe.targetId === hero.id);
+
+  const w2 = new SimWorld(grid(), 1);
+  const f2 = addUnit(w2, 1, 1, 800, 800);
+  w2.add(addSpec(2, 0, 900, 800, { weapons: [], speed: 0, isBuilding: true, radius: 32 }), { constructionLeft: 0, queue: [] });
+  addUnit(w2, 3, 0, 800, 1150, { weapons: [] });
+  w2.issueOrder(1, { kind: "attack", targetId: 2 });
+  run(w2, 3);
+  check("ORDERED onto the building, it stays on it", f2.targetId === 2);
+
+  const { Authority } = require(join(REPO, ".sim-build", "src", "game", "authority.js"));
+  const current = (world, id) => Authority.prototype.currentOrderId.call({ sim: world }, id);
+  check("GetUnitCurrentOrder: a fight it picked up itself is no order (0)", current(w, 1) === 0);
+  check("…an ordered one is 'attack'", current(w2, 1) === 851983);
 }
 
 console.log(failures === 0 ? "\nattack-order: all checks passed" : `\nattack-order: ${failures} FAILED`);

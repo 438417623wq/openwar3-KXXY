@@ -1,4 +1,5 @@
 import { MappedData } from "mdx-m3-viewer/dist/cjs/utils/mappeddata";
+import { SKIN_FILES, backfillStrings, loadProfile } from "./reforgedProfiles";
 import { layCustomKeys } from "./customKeys";
 import type { DataSource } from "../vfs/types";
 import { gameNum } from "./gameplayConstants";
@@ -312,6 +313,10 @@ export interface AbilityDef {
   levels: number; // max learnable ranks
   reqLevel: number; // hero level required for rank 1 (ultimates: 6)
   levelSkip: number; // hero levels between ranks (basics: 2 → learn at 1,3,5)
+  /** `priority` — how much a Spell Breaker wants this spell's buff: Bloodlust and Frenzy 11, Inner
+   *  Fire 10, Slow 3, Faerie Fire 2, Curse 1, and 0 on every other row (spells.ts
+   *  `spellStealPlan`). Absent on a hand-built row, which is 0. */
+  stealPriority?: number;
   target: TargetType; // how it's cast (from KNOWN_ABILITIES; "passive" if unknown)
   /** The button draws on no card although the ability is there and can be cast — Channel's
    *  "Visible" option cleared (`shapeChannel`). Distinct from a script's hide, which also stops
@@ -1571,9 +1576,8 @@ function fillIntrinsicOrders(defs: Map<string, AbilityDef>, vfs: DataSource): st
   // A handful of autocast rows carry `Order` and no `Orderon`/`Orderoff` in AbilityFunc — the
   // Moon Well's `[Ambt]` (and its twin `Amb2`), Black Arrow `ANbs`, creep Frost Armor `ACfa` —
   // though the engine answers both orders for them, and the strings say so ("Right-click to
-  // activate auto-casting", `[Ambt] Untip`). The pair is what tells an autocast WITH a manual
-  // aim from a bare toggle (the command card's left button), so without it a left-click on
-  // the Moon Well's Replenish flipped its autocast instead of aiming it at a friendly unit.
+  // activate auto-casting", `[Ambt] Untip`). A script's order and a replay's
+  // are read against the pair, so a row without it could not be switched by either.
   // Only for a row that IS an autocast and not a stance or an item: an item ability that
   // gained the pair would put a button on its carrier's card (mapViewer's `CARRIED_ONTO_SHEET`).
   const autoPairs = new Map<string, [string, string]>();
@@ -1628,12 +1632,20 @@ export function loadAbilityRegistry(vfs: DataSource): AbilityRegistry {
   const data = new MappedData(decodeGameText(bytes));
 
   const func = new MappedData();
+  const bareBuffTips = new Set<string>(); // buffs whose Buffubertip was written unquoted — see buffUbertip
   for (const p of FUNC_FILES) {
     const b = vfs.rawBytes(p);
-    if (b) func.load(decodeGameText(b));
+    if (!b) continue;
+    const text = decodeGameText(b);
+    func.load(text);
+    // A map in w3x2Lni's layout files its buff tips here (data/reforgedProfiles.ts).
+    noteBareBuffTips(text, bareBuffTips);
+  }
+  for (const p of SKIN_FILES.ability) {
+    const b = vfs.rawBytes(p);
+    if (b) loadProfile(func, decodeGameText(b));
   }
   const strs = new MappedData();
-  const bareBuffTips = new Set<string>(); // buffs whose Buffubertip was written unquoted — see buffUbertip
   for (const p of STRING_FILES) {
     const b = vfs.rawBytes(p);
     if (!b) continue;
@@ -1641,6 +1653,7 @@ export function loadAbilityRegistry(vfs: DataSource): AbilityRegistry {
     strs.load(text);
     noteBareBuffTips(text, bareBuffTips);
   }
+  backfillStrings(strs, func);
   // The player's own file over both (data/customKeys.ts), which is where an ability's whole
   // `Un*` family comes from too: `Unhotkey`, `Untip` and `Unbuttonpos` are three of the eleven.
   layCustomKeys(strs, func);
@@ -1695,6 +1708,7 @@ export function loadAbilityRegistry(vfs: DataSource): AbilityRegistry {
       levels,
       reqLevel: num(r, "reqlevel", 0),
       levelSkip: num(r, "levelskip", 0),
+      stealPriority: num(r, "priority", 0),
       target: known ? known.target : "passive",
       targetFlags: normalizeTargetFlags(str(r, "targs1") || ""),
       autocast: !!known?.autocast,
@@ -1810,6 +1824,29 @@ export function loadAbilityRegistry(vfs: DataSource): AbilityRegistry {
   if (metaBytes) reg.meta = new MappedData(decodeGameText(metaBytes));
   return reg;
 }
+
+/**
+ * The SHOP'S MACHINERY — abilities that make a building a shop and are never a button on its
+ * card, whatever art and words their rows carry. Keyed on the base `code`:
+ *
+ *   `Aneu` (and its twin `Ane2`) / `Aall` — the counter: radius, "Interaction Type" and the two
+ *       flags that decide whether there is a Select User button at all (`SimWorld.shopInteract`).
+ *       That button is drawn from `Anei` (see UI_BUTTON_IDS), never from these rows, whose own
+ *       `Art` is `BTNSelectHeroOn.blp` — the red "?" placeholder.
+ *   `Apit` "Shop Purchase Item" — that the shop deals in items (`canPawnAt`).
+ *   `Asid` "Sell Items" / `Asud` "Sell Units" — that the shop keeps a scripted shelf of that
+ *       kind (`SimWorld.sellsKind`). Their Ubertips say what they are: "Permits the sale of
+ *       items." — a permission, not an order.
+ *
+ * A stock shop never shows them (the Marketplace's `abilList` is `Aneu,Asid,Avul,Asud,Apit` and
+ * its card is its wares), and the sheet a unit is BORN with holds none of them, since none is a
+ * KNOWN_ABILITIES code. They reached the card only through `UnitAddAbility`: Test of Balance
+ * strips `Ane2,Asid,Asud,Apit` off its Sacred Pillar while a day is fought and gives them back
+ * for the shop between days, and the pillar grew "Select Unit", "Sell Items" and "Sell Units"
+ * buttons the real client never draws. They stay ON the sheet (that is how a shelf is granted);
+ * only the card leaves them out.
+ */
+export const SHOP_MACHINERY_CODES: ReadonlySet<string> = new Set(["Aneu", "Aall", "Apit", "Asid", "Asud"]);
 
 /** Command buttons the ENGINE draws that are not abilities: they have a `[…]` section in
  *  AbilityFunc/AbilityStrings (name, tooltip, hotkey, icon, buttonpos) but no row in

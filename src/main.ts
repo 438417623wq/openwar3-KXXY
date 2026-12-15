@@ -56,7 +56,7 @@ import { OFFICIAL_SERVERS } from "./net/officialServer";
 import { observerSlots } from "./net/lobbySetup";
 import type { AdvancedOptions } from "./net/advancedOptions";
 import { WebSocketTransport } from "./net/transport";
-import { confirmNativeRenderer, exitApp, isAndroidApp, onServersFound, onShellClosing, setNativeMapTargets } from "./assets/nativeInstall";
+import { confirmNativeRenderer, exitApp, isAndroidApp, isDesktopApp, onServersFound, onShellClosing, setNativeMapTargets } from "./assets/nativeInstall";
 import { watchForUpdates } from "./ui/updatePrompt";
 import { gpuToJudge, maybeAskWeakGpu } from "./ui/weakGpu";
 import { startGamepad } from "./ui/gamepad";
@@ -93,6 +93,7 @@ import { readMapInfo, readMapPreviewBytes } from "./ui/mapBrowser";
 import { showGlueDialog } from "./ui/glueDialog";
 import { startsExplored } from "./world/mapKind";
 import type { MapPreview } from "./world/mapPreview";
+import { RECONNECT_UNSUPPORTED, supportsReconnect } from "./world/reconnect";
 import { parseMapInfo, type MapInfo, type NeutralPlayer, type PlayerSlot } from "./world/mapInfo";
 import { TerrainScene } from "./render/scene";
 import { buildTerrainMesh } from "./render/terrainMesh";
@@ -111,6 +112,7 @@ import { MenuScene } from "./render/menuScene";
 import { applyMenuCursor } from "./ui/cursor";
 import { applyGameFont } from "./ui/gameFont";
 import { setGameTipSkin } from "./ui/gameTip";
+import { setContextMenuSkin } from "./ui/contextMenu";
 import { tooltipSkinVars } from "./ui/hud";
 import { blpToCanvas } from "./render/blputil";
 
@@ -311,9 +313,7 @@ function mainMenuScreen(vfs: DataSource): { chrome: "MainMenu"; mount: () => Pro
         onLan: () => void glue.goTo(lanScreen(vfs)),
         onOptions: () => void glue.goTo(optionsScreen(vfs)),
         onCredits: () => void startCredits(vfs),
-        // Quit leaves through the shell's own exit (`exitApp`): a WebView ignores `window.close()`,
-        // so on Android the button did nothing until it asked the bridge (`App.exitApp`).
-        onQuit: () => exitApp(),
+        onQuit: () => void quitGame(),
       });
       void offerReconnect(vfs);
       return screen;
@@ -336,6 +336,10 @@ let reconnectAsking = false;
  * `rejoin`). No is a LEAVE, said to the room now (`abandonSeat`) rather than left to the hold —
  * the player's team learns at once that nobody is coming. Asked in the game's own message box,
  * like the update prompt; the words are ours, since the game has no reconnect to word.
+ *
+ * Only a melee map or one of Blizzard's own can be come back to (world/reconnect.ts). Thrown out
+ * of a game on any other, the player is told so instead of asked — for as long as that game is
+ * still going, seat held or not, since its host lets the seat go at the end of the countdown.
  */
 async function offerReconnect(vfs: DataSource): Promise<void> {
   if (reconnectAsking || matchLink) return;
@@ -352,12 +356,26 @@ async function offerReconnect(vfs: DataSource): Promise<void> {
       return;
     }
     const leftMs = await lobby.probeSeat();
+    const { start, peer, hostPeer } = session.match;
+    // Where the map is HERE — the host's path, or the copy a download left in Maps\Download\.
+    const path = localMapPath(installMaps, start.mapPath);
+    const info = path ? await readMapInfo(editionMaps(), path) : null;
+    if (info && !supportsReconnect(info) && (leftMs || lobby.matchStillOpen())) {
+      lobby.abandonSeat(); // still inside the countdown: the room need not wait it out
+      setTimeout(() => lobby.close(), 150); // …once the frame has left (as the No below)
+      await new Promise<void>((resolve) => {
+        void showGlueDialog({
+          container: ui, vfs, buttons: "ok", dimmed: true, text: RECONNECT_UNSUPPORTED,
+          onConfirm: resolve, onCancel: resolve,
+        });
+      });
+      return;
+    }
     if (!leftMs) {
       lobby.forgetMatch();
       lobby.close();
       return;
     }
-    const { start, peer, hostPeer } = session.match;
     // The time the relay will still hold the seat, counted down in the prompt itself — the same
     // clock the players still in the match are reading "Time to reconnect" off. At zero the seat
     // is gone, and so is the question.
@@ -401,9 +419,6 @@ async function offerReconnect(vfs: DataSource): Promise<void> {
       setTimeout(() => lobby.close(), 150);
       return;
     }
-    // Where the map is HERE — the host's path, or the copy a download left in Maps\Download\.
-    const path = localMapPath(installMaps, start.mapPath);
-    const info = path ? await readMapInfo(editionMaps(), path) : null;
     if (!info) {
       lobby.abandonSeat(); // the map is not in this install any more: there is no way back in
       lobby.close();
@@ -434,6 +449,28 @@ async function switchEdition(vfs: DataSource): Promise<void> {
     await menuScene?.reloadEdition();
     glueAudio?.swapEdition();
   }, mainMenuScreen(vfs));
+}
+
+/** How long a browser gets to act on `window.close()` before the menu is given back. */
+const QUIT_REFUSED_MS = 500;
+
+/**
+ * The main menu's Quit: picture and sound fade out together, at the edition switch's pace, and
+ * only then does the program close. (The in-game "Exit Program" closes at once and does not come
+ * through here.)
+ *
+ * It leaves through the shell's own exit (`exitApp`): a WebView ignores `window.close()`, so on
+ * Android the button did nothing until it asked the bridge (`App.exitApp`). A browser may refuse
+ * too — a page can only close a tab a script opened — and there the menu comes back, rather than
+ * leaving the player on a black, silent page.
+ */
+async function quitGame(): Promise<void> {
+  if (!(await glue.fadeAway(() => sounds?.fadeOutput(WORLD_FADE_MS)))) return;
+  exitApp();
+  if (isDesktopApp()) return; // the shell is closing; stay black until the window goes
+  await new Promise((r) => setTimeout(r, QUIT_REFUSED_MS));
+  sounds?.restoreOutput();
+  await glue.fadeBack();
 }
 
 /** The install's maps the current edition can open. A Reign of Chaos client never could read a
@@ -1453,6 +1490,7 @@ async function loadGame(
     // tenth to the preload, in the ratio the two were measured at on `(2)EchoIsles.w3x`
     // (~1.0 s of streaming against ~0.3 s of preload).
     const setupProgress = (p: number): void => loading?.setProgress(0.6 + 0.3 * p);
+    mapScene?.hostFor(link);
     await step(0.6, "script", () => (info.isMelee
       ? mapScene?.startMelee(config, setupProgress)
       : mapScene?.startCustom(config, setupProgress)));
@@ -1467,6 +1505,7 @@ async function loadGame(
     // skirmish passes none, and the controller runs exactly as it always has. Attach it AFTER
     // setup so the world it snapshots exists.
     if (link) {
+      if (mapScene) mapScene.reconnectable = supportsReconnect(info);
       mapScene?.attachMatchLink(link);
       // v1 has no host migration, so the room closing IS the end of the match — and this message
       // is the only evidence a client gets (docs/multiplayer.md Phase F item 6). Without it the
@@ -1909,10 +1948,12 @@ function mountInstall(load: GateLoad): void {
   // Every `setGameTip` hover hint from here on wears the game's tooltip art (the command card's border strip
   // and fill), menus included — the update prompt's release link is up before any screen that
   // could otherwise have dressed it (src/ui/updatePrompt.ts).
-  setGameTipSkin(tooltipSkinVars((path) => {
+  const blp = (path: string): HTMLCanvasElement | null => {
     const bytes = load.vfs.rawBytes(path);
     return bytes ? blpToCanvas(bytes) : null;
-  }));
+  };
+  setGameTipSkin(tooltipSkinVars(blp));
+  setContextMenuSkin(blp); // …and so does every right-click menu (src/ui/contextMenu.ts)
   // Audio: every sound comes out of the archives, so this is the first moment it can exist.
   // The gate button the player just pressed is also the gesture that opens the browser's
   // autoplay gate, so the theme can start with the menu.

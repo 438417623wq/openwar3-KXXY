@@ -36,6 +36,11 @@ Inner Fire: the model a unit wears while the buff lasts lives on the buff's own 
 (`buffid1`), with an attachment point beside it. `def.targetArt` is the one-shot CAST flash
 and belongs in `emitEffect`. Reaching for it here renders nothing.
 
+**An aura's ring is one per aura TYPE.** Two Brilliance Auras (a hero's `AHab`, a creep's `ACba`,
+an item's `AIba`: one base `code`) put ONE ring under a unit; a Brilliance and a Devotion put two,
+although both buff rows name the same `GeneralAuraTarget.mdl` at `origin`. Do not fold the rings
+by model: it was done once, for the frame time, and taken back out.
+
 A buff row carries **three** different arts and they are not interchangeable:
 
 * `Targetart` — worn **while the buff lasts** (`AbilityDef.buffFx`).
@@ -76,6 +81,11 @@ define no buff at all (Avatar, Robo-Goblin) show nothing for the same reason: a 
 buff. The one thing the fallback table `KIND_BUFF_ROW` is for is the states the ENGINE owns
 rather than an ability: Storm Bolt, Firebolt and Bash carry no `BuffID`, yet a stunned unit
 always shows "Stunned" — that is `BPSE`, whose `EditorSuffix= (Pause)` says what it is.
+
+The same holds for the MODEL: whatever stuns a unit, it wears `[BPSE]`'s swirl over its head.
+`SimWorld.applyBuffInternal` dresses every stun that arrives with no art of its own (Inferno's `[BNin]`
+names no `Targetart`), so a handler never has to. A stun whose row has art keeps it (Impale's stars), and
+the things that only HOLD a unit by the stun kind (`HOLD_GROUPS`: Cyclone, Possession, a drain…) get none.
 
 Two traps when looking a row up:
 
@@ -154,6 +164,12 @@ How it is drawn (`MapViewerScene.trackCarrier` / `updateRiders`, `RtsController.
   by that rotation over its own facing. It is pushed every frame, not only on sim steps, so the
   spin stays smooth at any frame rate; the node is read after the viewer last posed it, which is
   one frame behind and invisible.
+- **The node is NOT always in world space** (`carrierNodeWorld`). Under the shared skeleton
+  (docs/video-options.md, on at every Animation Quality rung) a carrier whose pose can be shared
+  is composed in its INSTANCE's space, and one wearing a bucket another instance composed holds
+  its matrices in `ow3SharedBones` and never touches its nodes. Read raw, `ImpaleHitTarget`'s
+  node put the hurled body thousands of units off and under the ground; it is composed back as
+  the vertex shader does (`instance.worldMatrix` × the local matrix), as `modelPickVolumes` does.
 - **Only the picture moves.** The sim unit, its pathing, its selection circle, the drag box and
   the click volumes stay where it stands: `pickVolumes` reads the model's collision shapes where
   they are drawn and carries them back onto the standing pose (`rebaseVolumes`). The health bar
@@ -205,7 +221,11 @@ half-size copy of the Cyclone's funnel (lift 220–290, landing at the same fram
 three rows are only SEATED because `KNOWN_ABILITIES` names them — without that the summon was a
 harmless unit that walked about. Its howl is its summoning ability's timed-life buff (`[BNto]
 Effectsoundlooped = TornadoLoop`, mapViewer `updateSummonLoops`), carried along as it moves
-(`SoundBoard.movePathLoop`). See `tools/sim-tornado-test.cjs`.
+(`SoundBoard.movePathLoop`). It is INVULNERABLE, and no column says so: `[ntor]` has no `Avul`. The
+ABILITY forces it on whatever it summons (hiveworkshop 340401, 207652), so it is `SimUnit.tornado`,
+set on the summons and not on the type. The same flag makes it a `ghosting()` body: it walks through
+units and they through it (its `collision` 32 says otherwise, the original game does not), while cliffs,
+trees and buildings still turn it. See `tools/sim-tornado-test.cjs`.
 
 A trap that made Cyclone do nothing at all for a long time, and that is not art: becoming
 invulnerable wipes a unit's buffs (`clearStatusForInvulnerable`, the Divine Shield rule), and
@@ -309,6 +329,12 @@ in the world has to go with it. There are two shapes, and they need different te
   Death the same frame. Not every field's effect-object art is a shard to scatter: Starfall's
   is that caster swirl, and its stars are the BUFF row's (`[AEsd]` StarfallTarget), played on
   each unit a wave hurts and riding it (`hitArt`).
+  **When it rains** was read off 60 fps recordings of the real client (Blizzard and Rain of Fire,
+  rank 1). The mana goes and the first wave is thrown at the caster's bare Cast Point (0.30 s for
+  the Archmage, 0.75 s for the Pit Lord), and a wave follows every `Cast1` = 1 s: that column is
+  the gap and is never waited out in front as well (`CAST_TIME_IS_NOT_A_WINDUP`). A wave's shards
+  are thrown one after another, 0.05 s apart (`SHARD_GAP`), and each falls for its model's own
+  0.77 s from about 1040 above the ground, so the first impact is ~0.8 s after the mana goes.
 * **The Drain** (`AHdr` — Life Drain / Siphon Mana) — the effect is a pair of ordinary timed
   BUFFS, one on each end, and a buff does not know its caster walked away. `tickDrains` runs
   the same interrupt test and strips the drain buffs off **both** units, then cuts the beam by
@@ -320,6 +346,17 @@ in the world has to go with it. There are two shapes, and they need different te
   "Mana Transferred Per Second" flow out of the caster's own pools — Siphon Mana fills a
   friend's bar, it never drains it. The art stays with the role either way. Which of
   `DRAB,DRAL,DRAM` and which buff trio it wears follow from the same numbers.
+
+* **Possession** (`Aps2`) — a hold first and a missile LAST. Measured on the 1.30.4 client
+  (2026-12-14, a trigger log beside a recording): the Banshee channels for `Dur1` 4.5 s looping
+  her "Spell - Wail" clip, with `PossessionTarget.mdl` over the body and `PossessionCaster.mdl`
+  over her (one per unit: the target wears buff row 1, the caster row 2). The body is stunned and
+  nothing can touch it until the soul has LANDED, or the moment she dies or is stopped; she takes ×1.66; a Stop, or her death, lets it go. Only when the hold is
+  over does `PossessionMissile.mdl` fly, at `Missilespeed` 1500, and her body is gone as it leaves.
+  The body changes hands where the missile LANDS, and the Banshee dies there with no killer, no
+  clip and no corpse; a player who had her selected has the taken unit selected instead. Reign of
+  Chaos's `Apos` is the same ending with no hold in front of it. `SimWorld.beginPossession`,
+  `tools/sim-possession-test.cjs`.
 
 Not channelled, despite looking it: Flame Strike, Locust Swarm, Bladestorm (the
 Blademaster keeps moving), Immolation, Cluster Rockets.

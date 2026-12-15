@@ -99,7 +99,8 @@ export interface SpellApi {
    *  and only for an ability that says so: the Avatar of Vengeance's Spirits last "50 seconds
    *  or until the avatar dies", while an Archmage's Water Elemental outlives him. */
   /** `cloakAfter`: the summon is an INVISIBLE ward, fading out that many seconds after it lands
-   *  (SimWorld.cloakSummon). Omitted for everything that stays in plain sight. */
+   *  (SimWorld.cloakSummon). Omitted for everything that stays in plain sight.
+   *  `tornado`: it is a Tornado's funnel, and what that makes of it is SimUnit.tornado. */
   /** Make room under a per-caster summon cap: kill this caster's oldest summons of these types
    *  until one more fits (see SimWorld.summonCapMake). */
   summonCapMake(casterId: number, typeIds: readonly string[], cap: number, incoming: number): void;
@@ -110,7 +111,7 @@ export interface SpellApi {
   startFactory(caster: SimUnit, def: AbilityDef, rank: number, x: number, y: number): void;
   /** This unit has already gone off: its death sets off no second blast (SimWorld.deathBlast). */
   spendBlast(u: SimUnit): void;
-  requestSummon(unitId: string, x: number, y: number, facing: number, owner: number, team: number, durationSec: number, sourceId: number, art?: { summon: string; unsummon: string }, atPoint?: boolean, bound?: boolean, cloakAfter?: number): void;
+  requestSummon(unitId: string, x: number, y: number, facing: number, owner: number, team: number, durationSec: number, sourceId: number, art?: { summon: string; unsummon: string }, atPoint?: boolean, bound?: boolean, cloakAfter?: number, tornado?: boolean): void;
   /**
    * TAKE up to `max` corpses within `radius` — the one door onto the corpse pool, shared by
    * every ability that spends bodies (see sim/corpses.ts for the family and the filter).
@@ -249,11 +250,12 @@ export interface SpellApi {
   changeOwner(unit: SimUnit, owner: number, team: number): void;
   /** SimWorld.techMeets — does `player` meet an id's `Requires`? */
   techMeets(player: number, id: string): boolean;
-  /** Start a Possession (`Aps2`): after `seconds`, IF both bodies are still standing, the
-   *  target changes hands permanently and the caster is destroyed. The stuns and the
-   *  vulnerability that hold the two of them there are the handler's; this is the clock, and
-   *  it lives on the world because either end can die inside it. */
-  possess(casterId: number, targetId: number, seconds: number): void;
+  /** Start a Possession (`Aps2`, `Apos`) of `seconds`. If it is held that long with both bodies
+   *  still standing, the caster leaves her own body as `def`'s missile and the target changes
+   *  hands where it lands (SimWorld.possessions). The buffs the two of them wear meanwhile are
+   *  the handler's; this is the clock, and it lives on the world because either end can die
+   *  inside it. */
+  possess(casterId: number, targetId: number, seconds: number, def: AbilityDef): void;
   /** Dark Conversion (`ANdc`): after `seconds` asleep, IF the body is still standing it becomes
    *  a `typeId` of `owner`'s, wearing `art` as it turns. The clock is the world's for the same
    *  reason a Possession's is — the sleeper can be killed inside it. */
@@ -398,6 +400,14 @@ export interface SimBuffInit {
    *  row can name and describe it the way the game does — see `fx(def)`, which supplies
    *  it alongside the art, and AbilityRegistry.buff(). */
   buffId?: string;
+  /** The RANK this buff was laid at, of an ability that has more than one — see SimBuff.level
+   *  and `buffLevel`. A handler need not say: `applyBuff` fills it in from the cast. */
+  level?: number;
+  /** The ability row and rank that laid it. See SimBuff.spell: `applyBuff` fills it in. */
+  spell?: string;
+  spellRank?: number;
+  /** How much larger the holder is drawn. See SimBuff.grow. */
+  grow?: number;
   delay?: number; // seconds before the effect engages (Wind Walk's Transition Time)
   /** Marks a Shadow Meld invisibility, which also breaks on MOVEMENT and at DAWN
    *  (world.ts tickMeld). See SimBuff.meld. */
@@ -484,6 +494,17 @@ function shackleFx(
   return { art: list[0].path, fx: list, buffId };
 }
 
+/**
+ * The "Level:" a buff of this ability prints on the info panel, or undefined for none.
+ *
+ * Read off the 1.30.4 client (2026-12-14): the Status tooltip carries the line for every buff
+ * whose ability has MORE THAN ONE rank (Devotion Aura, Brilliance Aura, Frost Armor) and leaves
+ * it out for a single-rank one (War Drums, Bloodlust, Slow, Unholy Frenzy).
+ */
+export function buffLevel(def: AbilityDef, rank: number): number | undefined {
+  return def.levelData.length > 1 ? rank : undefined;
+}
+
 /** An ability's buff row (`buffid<rank>`, first of the list). Rank is rarely worth passing:
  *  no stock ability changes which buff it applies between ranks — the LEVELS of a spell
  *  differ in numbers, not in the state they put the target in. */
@@ -506,6 +527,7 @@ export interface SpellFieldInit {
    *  (see AbilityDef.fxLoopSound / effectSoundLooped), carried on the field so the renderer
    *  can key one loop per field without having to find the ability again. */
   loopSound?: string;
+  artGap?: number; // seconds between one wave's copies of `art` appearing (default 0: all at once). See SHARD_GAP.
   artPerWave?: number; // how many copies of `art` to scatter across the area each wave (default 1).
   //                      WC3's Blizzard rains a handful of shards per wave, not a single one.
   waveSound?: boolean; // cue the art's folder WAV once per wave (Blizzard's shard fall).
@@ -516,13 +538,13 @@ export interface SpellFieldInit {
   //                            budget evenly — Blizzard's 30/wave hits 5 units for full, 10 for 15.
   buildingReduction?: number; // "Building Reduction": the SHARE of the wave's damage a BUILDING
   //                             takes (0.5 → half, Starfall's 0.35 → 35%). 0/absent = full.
-  dot?: { dps: number; duration: number; heroDuration: number; group: string; art: string; buffId: string }; // per-wave
+  dot?: { dps: number; duration: number; heroDuration: number; group: string; art: string; buffId: string; level?: number }; // per-wave
   //       burn left on everything the wave hits (Rain of Fire's "and N damage per second for 3 seconds").
   /** A STUN laid on every non-building a wave hurts — Volcano's "causing N damage to each
    *  target and stunning it for `Dur1` seconds" (2, `HeroDur1` 1 on a hero or a resistant
    *  body, the `dur` rule). Re-laid by each wave, like `dot`. */
   stun?: {
-    duration: number; heroDuration: number; art: string; fx: BuffFx[]; buffId: string;
+    duration: number; heroDuration: number; art: string; fx: BuffFx[]; buffId: string; level?: number;
     /** Laid ONCE on a body, by the first wave that hurts it, rather than re-laid by each: Cluster
      *  Rockets' "stunning them for <ANcs,Dur1> second" over ground that burns for as long again.
      *  The ids it has been laid on. */
@@ -593,7 +615,7 @@ export interface SpellFieldInit {
   /** The buff a healed unit WEARS for as long as the waves keep reaching it — re-applied each
    *  wave for a little over one interval, so its model holds its Stand while the unit stays in
    *  and plays its Death once the waves stop coming (Tranquility's `[AEtr]` TranquilityTarget). */
-  healBuff?: { group: string; art: string; fx: BuffFx[]; buffId: string };
+  healBuff?: { group: string; art: string; fx: BuffFx[]; buffId: string; level?: number };
   /** A model played on every unit a HEALING wave reaches, once per wave — Healing Spray's
    *  `[XNhs] Specialart = HealTarget.mdl`, the flash of the bottle breaking over it. */
   healArt?: string;
@@ -603,7 +625,7 @@ export interface SpellFieldInit {
    * interval — so it is worn for exactly as long as the field runs and comes off a beat after
    * the field ends, however it ends (Cloud, `Aclf`). No damage, no impact, nothing provoked.
    */
-  holdBuff?: { kind: BuffKind; value: number; group: string; art: string; fx: BuffFx[]; buffId: string };
+  holdBuff?: { kind: BuffKind; value: number; group: string; art: string; fx: BuffFx[]; buffId: string; level?: number };
   /** Each wave SUMMONS instead of striking. `cast`: the wave is another ability's effect, cast by
    *  the field's caster at a random spot in the circle (Rain of Chaos's DataA, an Inferno each
    *  wave). `units`: the wave is `min`..`max` of `types`, each type rolled per body, stepping out
@@ -709,6 +731,8 @@ export interface CastContext {
    *  (SimWorld.neutralCast). The building is still the caster; what it does is done FOR this
    *  player and their side, and paid for by them. */
   onBehalfOf?: { owner: number; team: number };
+  /** An AUTOCAST fired this, not an order — Spell Steal leaves some buffs to a manual cast. */
+  auto?: boolean;
 }
 
 type Handler = (api: SpellApi, caster: SimUnit, def: AbilityDef, rank: number, ctx: CastContext) => void;
@@ -778,7 +802,7 @@ function flare(api: SpellApi, caster: SimUnit, def: AbilityDef, rank: number, ct
   api.emitEffect(def.fxArt || FLARE_TARGET_ART, ctx.x, ctx.y, 0, 0, undefined, { global: true, events: true, delay });
 }
 /** The group of the short stun a hurled unit spends in the AIR (spells.ts `AUim`). */
-const IMPALE_AIR_GROUP = "impaleAir";
+export const IMPALE_AIR_GROUP = "impaleAir";
 
 /** When a shard's damage lands, measured off the models themselves: in BOTH
  *  BlizzardTarget.mdx and RainOfFireTarget.mdx (the same rig, reskinned) the falling
@@ -788,6 +812,11 @@ const IMPALE_AIR_GROUP = "impaleAir";
  *  lingering on the ground. So a wave hurts you 0.8s after it appears in the sky —
  *  you can walk out from under a Blizzard you see coming. */
 const SHARD_FALL = 0.8;
+/** A wave's shards do not come down together: they are thrown one after another, this far apart.
+ *  Measured off a 60 fps recording of the real client's Blizzard, six shards a wave: the impact
+ *  flashes of three waves came at 8.77 / 8.82 / 8.87 / 8.90 / 8.95 / 9.00 s, and the waves before
+ *  and after it the same to a frame. Rain of Fire's rocks fall in the same file. */
+const SHARD_GAP = 0.05;
 
 // Flame Strike models, straight from the real game data (War3x, Abilities\Spells\Human\
 // FlameStrike\). The ability's Specialart lists FlameStrike1,FlameStrike2,FlameStrike
@@ -1013,6 +1042,12 @@ export const FIELD_PIERCES_SPELL_IMMUNITY = new Set(["AUdd", "AEsf", "ANst", "AO
  *
  * Ten waves and nothing else separates Decay from Upheaval but the Casting Time, so ten waves
  * of no time at all is no channel: the caster is free when the cast is done.
+ *
+ * **And the gap is ALL it is: it is not waited out in front of the first wave as well.** Both
+ * spells were recorded off the real client at 60 fps (Archmage, then Pit Lord, rank 1): the mana
+ * goes exactly one unit Cast Point after the order is taken up (0.30 s and 0.75 s), the first wave
+ * is thrown on that instant, and the rest follow it a second apart. Adding the column to the
+ * wind-up too (world.ts CAST_TIME_IS_NOT_A_WINDUP) started the rain one second late.
  */
 export function waveSchedule(lvl: AbilityLevel): { waves: number; interval: number } {
   return { waves: d(lvl, 0, 6), interval: Math.max(0, lvl.castTime || 0) };
@@ -1051,11 +1086,12 @@ function waveField(api: SpellApi, caster: SimUnit, def: AbilityDef, rank: number
     art,
     loopSound: fieldLoop(def),
     artPerWave: Math.max(0, d(lvl, 2, 6)), // DataC "Number of Shards": 6/7/10 by rank; 0 draws none
+    artGap: SHARD_GAP,
     waveSound: true,
     impactDelay: SHARD_FALL,
     buildingReduction: d(lvl, 3, 0), // DataD
     maxDamagePerWave: d(lvl, 5, 0), // DataF (0 = uncapped)
-    dot: dps > 0 ? { dps, duration: lvl.duration || 3, heroDuration: lvl.heroDuration || lvl.duration || 3, group: def.code, art: def.buffArt, buffId: buffIdOf(def, rank) } : undefined,
+    dot: dps > 0 ? { dps, duration: lvl.duration || 3, heroDuration: lvl.heroDuration || lvl.duration || 3, group: def.code, art: def.buffArt, buffId: buffIdOf(def, rank), level: buffLevel(def, rank) } : undefined,
   });
 }
 
@@ -1076,7 +1112,8 @@ function enemiesInArea(api: SpellApi, caster: SimUnit, def: AbilityDef, x: numbe
 /** Living allies of `caster` within `radius` of a point (optionally including the caster),
  *  filtered by the ability's Targets Allowed the same way. */
 function alliesInArea(api: SpellApi, caster: SimUnit, def: AbilityDef, x: number, y: number, radius: number, opts: { self?: boolean } = {}): SimUnit[] {
-  return api.unitsInArea(x, y, radius).filter((t) => (opts.self || t !== caster) && api.ally(caster, t) && api.admits(def, t) && api.allows(caster, def, t));
+  return api.unitsInArea(x, y, radius).filter((t) => (opts.self || t !== caster) && api.ally(caster, t) && api.admits(def, t) && api.allows(caster, def, t)
+    && !immuneToBuff(caster, t, def.code));
 }
 
 /** Units struck by a line from the caster toward (tx,ty): within `length` forward
@@ -1161,10 +1198,13 @@ export function drainTag(casterId: number): string {
 export const DRAIN_GROUP = "drain";
 /** The buff group a Cannibalize meal carries, so a broken channel strips that and nothing else. */
 export const CANNIBALIZE_GROUP = "cannibalize";
-/** The non-stacking key the two halves of a Possession wear — the stun on the body and the
+/** The non-stacking key the two halves of a Possession wear — the hold on the body and the
  *  vulnerability on the Banshee. One key so `SimWorld.stripPossession` can lift both off in a
- *  single pass when the soul changes hands. */
+ *  single pass, when the soul changes hands or the channel is broken. */
 export const POSSESSION_GROUP = "possession";
+/** …and the key its WARD wears: the body's invulnerability and magic immunity, which outlast the
+ *  hold by the soul's flight and so cannot come off in the same pass (SimWorld.releaseSoul). */
+export const POSSESSION_WARD_GROUP = "possession:ward";
 
 /** Seconds between a chain's bounces. Chain Lightning and Healing Wave visibly WALK down
  *  their chain rather than lighting every link at once, but — unlike Finger of Death
@@ -1186,12 +1226,12 @@ function chainBolts(api: SpellApi, caster: SimUnit, def: AbilityDef, chain: SimU
 
 /** Summon `count` copies of a unit for the caster, fanned around a point (each
  *  request is placed on the nearest free tile by the renderer). */
-function summonMany(api: SpellApi, caster: SimUnit, def: AbilityDef, unitId: string, x: number, y: number, count: number, durationSec: number, atPoint = false, cloakAfter?: number): void {
+function summonMany(api: SpellApi, caster: SimUnit, def: AbilityDef, unitId: string, x: number, y: number, count: number, durationSec: number, atPoint = false, cloakAfter?: number, tornado?: boolean): void {
   if (!unitId) return;
   const art = summonArt(def);
   for (let i = 0; i < Math.max(1, count); i++) {
     const facing = caster.facing + (i - (count - 1) / 2) * 0.5;
-    api.requestSummon(unitId, x, y, facing, caster.owner, caster.team, durationSec, caster.id, art, atPoint, false, cloakAfter);
+    api.requestSummon(unitId, x, y, facing, caster.owner, caster.team, durationSec, caster.id, art, atPoint, false, cloakAfter, tornado);
   }
 }
 
@@ -1307,7 +1347,9 @@ export const DISPEL_CODES = new Set(["Aprg", "Adis", "Aadm", "Advm", "Adch"]);
  * rather than off `MISC_GAME`, and the data set underfoot answers it (docs/editions.md).
  */
 /**
- * Does this buff SURVIVE a dispel? Three kinds do: the one flagged `undispellable`, the
+ * Does this buff SURVIVE a dispel? Four kinds do: the one flagged `undispellable`, an AURA's (the
+ * developer's rule, of every dispel there is: it is worn for as long as its holder stands near, and
+ * a dispel has nothing to take — stripped, it only blinked off until the next `applyAuras` pass), the
  * frost Slowed buff (`SLOWED_BUFF`, "dispellable=no"), and every STUN — the developer's rule, "stun cannot be removed via dispel": a Storm Bolt, a War
  * Stomp or a Bash holds for its whole duration whatever Dispel Magic, Abolish Magic, Purge,
  * Devour Magic or a scripted auto-dispel lands on it. The one stun that DOES go is the Staff of
@@ -1337,8 +1379,8 @@ export const DISPEL_CODES = new Set(["Aprg", "Adis", "Aadm", "Advm", "Adch"]);
  * `autoDispel` query and `worthDispelling` below — so the autocast never spends mana on an
  * effect the cast would leave standing.
  */
-export function survivesDispel(b: { kind: BuffKind; group?: string; buffId?: string; undispellable?: boolean; untilHealed?: boolean }): boolean {
-  return !!b.undispellable || b.buffId === SLOWED_BUFF || (b.kind === "stun" && !b.untilHealed && !NOT_A_STUN.has(b.group ?? ""));
+export function survivesDispel(b: { kind: BuffKind; group?: string; buffId?: string; undispellable?: boolean; untilHealed?: boolean; aura?: boolean }): boolean {
+  return !!b.undispellable || !!b.aura || b.buffId === SLOWED_BUFF || (b.kind === "stun" && !b.untilHealed && !NOT_A_STUN.has(b.group ?? ""));
 }
 /**
  * The generic **Slowed** buff, `Bfro` — the BuffID of every frost source in the game: Frost
@@ -1398,6 +1440,40 @@ export function worthDispelling(t: SimUnit, units: ReadonlyMap<number, SimUnit>,
 // Essence of Blight is NOT one: it takes no target, and its full-bar refusal is
 // `replenishRefusal`.
 export const HEAL_SPELLS = new Set(["Ahea", "Anhe"]);
+
+/**
+ * The spells a MAGIC-IMMUNE unit is closed to from its OWN side too, by base `code`. `[Amim]` is
+ * "Renders this unit immune to all spells", and the real client means it of a friend's buff: no
+ * Bloodlust, Inner Fire, Roar or Unholy Frenzy on a Destroyer, a Dryad or a Spell Breaker (the
+ * developer's observation; Wowpedia's Dryad page says the immunity blocks
+ * beneficial magic as well, and that a Dryad gets nothing from Roar).
+ *
+ * A LIST rather than "everything friendly", because what still works is the larger half and no
+ * column tells the two apart: the HEALS ("war3 makes an exception for 'healing' type spells" —
+ * Heal, Holy Light, Death Coil, Rejuvenation, Healing Wave), auras, the dispels, Absorb Mana,
+ * Replenish, the staves, loading and repair. Hostile spells never ask this (targetError).
+ * Aliases arrive under their base code: the creeps' copies, `AIuf` and `AIls` the items.
+ */
+const IMMUNE_REFUSES_BUFF = new Set([
+  "Ablo", // Bloodlust
+  "Ainf", // Inner Fire
+  "Aroa", // Roar
+  "ANbr", // Battle Roar
+  "Auhf", // Unholy Frenzy
+  "AUfa", "AUfu", // Frost Armor, and its autocast row
+  "Alsh", // Lightning Shield
+  "Aams", // Anti-magic Shell
+  "Aivs", // Invisibility
+  "Aspl", // Spirit Link
+  "AHbn", // Banish — no allegiance in its `targs1`, so it may be aimed at a friend
+]);
+
+/** Does `t`'s magic immunity refuse this friendly buff? Asked at the aimed door (`targetError`)
+ *  and by the handlers that hand a buff round an area. The caster's own body is let through:
+ *  what it does to itself is not a spell cast ON it. */
+export function immuneToBuff(caster: SimUnit, t: SimUnit, code: string): boolean {
+  return t.magicImmune && t !== caster && IMMUNE_REFUSES_BUFF.has(code);
+}
 
 /** Friendly buffs whose AUTOCAST is for a unit that is FIGHTING — Bloodlust (`Ablo`, the
  *  Shaman's, and the code behind the Ogre Magi's `ACbb`): attack speed and movement are worth
@@ -1817,12 +1893,13 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
   },
 
   // Bloodlust (Shaman) — buff a friendly unit: +attack speed (dataA) and +move
-  // speed (dataB). haste buff: value = move fraction, value2 = attack fraction.
+  // speed (dataB). haste buff: value = move fraction, value2 = attack fraction. dataC (`Blo3`)
+  // is how much bigger the unit is drawn: 0.3 on all three stock rows, and on Frenzy's.
   Ablo: (api, caster, def, rank, ctx) => {
     const t = api.getUnit(ctx.targetId);
     if (!t || !api.ally(caster, t)) return;
     const lvl = def.levelData[rank - 1];
-    api.applyBuff(t, { kind: "haste", group: "bloodlust", timeLeft: dur(lvl, t) || 60, sourceId: caster.id, value: d(lvl, 1, 0.25), value2: d(lvl, 0, 0.4), ...fx(def) });
+    api.applyBuff(t, { kind: "haste", group: "bloodlust", grow: d(lvl, 2, 0.3), timeLeft: dur(lvl, t) || 60, sourceId: caster.id, value: d(lvl, 1, 0.25), value2: d(lvl, 0, 0.4), ...fx(def) });
   },
 
   // Purge (Shaman) — strip ALL buffs from the target; an enemy is then slowed to a
@@ -1944,7 +2021,7 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
     const anchor = api.getUnit(ctx.targetId) ?? caster;
     const group = api
       .unitsInArea(anchor.x, anchor.y, lvl.area || 500)
-      .filter((t) => api.ally(caster, t) && !t.building && !t.isSummon)
+      .filter((t) => api.ally(caster, t) && !t.building && !t.isSummon && !immuneToBuff(caster, t, def.code))
       .slice(0, cap);
     if (group.length < 2) return;
     const ids = group.map((u) => u.id);
@@ -2212,7 +2289,7 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
   // only unit it can land on.
   Afzy: (api, caster, def, rank) => {
     const lvl = def.levelData[rank - 1];
-    api.applyBuff(caster, { kind: "haste", group: "bloodlust", timeLeft: dur(lvl, caster) || 20, sourceId: caster.id, value: d(lvl, 1, 0.25), value2: d(lvl, 0, 0.4), ...fx(def) });
+    api.applyBuff(caster, { kind: "haste", group: "bloodlust", grow: d(lvl, 2, 0.3), timeLeft: dur(lvl, caster) || 20, sourceId: caster.id, value: d(lvl, 1, 0.25), value2: d(lvl, 0, 0.4), ...fx(def) });
   },
 
   // Unstable Concoction (Batrider) — the rider blows himself up: dataB damage to the target
@@ -2552,7 +2629,7 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
       damagePerWave: 0, waves: Math.max(1, Math.round(total / interval)), interval,
       casterId: caster.id, art: "", loopSound: fieldLoop(def), casterArt: fieldArt(def),
       healPerWave: d(lvl, 0, 40), buildingReduction: d(lvl, 2, 1),
-      healBuff: { group: "tranquility", art: worn.art, fx: worn.fx, buffId: worn.buffId },
+      healBuff: { group: "tranquility", art: worn.art, fx: worn.fx, buffId: worn.buffId, level: buffLevel(def, rank) },
     });
   },
 
@@ -2588,7 +2665,7 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
       thrown: { speed: def.missileSpeed, arc: def.missileArc },
       healPerWave: d(lvl, 0, 30), maxHealPerWave: cap > 0 ? cap / waves : 0,
       healArt: def.fxSpecialArt || undefined,
-      healBuff: { group: "healingspray", art: worn.art, fx: worn.fx, buffId: worn.buffId },
+      healBuff: { group: "healingspray", art: worn.art, fx: worn.fx, buffId: worn.buffId, level: buffLevel(def, rank) },
     });
   },
 
@@ -2989,7 +3066,7 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
       code: def.code, x: ctx.x, y: ctx.y, area, delay,
       damagePerWave: d(lvl, 0, 11.25), waves: Math.max(1, Math.floor((d(lvl, 5, 1.01) || 1.01) / interval + 1e-6)), interval,
       maxDamagePerWave: d(lvl, 3, 0), buildingReduction: d(lvl, 4, 1),
-      stun: { duration: lvl.duration, heroDuration: lvl.heroDuration, art: worn.art, fx: worn.fx, buffId: buffIdOf(def, rank), hit: [] },
+      stun: { duration: lvl.duration, heroDuration: lvl.heroDuration, art: worn.art, fx: worn.fx, buffId: buffIdOf(def, rank), level: buffLevel(def, rank), hit: [] },
       casterId: caster.id, art: def.missileArt ? "" : fieldArt(def), waveSound: !def.missileArt,
     });
   },
@@ -3035,7 +3112,7 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
       interval: d(lvl, 2, 5) || 5, delay: VOLCANO.delay,
       buildingReduction: d(lvl, 3, 2), // a SHARE of the wave, so 2 is the row's "2 times more"
       halfRing: { fullRadius: VOLCANO.full, factor: d(lvl, 5, 0.5) },
-      stun: { duration: lvl.duration, heroDuration: lvl.heroDuration, ...fx(def) },
+      stun: { duration: lvl.duration, heroDuration: lvl.heroDuration, ...fx(def), level: buffLevel(def, rank) },
       casterId: caster.id, art: fieldArt(def), loopSound: fieldLoop(def), skipEthereal: true,
       unchanneled: !pc || pc.code !== def.code,
       centerDestructible: lvl.summon, centerSplat: VOLCANO.splat, endArt: def.fxSpecialArt,
@@ -3528,20 +3605,20 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
   // to the Destroyer." `targs1` = player,vuln,invu: one of YOUR units (targetAllowed answers
   // anyone else with `Targetowned`), from `Rng1` = 900, for no mana and no cooldown. The columns
   // are `DataA1` "Maximum Life Absorbed" = 0 and `DataB1` "Maximum Mana Absorbed" = 99999 — so
-  // all of it, and none of the life. ALL of it leaves the unit even when the Destroyer's pool
-  // cannot hold it: the ability takes rather than tops up, and the tooltip says "all mana".
+  // all of it, and none of the life. But never more than the Destroyer has ROOM for: 50 short of
+  // full, it takes 50 and the unit keeps the rest (the developer's observation of the real client).
   // `AbsorbManaBirthMissile.mdl` flies back from the unit drained (MISSILE_COMES_BACK).
   Aabs: (api, caster, def, rank, ctx) => {
     const t = api.getUnit(ctx.targetId);
     if (!t || t === caster || t.hp <= 0) return;
     const lvl = def.levelData[rank - 1];
-    const mana = api.burnMana(t, d(lvl, 1, 99999));
+    const mana = api.burnMana(t, Math.min(d(lvl, 1, 99999), caster.maxMana - caster.mana)); // burnMana floors at 0
     const life = Math.min(Math.max(0, t.hp - 1), d(lvl, 0, 0));
     if (life > 0) {
       t.hp -= life;
       api.spellHeal(caster, life);
     }
-    if (mana > 0) caster.mana = Math.min(caster.maxMana, caster.mana + mana);
+    caster.mana += mana;
     if (mana > 0 || life > 0) api.missileBack(t, caster, def);
   },
 
@@ -3845,10 +3922,24 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
   //   DataB "Damage Multiplier"    1.66    ← what she takes while she is doing it
   //   Dur1                         4.5     Rng1 350     targs1 ground,nonhero,enemy,organic
   //
+  //   DataC "Target Is Invulnerable"  1    DataD "Target Is Magic Immune"  1
+  //   BuffID1 = Bpos,Bpoc          ← the victim's row, then "Buff for looping caster art"
+  //
   // `ground` and `nonhero` in the flags already refuse a flier and a hero, so only the creep
-  // cap needs saying here. The stuns are the spell's OWN effect and land now; the handover is
-  // four and a half seconds away and belongs to the world, because the answer depends on
-  // whether both bodies are still standing when it arrives (api.possess → tickPossessions).
+  // cap needs saying here.
+  //
+  // The comments column calls it "Possession (Channeling)", and that is what the 1.30.4 client
+  // does (measured 2026-12-14 with a trigger log and a screen recording): the Banshee is not
+  // stunned, she HOLDS the cast — her order stays `possession`, her channel clip loops, and a
+  // Stop, an order or a stun ends it there and then, with both buffs gone and the mana spent.
+  // The two rows of art are up for the whole hold, one over each head:
+  //
+  //     [Bpos] Targetart = PossessionTarget.mdl   Targetattach = overhead
+  //     [Bpoc] Targetart = PossessionCaster.mdl   Targetattach = overhead
+  //
+  // and NO missile flies at the cast: `Missileart` is her soul leaving at the end of it, which
+  // is the world's half (api.possess → SimWorld.possessions), because the answer depends on
+  // whether both bodies are still standing when it arrives.
   Aps2: (api, caster, def, rank, ctx) => {
     const t = api.getUnit(ctx.targetId);
     if (!t) return;
@@ -3856,14 +3947,25 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
     const cap = d(lvl, 0, 5);
     if (t.isHero || (t.isCreep && t.level > cap)) return;
     const hold = lvl.duration || 4.5;
+    const own = { group: POSSESSION_GROUP, timeLeft: hold, sourceId: caster.id };
     if (def.targetArt) api.emitEffect(def.targetArt, t.x, t.y, t.id);
-    api.applyBuff(t, { kind: "stun", group: POSSESSION_GROUP, timeLeft: hold, sourceId: caster.id, ...fx(def) });
-    api.applyBuff(caster, { kind: "stun", group: POSSESSION_GROUP, timeLeft: hold, sourceId: caster.id });
+    api.applyBuff(t, { kind: "stun", ...own, ...fx(def) });
+    // Out of everybody's reach while it lasts: 50 chaos and 50 magic damage both did nothing to
+    // the body in the measurement above.
+    // It is the world's to take off — when her soul has LANDED, or the moment she dies or is
+    // stopped (SimWorld.tickPossessions) — so its own clock runs a second past the hold and can
+    // never be what lets a blow in between the two.
+    const ward = { ...own, group: POSSESSION_WARD_GROUP, timeLeft: hold + 1 };
+    if (d(lvl, 2, 1) > 0) api.applyBuff(t, { kind: "invuln", ...ward });
+    if (d(lvl, 3, 1) > 0) api.applyBuff(t, { kind: "magicImmune", ...ward });
     // DataB is a MULTIPLIER (1.66×), and `vuln` is the fraction of EXTRA damage taken — so it
     // is the multiplier minus one, the same reading Berserk's +50% gets. This is what makes
-    // killing her inside the channel the counterplay it is meant to be.
-    api.applyBuff(caster, { kind: "vuln", group: POSSESSION_GROUP, timeLeft: hold, sourceId: caster.id, value: Math.max(0, d(lvl, 1, 1.66) - 1) });
-    api.possess(caster.id, t.id, hold);
+    // killing her inside the channel the counterplay it is meant to be. It is also the buff
+    // that wears HER art: the second of the two rows, never `fx(def)`, which is the victim's.
+    const casterRow = lvl.buffs[1] ?? "Bpoc";
+    const casterFx = api.buffFxOf(casterRow);
+    api.applyBuff(caster, { kind: "vuln", ...own, value: Math.max(0, d(lvl, 1, 1.66) - 1), art: casterFx[0]?.path ?? "", fx: casterFx, buffId: casterRow });
+    api.possess(caster.id, t.id, hold, def);
   },
 
   // Charm (Dark Ranger, ult) — take control of a non-hero enemy of level ≤ dataA. The unit
@@ -3973,9 +4075,10 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
     const lvl = def.levelData[rank - 1];
     const cap = api.cargoCapacity(caster);
     if (cap > 0 && api.heldCorpseCount(caster.id) >= cap) return;
-    // `Rng1` = 100 is how close it has to be, not how far it can see — see the autocast's own
-    // walk (world.ts tickAutocast), which drives the wagon the rest of the way.
-    api.claimCorpses(caster, def, caster.x, caster.y, lvl.castRange || 100, 1, { hold: true, forLoad: true });
+    // `Rng1` = 100 is how close it has to be, not how far it can see: the press and the autocast
+    // both drive the wagon the rest of the way (world.ts bodyFor, tickAutocast). Off its hull, as
+    // the walk that brought it here is measured (castGap).
+    api.claimCorpses(caster, def, caster.x, caster.y, (lvl.castRange || 100) + caster.radius, 1, { hold: true, forLoad: true });
   },
   // Drop All Corpses: the whole hold, where the wagon now stands. `targs1` is bare `_` and
   // there is no range, no cost and no cooldown — it is a door being opened.
@@ -3994,8 +4097,8 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
   ANlm: (api, caster, def, rank) => summonSpell(api, caster, def, rank, { count: 1, atPoint: false }),
   // Serpent Ward (Shadow Hunter) — a stationary attack ward at the point.
   AOwd: (api, caster, def, rank, ctx) => summonSpell(api, caster, def, rank, { count: 1, atPoint: true }, ctx),
-  // Tornado (Naga, ult) — a roaming tornado at the point.
-  ANto: (api, caster, def, rank, ctx) => summonSpell(api, caster, def, rank, { count: 1, atPoint: true }, ctx),
+  // Tornado (Naga, ult) — a roaming tornado at the point, which nothing can hurt (SimUnit.tornado).
+  ANto: (api, caster, def, rank, ctx) => summonSpell(api, caster, def, rank, { count: 1, atPoint: true, tornado: true }, ctx),
   // Pocket Factory (Tinker) — a factory thrown to the point, which makes Clockwerk Goblins until
   // its time is up (SimWorld.startFactory, where the columns Nsy1..Nsy5 are read).
   ANsy: (api, caster, def, rank, ctx) => api.startFactory(caster, def, rank, ctx.x, ctx.y),
@@ -4522,7 +4625,7 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
       damagePerWave: 0, waves: Math.max(1, Math.round(total / interval)), interval,
       casterId: caster.id, art: "", loopSound: fieldLoop(def),
       centerArt: fieldArt(def),
-      holdBuff: { kind: "prevent", value: d(lvl, 0, 2), group: "cloud", buffId: buffIdOf(def, rank), art: def.buffArt, fx: def.buffFx },
+      holdBuff: { kind: "prevent", value: d(lvl, 0, 2), group: "cloud", buffId: buffIdOf(def, rank), level: buffLevel(def, rank), art: def.buffArt, fx: def.buffFx },
       unchanneled: !pc || pc.code !== def.code,
       targetFlags: def.targetFlags,
     });
@@ -4656,33 +4759,48 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
   // Spell Steal (`Asps`, the Blood Elf Spell Breaker) — "Steals a positive buff from an enemy unit
   // and applies it to a nearby friendly unit, or takes a negative buff from a friendly unit and
   // applies it to a nearby enemy unit." (HumanAbilityStrings)
-  //   Rng1 700 — the reach to the unit stolen FROM;  Area1 700 — "nearby", round that unit
-  // What is positive and what negative is who put it there — the rule `worthDispelling` already
-  // reads (a buff hung by the bearer's own side is one it wanted), and only what a dispel could
-  // take is stealable (`stealableBuff`). The buff goes over WHOLE — its kind, its numbers, the
-  // time it has left and its art — with the Spell Breaker as its new source, carried by the
-  // row's `Missileart` from the one body to the other (`SpellStealMissile.mdl`), and lands under
-  // `Targetart = …\SpellStealTarget.mdl` at `overhead`.
+  //   Rng1 700 — the reach to the unit stolen FROM;  Area1 700 — "nearby", round the Spell Breaker
+  // Which buff goes, and to whom, is `spellStealPlan`. The buff goes over WHOLE — every part of it
+  // (an Inner Fire is an armour buff and a damage one), its numbers and its art — with the Spell
+  // Breaker as its new source and its clock started again: "its duration is reset (applied for the
+  // full duration as if cast anew)" (Liquipedia, Spell Breaker), so a Slow sent back at a hero is
+  // the row's `HeroDur1` on him. It is carried by the row's `Missileart` from the one body to the
+  // other (`SpellStealMissile.mdl`) and lands under `Targetart = …\SpellStealTarget.mdl` at
+  // `overhead`. With nobody to take it the buff is simply gone, as by a dispel; the target art
+  // then plays on the unit it left.
   Asps: (api, caster, def, rank, ctx) => {
     const t = api.getUnit(ctx.targetId);
     if (!t) return;
-    const plan = spellStealPlan(api, caster, def, rank, t);
+    const plan = spellStealPlan(api, caster, def, rank, t, !!ctx.auto);
     if (!plan) return;
-    const b = plan.buff;
-    api.takeBuff(t, b);
-    api.applyBuff(plan.to, {
-      kind: b.kind, group: b.group, timeLeft: b.timeLeft, sourceId: caster.id,
-      value: b.value, value2: b.value2, art: b.art, fx: b.fx, buffId: b.buffId,
-      ...(b.nonLethal ? { nonLethal: true } : {}),
-    });
-    api.missileBack(t, plan.to, def);
-    if (def.targetArt) api.emitEffect(def.targetArt, plan.to.x, plan.to.y, plan.to.id, 0, def.targetAttach);
+    const to = plan.to;
+    for (const b of plan.buffs) api.takeBuff(t, b);
+    if (!to) {
+      if (def.targetArt) api.emitEffect(def.targetArt, t.x, t.y, t.id, 0, def.targetAttach);
+      return;
+    }
+    for (const b of plan.buffs) {
+      const row = b.spell ? api.abilityOf(b.spell) : undefined;
+      const lvl = row ? lv(row, b.spellRank ?? 1) : undefined;
+      const init: SimBuffInit = {
+        kind: b.kind, group: b.group, timeLeft: (lvl && dur(lvl, to)) || b.total, sourceId: caster.id,
+        value: b.value, value2: b.value2, art: b.art, fx: b.fx, buffId: b.buffId, level: b.level,
+        ...(b.spell ? { spell: b.spell, spellRank: b.spellRank } : {}),
+        ...(b.nonLethal ? { nonLethal: true } : {}),
+        ...(b.grow ? { grow: b.grow } : {}),
+      };
+      if (b.kind === "hex") api.hexUnit(to, lvl, init); // a Polymorph brings its critter along
+      else api.applyBuff(to, init);
+    }
+    api.missileBack(t, to, def);
+    if (def.targetArt) api.emitEffect(def.targetArt, to.x, to.y, to.id, 0, def.targetAttach);
   },
 
   // Possession (`Apos`) — the Reign of Chaos Banshee's. The TFT `Aps2` beside it adds the hold
   // and the vulnerability; this row has neither: `Dur1` 0 and one column, DataA "Maximum Creep
-  // Level" 5. Its `Cast1` 1 is the wind-up (tickCast), and once it lands the soul changes hands
-  // at once — the same world clock (SpellApi.possess) run for no seconds at all.
+  // Level" 5. Its `Cast1` 1 is the wind-up (tickCast), and once that is out her soul leaves at
+  // once — the same world clock (SpellApi.possess) run for no seconds at all, with the same
+  // ending: hidden, the missile, the change of hands where it lands (measured on 1.30.4).
   Apos: (api, caster, def, rank, ctx) => {
     const t = api.getUnit(ctx.targetId);
     if (!t) return;
@@ -4694,7 +4812,7 @@ export const SPELL_HANDLERS: Record<string, Handler> = {
       api.applyBuff(t, { kind: "stun", group: POSSESSION_GROUP, timeLeft: hold, sourceId: caster.id, ...fx(def) });
       api.applyBuff(caster, { kind: "stun", group: POSSESSION_GROUP, timeLeft: hold, sourceId: caster.id });
     }
-    api.possess(caster.id, t.id, hold);
+    api.possess(caster.id, t.id, hold, def);
   },
 
   // Submerge (`ANsu` — `Asb1` Myrmidon, `Asb2` Royal Guard, `Asb3` Snap Dragon) — the Burrow
@@ -4851,39 +4969,75 @@ export function rainOfChaosDrops(lvl: AbilityLevel): number {
 /** Sacrifice's Shade when the row names none — the tooltip's "turn it into a Shade". */
 const SACRIFICE_SHADE = "ushd";
 
+/** Buffs no Spell Steal takes: "Some status effects cannot be stolen (e.g., Frost Armor, Lightning
+ *  Shield)" (Liquipedia, Spell Breaker). By buff group. */
+const UNSTEALABLE: ReadonlySet<string> = new Set([FROST_ARMOR_GROUP, "lightningshield"]);
+/** …and the ones its AUTOCAST leaves alone: "Some spells such as Anti-magic Shell, Unholy Frenzy,
+ *  and Cyclone, are only affected if Spell Steal is cast on them manually" (classic.battle.net,
+ *  Spell Breaker). */
+const STOLEN_BY_HAND: ReadonlySet<string> = new Set(["antimagic", "unholyfrenzy", "cyclone"]);
+/** The order buffs of steal priority 0 go in, first to last (Liquipedia, Spell Breaker): Spirit
+ *  Link, Roar, Unholy Frenzy, Rejuvenation, Scroll of Protection, Polymorph. */
+const ZERO_PRIORITY_ORDER = ["spiritlink", "roar", "unholyfrenzy", "rejuv", "item:defense", "hex"];
+
 /**
- * Which buff Spell Steal would take off `t`, and who it would go to — or null when the cast
- * would do nothing, which is also what the AUTOCAST asks before it spends 75 mana.
+ * Which buff Spell Steal would take off `t`, and who it would go to — or null when there
+ * is nothing to take and the cast would do nothing, which is also what the AUTOCAST (`auto`) asks
+ * before it spends 75 mana.
  *
  * From an ENEMY a buff its own side hung (one it wanted); from a FRIEND one the other side hung.
  * Only a CLOCKED buff a dispel could take is stealable (`survivesDispel`, `clockedBuff` — an aura
  * or a stance comes straight back), and its source must still be on the map to say whose it is,
- * the rule `worthDispelling` keeps. The recipient is the nearest unit inside `Area1` of `t` on
- * the far side of the exchange — for a stolen buff one of the caster's own (himself included,
- * `targs1` lists `self`), for a returned curse an enemy — that the row's Targets Allowed admits.
+ * the rule `worthDispelling` keeps. Never a HERO's: it "doesn't work on Hero spells"
+ * (classic.battle.net); nor the two above.
+ *
+ * ONE buff goes a cast, all its parts together. Of several with a steal priority
+ * (AbilityData `priority`) the LAST laid goes first; of those with none, ZERO_PRIORITY_ORDER
+ * (Liquipedia). A unit with both kinds gives them up in an order that "seems random" there; the
+ * ones with a priority go first here, and so does a listed 0 before an unlisted one — both ours.
+ *
+ * The recipient is "the unit closest to the Spell Breaker that does not already have the same
+ * buff" (Liquipedia), inside `Area1` of him — for a stolen buff one of the caster's own, for a
+ * returned curse an enemy — that this row's Targets Allowed admits, and the buff's own spell's
+ * kinds too (ours: no Polymorph on a hero).
+ *
+ * A MAGIC-IMMUNE unit is never the recipient, whichever way the buff is going — the developer's
+ * word on the original — which rules out the Spell Breaker himself and every other one. With no
+ * recipient (`to` null) the buff is still taken and nobody gets it: "if there are no units
+ * sufficiently close, the status effect is only dispelled" (Liquipedia).
  */
-export function spellStealPlan(api: SpellApi, caster: SimUnit, def: AbilityDef, rank: number, t: SimUnit): { buff: SimBuff; to: SimUnit } | null {
+export function spellStealPlan(api: SpellApi, caster: SimUnit, def: AbilityDef, rank: number, t: SimUnit, auto = false): { buffs: SimBuff[]; to: SimUnit | null; priority: number } | null {
   const fromEnemy = api.hostile(caster, t);
-  let buff: SimBuff | null = null;
-  for (const b of t.buffs) {
-    if (survivesDispel(b) || !clockedBuff(b)) continue;
+  let pick: SimBuff | null = null;
+  let pickRow: AbilityDef | undefined;
+  let pickRank = Infinity;
+  for (let i = t.buffs.length - 1; i >= 0; i--) { // the latest first, so it wins a tie
+    const b = t.buffs[i];
+    if (survivesDispel(b) || !clockedBuff(b) || UNSTEALABLE.has(b.group)) continue;
+    if (auto && STOLEN_BY_HAND.has(b.group)) continue;
     const src = api.getUnit(b.sourceId);
     if (!src) continue;
     const theirOwn = src.team === t.team;
-    if (fromEnemy ? theirOwn : !theirOwn) { buff = b; break; }
+    if (fromEnemy ? !theirOwn : theirOwn) continue;
+    const row = b.spell ? api.abilityOf(b.spell) : undefined;
+    if (row?.isHero) continue;
+    const listed = ZERO_PRIORITY_ORDER.indexOf(b.group);
+    const order = row?.stealPriority ? 0 : listed >= 0 ? 1 + listed : 1 + ZERO_PRIORITY_ORDER.length;
+    if (order < pickRank) { pick = b; pickRow = row; pickRank = order; }
   }
-  if (!buff) return null;
-  const area = lv(def, rank)?.area || 700;
+  if (!pick) return null;
+  const same = (b: SimBuff): boolean => b === pick || (pick!.group ? b.group === pick!.group : !!pick!.buffId && b.buffId === pick!.buffId);
   let to: SimUnit | null = null;
   let best = Infinity;
-  for (const u of api.unitsInArea(t.x, t.y, area)) {
-    if (u === t || u.hp <= 0 || u.building || u.invulnerable || !api.admits(def, u)) continue;
+  for (const u of api.unitsInArea(caster.x, caster.y, lv(def, rank)?.area || 700)) {
+    if (u === t || u.hp <= 0 || u.building || u.invulnerable || u.magicImmune || !api.admits(def, u)) continue;
+    if (pickRow && !api.admits(pickRow, u)) continue;
     const wanted = fromEnemy ? u === caster || api.ally(caster, u) : api.hostile(caster, u);
-    if (!wanted) continue;
-    const dd = Math.hypot(u.x - t.x, u.y - t.y);
+    if (!wanted || u.buffs.some(same)) continue;
+    const dd = Math.hypot(u.x - caster.x, u.y - caster.y);
     if (dd < best) { best = dd; to = u; }
   }
-  return to ? { buff, to } : null;
+  return { buffs: t.buffs.filter(same), to, priority: pickRow?.stealPriority ?? 0 };
 }
 
 /**
@@ -4891,22 +5045,31 @@ export function spellStealPlan(api: SpellApi, caster: SimUnit, def: AbilityDef, 
  * `Robf`). It is Flame Strike's own column group — AbilityMetaData's `Hfs1..Hfs6` are declared
  * `useSpecific=AHfs,…,Abof`, so DataA..F mean here exactly what they mean there: "Full Damage
  * Dealt" 6 every "Full Damage Interval" 0.5, then "Half Damage Dealt" 3 every "Half Damage
- * Interval" 1, over `Area1` 150 — and the same two-phase reading `AHfs` makes of them, the full
- * burn for the first third of `Dur1` (2.51) and the half burn for the rest. `[Xbof] Effectart =
- * …\FlameStrike\FlameStrikeEmbers.mdl` is the fire, with `Effectsoundlooped = HumanFireLarge`.
+ * Interval" 1, over `Area1` 150. `[Xbof] Effectart = …\FlameStrike\FlameStrikeEmbers.mdl` is the
+ * fire, with `Effectsoundlooped = HumanFireLarge`.
+ *
+ * WHERE the full burn ends is `HeroDur1`, which nothing says in words and the numbers do: 1.01 is
+ * two 0.5 intervals and a hair, i.e. three waves, and Flame Strike's own 2.67 at 0.33 is the nine
+ * waves its Ubertip's "3 seconds" of 15 are. The half burn then ticks at the END of each interval
+ * up to `Dur1`. Test of Balance writes it that way: its Firehand Gauntlets' row is `HeroDur1` 0,
+ * `Dur1` 5.001, no full damage and 100 half damage, under "100 per second … Lasts 5 seconds"; read
+ * as a third of the whole each, that fire burned for three of its five seconds.
+ *
+ * Both phases carry the art and the loop: the fire is on the ground until the last wave. The loop
+ * used to ride the full burn alone, so it stopped dead a second after the shell landed.
  */
 export function burningOilField(caster: SimUnit, def: AbilityDef, lvl: AbilityLevel, x: number, y: number): SpellFieldInit[] {
   const area = lvl.area || 150;
   const total = lvl.duration || 2.51;
-  const fullDur = total / 3;
+  const fullDur = Math.min(total, lvl.heroDuration);
   const fullInt = d(lvl, 1, 0.5) || 0.5;
   const halfInt = d(lvl, 3, 1) || 1;
   const reduction = d(lvl, 4, 1);
-  const base = { code: def.code, x, y, area, casterId: caster.id, buildingReduction: reduction >= 1 ? 0 : reduction };
-  const out: SpellFieldInit[] = [{ ...base, damagePerWave: d(lvl, 0, 6), waves: Math.max(1, Math.round(fullDur / fullInt)), interval: fullInt, art: fieldArt(def), loopSound: fieldLoop(def) }];
+  const base = { code: def.code, x, y, area, casterId: caster.id, buildingReduction: reduction >= 1 ? 0 : reduction, art: fieldArt(def), loopSound: fieldLoop(def) };
+  const out: SpellFieldInit[] = [{ ...base, damagePerWave: d(lvl, 0, 6), waves: Math.floor(fullDur / fullInt) + 1, interval: fullInt }];
   const half = d(lvl, 2, 0);
-  const halfWaves = Math.max(0, Math.round((total - fullDur) / halfInt));
-  if (half > 0 && halfWaves > 0) out.push({ ...base, damagePerWave: half, waves: halfWaves, interval: halfInt, delay: fullDur, art: "" });
+  const halfWaves = Math.floor((total - fullDur) / halfInt);
+  if (half > 0 && halfWaves > 0) out.push({ ...base, damagePerWave: half, waves: halfWaves, interval: halfInt, delay: fullDur + halfInt });
   return out;
 }
 
@@ -5036,7 +5199,7 @@ function summonSpell(
   caster: SimUnit,
   def: AbilityDef,
   rank: number,
-  opts: { count: number; atPoint: boolean; ward?: WardRule },
+  opts: { count: number; atPoint: boolean; ward?: WardRule; tornado?: boolean },
   ctx?: CastContext,
 ): void {
   const lvl = lv(def, rank);
@@ -5055,7 +5218,7 @@ function summonSpell(
   // The summon burst rides each unit (requestSummon's `art.summon`), fired where it
   // actually materializes. It used to be emitted once, here, at the CASTER's feet — so
   // three wolves fanned out around the Far Seer shared a single puff behind them.
-  summonMany(api, caster, def, unitId, x, y, count, life, opts.atPoint, cloak);
+  summonMany(api, caster, def, unitId, x, y, count, life, opts.atPoint, cloak, opts.tornado);
 }
 
 /**

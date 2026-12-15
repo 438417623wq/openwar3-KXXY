@@ -342,6 +342,92 @@ final class InstallStore {
         }
     }
 
+    // --- map file ops (assets/mapFiles.ts: the map list's right-click menu) ----------------
+
+    private synchronized Node mapNode(String rel) {
+        if (rel == null || !rel.matches("(?i)^maps[\\\\/].*") || !MAP.matcher(rel).matches()) return null;
+        index.remove(key(rel)); // ask the folder, not the index: the file may have gone meanwhile
+        try {
+            Node n = resolve(rel);
+            return n == null || n.dir ? null : n;
+        } catch (IOException e) { return null; }
+    }
+
+    /** Walk to a folder node, including directories `resolve` refuses as files. */
+    private synchronized Node resolveFolder(String rel) throws IOException {
+        if (tree == null) return null;
+        String[] parts = rel.replace('/', '\\').split("\\\\");
+        String docId = DocumentsContract.getTreeDocumentId(tree), at = "";
+        Node node = null;
+        for (String part : parts) {
+            if (part.isEmpty()) continue;
+            if (!safePart(part)) return null;
+            node = index.get(key(join(at, part)));
+            if (node == null) node = find(children(tree, docId, at), part);
+            if (node == null || !node.dir) return null;
+            at = node.rel; docId = node.docId;
+        }
+        return node;
+    }
+
+    /** The folder a map is in, as a document Android's Files app can open, or null. */
+    synchronized Uri mapFolder(String rel) {
+        Node map = mapNode(rel);
+        if (map == null || tree == null) return null;
+        String path = map.rel;
+        int cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+        try {
+            Node dir = resolveFolder(cut <= 0 ? "" : path.substring(0, cut));
+            // The plain document, not the one inside our tree: the Files app opens it by its own right.
+            return dir == null ? null : DocumentsContract.buildDocumentUri(tree.getAuthority(), dir.docId);
+        } catch (IOException e) { return null; }
+    }
+
+    /** Delete a map. One already gone is simply gone. There is no trash behind a SAF folder. */
+    synchronized void deleteMap(String rel) throws IOException {
+        Node map = mapNode(rel);
+        if (map == null) return;
+        Open held = open.remove(map);
+        if (held != null) held.close();
+        if (map.tree == null) {
+            File file = new File(map.docId);
+            if (file.exists() && !file.delete()) throw new IOException("Android could not delete " + map.name + ".");
+        } else if (!DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(map.tree, map.docId))) {
+            throw new IOException("Android could not delete " + map.name + ".");
+        }
+        index.remove(key(map.rel));
+    }
+
+    /**
+     * `length` bytes of the install file at `rel` from `start`, read at once — the page's
+     * SYNCHRONOUS reads of an on-demand archive (InstallSyncReader, assets/syncRange.ts). Null when
+     * the file is not there or will not read.
+     */
+    byte[] readRange(String rel, long start, int length) {
+        try {
+            Node n = resolve(rel);
+            if (n == null || n.dir || start < 0 || length < 0) return null;
+            long total = size(n);
+            if (start > total || length > total - start) return null;
+            byte[] out = new byte[length];
+            ByteBuffer buf = ByteBuffer.wrap(out);
+            long pos = start;
+            while (buf.hasRemaining()) {
+                int r;
+                try {
+                    r = opened(n).channel.read(buf, pos);
+                } catch (ClosedChannelException e) {
+                    r = opened(n).channel.read(buf, pos); // evicted between the lookup and the read
+                }
+                if (r <= 0) return null; // past the end: the page asked for bytes that are not there
+                pos += r;
+            }
+            return out;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     // --- stream reads (upstream InstallStore.RangeStream) ---------------------------------
     private ParcelFileDescriptor descriptor(Node n) throws IOException {
         if (n.tree == null) return ParcelFileDescriptor.open(new File(n.docId), ParcelFileDescriptor.MODE_READ_ONLY);

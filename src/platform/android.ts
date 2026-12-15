@@ -1,7 +1,10 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { ANDROID_INSTALL_BASE } from "../assets/androidInstall";
+import { installDomWriteGuards } from "../render/mobilePerf";
 import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
 import { App } from "@capacitor/app";
+import { installBlpDecode } from "../render/blpDecode";
+import { installMemAssets } from "../render/assetSolver";
 
 // THE ANDROID APP'S BRIDGE (docs/android.md): `window.ow3native`, the object the desktop app's
 // preload script (electron/preload.cjs) hands the page, said again on Android.
@@ -37,6 +40,8 @@ interface OpenWar3Plugin {
   getInstall(): Promise<NativeInstallState>;
   pickInstall(): Promise<{ path?: string; refused?: { version: string | null; reignOfChaos: boolean }; cancelled?: boolean }>;
   writeInstallFile(options: { kind: "customKeys" | "map"; name: string; data: string; overwrite?: boolean }): Promise<{ name: string }>;
+  revealMap(options: { path: string }): Promise<void>;
+  deleteMap(options: { path: string }): Promise<void>;
 }
 
 const native = registerPlugin<OpenWar3Plugin>("OpenWar3");
@@ -324,6 +329,9 @@ const matchLog = {
 
 function install(): void {
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== "android") return;
+  installDomWriteGuards(); // a phone's: writes that change nothing restyle nothing (render/mobilePerf.ts)
+  installBlpDecode(); // a phone's textures decoded off the page's thread (render/blpDecode.ts)
+  installMemAssets(); // …and its assets handed to the viewer without a blob of each (render/assetSolver.ts)
   const w = window as unknown as { ow3native?: unknown };
   if (w.ow3native) return;
   w.ow3native = {
@@ -339,6 +347,12 @@ function install(): void {
     },
     saveMap: async (name: string, bytes: Uint8Array) => {
       await native.writeInstallFile({ kind: "map", name, data: toBase64(bytes) });
+    },
+    // The map list's right-click menu (assets/mapFiles.ts): the folder opens in Android's Files app.
+    // A replay has a Delete alone — it is in the app's private storage, which no Files app shows.
+    mapFiles: {
+      reveal: (path: string) => native.revealMap({ path }),
+      remove: (path: string) => native.deleteMap({ path }),
     },
     // A phone hears no LAN beacon (electron/beacon.mjs is a Node UDP socket): no machines found.
     servers: async () => [],

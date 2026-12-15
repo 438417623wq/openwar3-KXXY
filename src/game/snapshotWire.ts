@@ -53,7 +53,7 @@ export type WireSnapshot = Omit<WorldSnapshot, "units" | "projectiles"> & { hot:
 /** Bumped when the binary layout changes. Carried in the blob so a mismatched decode fails
  *  loudly at the header rather than as garbage fields three units in. The relay's
  *  `PROTOCOL_VERSION` still gates the SESSION; this gates the blob. */
-const CODEC_VERSION = 18; // 18: a unit carries its own abilities' script field writes, and an item's rows cross as writes (17: a unit carries the script-edited abilities of the items it holds (16: a buff carries its polarity (SimBuff.hostile — the Status tooltip's red title) (15: a building carries `spiked` (Spiked Barricades' art) (14: a unit carries its armour CLASS (Reinforced Burrows, an uprooted Ancient) (13: a projectile carries its fade (12: a unit that is not a building carries its rally point (11: mana is f32, item charges u16, and the second flags byte adds asleep + a script-set name (10: a second flags byte carries uprooted/morphT/portalLeft/immolation, the unit's sight rides beside it, and hp/maxHp are u32 (9: owner/team are SIGNED bytes (the neutrals are -1), and a building carries the gold mine it stands on (8: a buff's art carries the node its holder RIDES and the carrier's loop (7: a projectile carries its `Missilearc` (6: a buff carries the duration it started at (the denominator of an expiry bar) (5: a unit carries its Hex critter skin; 4: a buff's art carries its SIZE variant; 3: a pending build's `paid` flag; 2: buffs carry their `B….` row id)
+const CODEC_VERSION = 21; // 21: a buff carries how much larger it draws its holder (20: a unit carries its caster training's level and a buff the rank it was laid at (19: a unit carries `hideOnMinimap` (18: a unit carries its own abilities' script field writes, and an item's rows cross as writes (17: a unit carries the script-edited abilities of the items it holds (16: a buff carries its polarity (SimBuff.hostile — the Status tooltip's red title) (15: a building carries `spiked` (Spiked Barricades' art) (14: a unit carries its armour CLASS (Reinforced Burrows, an uprooted Ancient) (13: a projectile carries its fade (12: a unit that is not a building carries its rally point (11: mana is f32, item charges u16, and the second flags byte adds asleep + a script-set name (10: a second flags byte carries uprooted/morphT/portalLeft/immolation, the unit's sight rides beside it, and hp/maxHp are u32 (9: owner/team are SIGNED bytes (the neutrals are -1), and a building carries the gold mine it stands on (8: a buff's art carries the node its holder RIDES and the carrier's loop (7: a projectile carries its `Missilearc` (6: a buff carries the duration it started at (the denominator of an expiry bar) (5: a unit carries its Hex critter skin; 4: a buff's art carries its SIZE variant; 3: a pending build's `paid` flag; 2: buffs carry their `B….` row id)
 
 const TWO_PI = Math.PI * 2;
 
@@ -360,8 +360,9 @@ function writeUnit(w: Writer, s: UnitSnapshot): void {
   // starts (the renderer compares, it never subtracts), so fourteen bits of it lose nothing.
   w.u16((s.swingSeq & 0x3fff) | (s.swingSpell ? 0x4000 : 0) | (s.swingFollowThrough ? 0x8000 : 0));
   // …and the CHOP counter's top bit carries `hidden` (`ShowUnit`), for the same reason and on the
-  // same terms: the counter is only ever compared for a change, never subtracted.
-  w.u16((s.chopSeq & 0x7fff) | (s.hidden ? 0x8000 : 0));
+  // same terms: the counter is only ever compared for a change, never subtracted. The bit under
+  // it carries `hideOnMinimap`.
+  w.u16((s.chopSeq & 0x3fff) | (s.hideOnMinimap ? 0x4000 : 0) | (s.hidden ? 0x8000 : 0));
   w.f32(s.spawning);
   w.f32(s.constructing);
   if (flags & F_DEVOURED) w.u32(s.devouredBy);
@@ -381,6 +382,7 @@ function writeUnit(w: Writer, s: UnitSnapshot): void {
   // free to go higher, so this is not packed into nibbles.
   w.u8(Math.min(255, Math.max(0, s.attackUpgrade)));
   w.u8(Math.min(255, Math.max(0, s.armorUpgrade)));
+  w.u8(Math.min(255, Math.max(0, s.casterUpgrade)));
   // The armour CLASS as UnitBalance's defenseTypeInt (0..7, 255 for none the table has): a
   // research (`rart`) or an Ancient uprooting changes it, and the client's panel reads it.
   w.u8(defenseTypeCode(s.armorType) & 0xff);
@@ -471,7 +473,9 @@ function writeUnit(w: Writer, s: UnitSnapshot): void {
     w.f32(b.value2);
     w.f32(b.delay);
     w.u8(b.meld ? 1 : 0);
-    w.u8((b.nonLethal ? 1 : 0) | (b.hostile ? 2 : 0)); // …and a NEGATIVE buff (SimBuff.hostile)
+    w.u8((b.nonLethal ? 1 : 0) | (b.hostile ? 2 : 0) | (b.grow ? 4 : 0)); // …and a NEGATIVE buff (SimBuff.hostile)
+    w.u8(Math.min(255, b.level ?? 0)); // the Status tooltip's "Level:" (SimBuff.level); 0 = none
+    if (b.grow) w.f32(b.grow); // Bloodlust's growth (SimBuff.grow), only when it has one
     w.u8(b.fx.length);
     for (const fx of b.fx) {
       w.u16(w.intern(fx.path));
@@ -617,6 +621,7 @@ function readUnit(r: Reader): UnitSnapshot {
     invulnerable: (flags & F_INVULNERABLE) !== 0,
     attackUpgrade: 0,
     armorUpgrade: 0,
+    casterUpgrade: 0,
     armorType: ArmorType.Unknown,
     weapon: null,
     swingWeapon: null,
@@ -673,7 +678,8 @@ function readUnit(r: Reader): UnitSnapshot {
   s.swingSpell = (swing & 0x4000) !== 0;
   s.swingFollowThrough = (swing & 0x8000) !== 0;
   const chop = r.u16();
-  s.chopSeq = chop & 0x7fff;
+  s.chopSeq = chop & 0x3fff;
+  if (chop & 0x4000) s.hideOnMinimap = true;
   s.hidden = (chop & 0x8000) !== 0;
   s.spawning = r.f32();
   s.constructing = r.f32();
@@ -687,6 +693,7 @@ function readUnit(r: Reader): UnitSnapshot {
   s.bonusDamage = r.i16();
   s.attackUpgrade = r.u8();
   s.armorUpgrade = r.u8();
+  s.casterUpgrade = r.u8();
   s.armorType = defenseTypeFrom(r.u8()) ?? ArmorType.Unknown;
   if (flags & F_HAS_HERO) {
     s.level = r.u8();
@@ -768,6 +775,9 @@ function readUnit(r: Reader): UnitSnapshot {
     const flags = r.u8();
     if (flags & 1) b.nonLethal = true; // …and the same for a poison's non-lethal flag
     if (flags & 2) b.hostile = true; // …and a negative buff's
+    const level = r.u8();
+    if (level) b.level = level;
+    if (flags & 4) b.grow = r.f32();
     b.fx = [];
     const nFx = r.u8();
     for (let j = 0; j < nFx; j++) {

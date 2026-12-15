@@ -17,7 +17,7 @@ const REPO = join(__dirname, "..");
 require("node:fs").writeFileSync(join(REPO, ".sim-build", "package.json"), '{"type":"commonjs"}');
 const { SimWorld } = require(join(REPO, ".sim-build", "src", "sim", "world.js"));
 const { PathingGrid } = require(join(REPO, ".sim-build", "src", "sim", "pathing.js"));
-const { simHooks, authorityHooks, visionHooks, rosterHooks, MINE_ID_BASE } = require(join(REPO, ".sim-build", "src", "game", "jassHooks.js"));
+const { simHooks, authorityHooks, visionHooks, rosterHooks, worldWriterNames, MINE_ID_BASE } = require(join(REPO, ".sim-build", "src", "game", "jassHooks.js"));
 const { Authority } = require(join(REPO, ".sim-build", "src", "game", "authority.js"));
 
 let failed = 0;
@@ -37,7 +37,7 @@ const world = new SimWorld(grid);
 const EXPECTED = [
   "addHeroXp", "addToStock", "createBlightedGoldMine", "createItem", "enumItems",
   "getHeroSkillPoints", "getHeroXp", "getResourceAmount", "killUnit", "removeUnit",
-  "getTimeOfDay", "getUnitAbilityLevel", "getUnitAcquireRange", "getUnitFacing", "getUnitFlyHeight", "getUnitLevel",
+  "getTimeOfDay", "getUnitAbilityLevel", "getUnitAcquireRange", "getUnitFacing", "getUnitFlyHeight", "getUnitLevel", "getUnitOwner",
   "getUnitMoveSpeed", "getUnitState", "getUnitTurnSpeed", "getUnitTypeId", "getUnitX", "getUnitY",
   "isDawnDuskEnabled", "isPointBlighted", "setBlight", "isUnitPaused", "itemInfo",
   "modifySkillPoints", "pauseUnit", "playerTechCount", "removeFromStock", "removeItem",
@@ -341,6 +341,28 @@ check("…and a real unit's id never does", mineOrders.length, 0);
 check("issueMineOrder refuses a mine that is not there", authority.issueMineOrder(77, 0, "harvest", 999), false);
 check("…and a unit with no worker profile", authority.issueMineOrder(3, 0, "harvest", 3), false);
 
+// The player's own click, as a trigger hears it. A worker sent to a mine or a tree raised no order
+// event at all, so W3Champions' worker count never counted anybody.
+{
+  const unit = { id: 55, owner: 0, typeId: "hpea", x: 0, y: 0, facing: 0 };
+  const heard = (o) => {
+    world.units.set(unit.id, unit);
+    world.captureOrders = true;
+    authority.notePlayerOrder(unit.id, o);
+    const [e] = world.drainOrderEvents();
+    world.captureOrders = false;
+    world.units.delete(unit.id);
+    return e ? [e.kind, e.orderId, e.target && e.target.id, e.target && e.target.typeId, e.tree ?? 0] : null;
+  };
+  const mine = world.addMine(1024, 1024, 12500, 128);
+  const tree = world.addTree(640, 640);
+  check("gathering gold is `smart` on the mine, a unit to the script", heard({ kind: "harvest", res: "gold", nodeId: mine.id }), ["target", 851971, MINE_ID_BASE + mine.id, "ngol", 0]);
+  check("gathering lumber is `smart` on the tree", heard({ kind: "harvest", res: "lumber", nodeId: tree.id }), ["target", 851971, null, null, tree.id]);
+  check("attacking a tree is `attack` on it", heard({ kind: "attacktree", treeId: tree.id }), ["target", 851983, null, null, tree.id]);
+  check("the Return Resources button names no target", heard({ kind: "returnresources" }), ["immediate", 852020, null, null, 0]);
+  world.mines.delete(mine.id);
+}
+
 // RestoreUnit is a CREATE — the game cache only says what to make (docs/campaigns.md) — so it
 // is here beside CreateUnit rather than in the pure-world half, and it is synchronous for the
 // same reason: `set udg_Arthas = GetLastRestoredUnitBJ()` is the very next line of every
@@ -557,6 +579,17 @@ check("a hero TYPE is a HERO", roster.isUnitIdType("Hpal", 0), true);
 check("…a soldier type is not", roster.isUnitIdType("hfoo", 0), false);
 check("…and a type is never DEAD", roster.isUnitIdType("Hpal", 1), false);
 
+// The UnitBalance `type` words outlive the unit: W3Champions' Eternal Strife ends a match on
+// `IsUnitType(GetDyingUnit(), UNIT_TYPE_TOWNHALL)`, and a destroyed hall is gone from the sim by
+// the time its death trigger runs. (7001 is no unit: the type alone answers.)
+for (const [t, word] of [[9, "giant"], [17, "sapper"], [18, "townhall"], [19, "ancient"], [20, "tauren"]]) {
+  TYPEDEFS.zzzz = { ...TYPEDEFS.hkee, classification: [word] };
+  check(`a DEAD ${word} still answers to its class`, roster.isUnitType(7001, t, "zzzz"), true);
+  check(`…and so does its type id`, roster.isUnitIdType("zzzz", t), true);
+  check(`…and a footman does not`, roster.isUnitType(7001, t, "hfoo"), false);
+}
+delete TYPEDEFS.zzzz;
+
 // enumUnits must include the MINES, or blizzard.j's MeleeFindNearestMine finds nothing: it
 // enumerates UNITS and keeps the nearest 'ngol'.
 const enumerated = roster.enumUnits();
@@ -608,6 +641,10 @@ check("neutral passive is everybody's ally", [roster.isUnitAlly(79, 0), roster.i
 // Neutral Victim / Extra are their own players (`neutralSlot`) and keep the plain rule.
 world.units.set(80, { id: 80, owner: -1, team: -2, hp: 100, neutralPassive: true, neutralSlot: 14 });
 check("neutral extra is not swept in with it", roster.isUnitAlly(80, 0), false);
+// A unit that has just DIED is out of the sim, and a death trigger asks about exactly that one: its
+// handle's own player answers (MiniDota 0.49 revives a hero only if `IsUnitAlly(dying, Player(5))`).
+check("a dead unit is still its owner's side's", [roster.isUnitAlly(9077, 1, 0), roster.isUnitAlly(9077, 0, 0), roster.isUnitAlly(9077, 2, 0)], [true, true, false]);
+check("…a dead creep is nobody's ally, a dead critter everybody's", [roster.isUnitAlly(9078, 0, 12), roster.isUnitAlly(9079, 0, 15)], [false, true]);
 // …and WITH a matrix the matrix decides, whatever the team numbers say. This is DotA's army
 // computer: a player the lobby never seats (so its "team" is its own slot) that the script
 // allied to its heroes with SetPlayerAlliance alone.
@@ -616,6 +653,7 @@ check("neutral extra is not swept in with it", roster.isUnitAlly(80, 0), false);
   world.alliedPlayers = (a, b) => (a === 0 && b === 2) || (a === 2 && b === 0);
   check("the matrix makes an ally of another team's player", roster.isUnitAlly(77, 2), true);
   check("…and an enemy of a team-mate it does not list", roster.isUnitAlly(77, 1), false);
+  check("…for the dead as for the living", [roster.isUnitAlly(9077, 2, 0), roster.isUnitAlly(9077, 1, 0)], [true, false]);
   check("…a unit is always its own owner's ally", roster.isUnitAlly(77, 0), true);
   check("…and neutral hostile is still nobody's", roster.isUnitAlly(78, 0), false);
   world.alliedPlayers = before;
@@ -632,6 +670,17 @@ check("all units, complete only", roster.playerUnitCount(5, false), 2);
 // MeleeGetAllyKeyStructureCount finds a main hall whatever tier it has reached.
 check("a Keep is not literally named townhall", roster.playerTypedUnitCount(5, "townhall", true, false), 0);
 check("…but counts as one up the upgrade chain", roster.playerTypedUnitCount(5, "townhall", true, true), 1);
+
+// A GetLocalPlayer block is re-run per recipient with the WRITERS refused (multiplayer.md 7b).
+// The lookups must get through, or IsPlayerAlly says "no" to every player but the first.
+console.log("\nonly writers are refused inside a per-recipient block");
+{
+  const table = { ...simHooks(world, () => 0), ...roster };
+  const writers = new Set(worldWriterNames(table));
+  for (const k of ["killUnit", "setUnitPosition", "removeUnit", "addHeroXp", "createItem", "drainHeroEvents", "storeUnit"]) check(`${k} is refused`, k in table && writers.has(k), true);
+  for (const k of ["getUnitX", "unitName", "itemInfo", "isUnitInRange", "enumUnits"]) check(`${k} is let through`, k in table && !writers.has(k), true);
+  check("a hook nobody has classified counts as a writer", worldWriterNames({ somethingNew: 1 }), ["somethingNew"]);
+}
 
 console.log(failed ? `\njass-hooks: ${failed} FAILED` : "\njass-hooks: all checks passed");
 process.exit(failed ? 1 : 0);

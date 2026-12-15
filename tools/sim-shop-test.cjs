@@ -402,6 +402,19 @@ console.log("\nA UNIT shelf wants somebody standing at it too (SimWorld.unitSale
   check("…and sells", world.purchaseUnit(bare.id, "Hamg", 0), "ok");
   const mine = unit({ typeId: TAVERN, owner: 0, team: 0, x: 2000, y: 2000, radius: 72, building: { constructionLeft: 0, queue: [] } });
   check("our OWN building is commanded, not visited", world.unitSalePatron(mine.id, 0), undefined);
+
+  // A shop need not be a BUILDING: Gaias Retaliation's class picker is a row of Neutral
+  // Passive HEROES, each selling its own hero. It has no queue, so the sale is handed over at
+  // once (SimWorld.enqueueTrain) — to the BUYER, at the seller's feet.
+  world = newWorld();
+  const vendor = unit({ typeId: TAVERN, owner: -1, team: -1, neutralPassive: true, isHero: true, x: 2000, y: 2000, prevX: 2000, prevY: 2000, radius: 32 });
+  unit({ x: 2100, y: 2000 });
+  check("a shop that is a unit is still a shop", world.canUseShop(vendor.id, 0), true);
+  check("…sells off its shelf", world.purchaseUnit(vendor.id, "Hamg", 0), "ok");
+  check("…and hands the unit over at once", world.enqueueTrain(vendor.id, "Hamg", 0, false, 0), true);
+  const done = world.drainTrained();
+  check("…to the buyer, where the seller stands", JSON.stringify(done.map((d) => [d.unitId, d.owner, d.x, d.y])), JSON.stringify([["Hamg", 0, 2000, 2000]]));
+  check("…but trains nothing that takes time", world.enqueueTrain(vendor.id, "Hamg", 15, false, 0), false);
 }
 
 console.log("\nA STACKABLE item pours into the one already carried (SimWorld.stackOnto)");
@@ -456,6 +469,26 @@ console.log("\nA STACKABLE item pours into the one already carried (SimWorld.sta
   giver.inventory[0] = { id: 960, itemId: "acrn", charges: 1, cooldownLeft: 0 };
   checkJ("an item handed to a hero joins his stack", [world.unitAddItem(part.id, 960), slots(part), slots(giver)], [true, "acrn×3 acrn×2 - - - -", "- - - - - -"]);
   checkJ("a script that names a SLOT gets the slot, not the pile", [world.unitAddItem(part.id, world.createItem("acrn", 2300, 2000), 5), slots(part)], [true, "acrn×3 acrn×2 - - - acrn×1"]);
+}
+
+// --- what a SCRIPT puts on a shelf (AddItemToStock) ---------------------------------------------
+// Test of Balance: `AddItemToStockBJ(type, pillar, 999, 2)`, and "Reroll Items" as 0 of 1.
+{
+  const checkJ = (what, got, want) => check(what, JSON.stringify(got), JSON.stringify(want));
+  const s = vault(0);
+  const st = (id) => world.shopStockInfo(s.id, id);
+  world.addToStock(s.id, "phea", "item", 999, 2);
+  checkJ("999 of at most 2 is 2", [st("phea").count, st("phea").max], [2, 2]);
+  const h = hero({ x: 2200, y: 2000, prevX: 2200, prevY: 2000 });
+  world.stashOf(0).gold = 1000;
+  world.purchaseItem(s.id, h.id, "phea", 0);
+  checkJ("a sale takes one, and the ware's own interval (120 s) starts", [st("phea").count, st("phea").timer], [1, 120]);
+  world.addToStock(s.id, "phea", "item", 0, 1);
+  checkJ("put out as 0 of 1 it is out of stock, and due", [st("phea").count, st("phea").timer], [0, 120]);
+  for (let i = 0; i < 121; i++) world.tickShops(1);
+  checkJ("…and comes in by itself", st("phea").count, 1);
+  for (let i = 0; i < 240; i++) world.tickShops(1);
+  checkJ("…and never past the cap", st("phea").count, 1);
 }
 
 console.log(failed ? `\n${failed} FAILED` : "\nall ok");

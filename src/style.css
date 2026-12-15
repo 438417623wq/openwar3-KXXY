@@ -533,8 +533,8 @@ body.hud-statbar-skinned .unit-hpbar-slot .unit-hpbar-fill {
    bars' top edge) so a hero learning a skill never shifts the bar itself.
 
    Why a spell can't be cast is drawn exactly as the command card draws it, because it is the
-   same pair of facts and the player already reads them there: the clockwise cooldown wedge
-   with its seconds printed in it (.hud-cmd-cd), and the deep blue no-mana wash (.hud-cmd
+   same pair of facts and the player already reads them there: the clockwise blue cooldown
+   wedge with its seconds printed in it (.hud-cmd-cd, ui/cooldownSweep.ts), and the deep blue no-mana wash (.hud-cmd
    .no-mana). Both rules are restated at this size rather than shared, because a 14px icon
    wants its own type size and its own sweep opacity, not the console's. */
 .unit-hpbar-abils {
@@ -574,9 +574,9 @@ body.hud-statbar-skinned .unit-hpbar-slot .unit-hpbar-fill {
   background-color: rgb(77, 128, 255);
   background-blend-mode: multiply;
 }
-/* Cooldown: the clockwise dark wedge, with the seconds left printed in it. The REVEALED part
-   grows from the top as the cooldown runs down (render/worldOverlays.ts writes the gradient),
-   so what is dark is what is still to wait. */
+/* Cooldown: the clockwise blue wedge, with the seconds left printed in it. The REVEALED part
+   grows from the top as the cooldown runs down (render/worldOverlays.ts writes the gradient,
+   ui/cooldownSweep.ts), so what is covered is what is still to wait. */
 .unit-hpbar-abil-cd {
   position: absolute;
   inset: 0;
@@ -648,12 +648,14 @@ body.hud-statbar-skinned .unit-hpbar-fill[data-state="team"] {
   position: absolute;
   left: 0;
   top: 0;
-  padding: var(--tt-pad, 5px) calc(var(--tt-pad, 5px) * 2);
+  /* Tighter than the command tooltip's inset (the developer's call): the slab is a few short
+     lines, and a full `--tt-pad` all round plus the band read as a box of empty slate. */
+  padding: calc(var(--tt-pad, 5px) * 0.3) calc(var(--tt-pad, 5px) * 0.9);
   text-align: left;
   /* MiscUI [FontHeights]: UnitTipPlayerName / UnitTipUnitName / UnitTipDesc are all 0.011, so
      one length serves every line the slab stacks (they are listed apart in FONT_HEIGHTS because
      the game lists them apart). This was a flat 15px. */
-  font: 400 var(--font-UnitTipDesc, 15px) / 1.3 var(--game-font);
+  font: 400 var(--font-UnitTipDesc, 15px) / 1.2 var(--game-font);
   pointer-events: none;
   z-index: 3;
   background: rgba(30, 40, 55, 0.9);
@@ -674,6 +676,10 @@ body.hud-tooltip-skinned .unit-hover-tooltip {
 /* The tooltips of a MAP's own frames (ui/scriptFrames.ts), lifted out of their panels: over
    everything that is not a tooltip, under the game's own. */
 .script-tips { position: fixed; inset: 0; z-index: 9999; pointer-events: none; }
+/* …and its frames pinned to the console's own buttons (ui/scriptFrames.ts `raise`): over `.hud`, which
+   is the same z-index and earlier in the DOM, and under the HUD-wide layers above that. */
+.script-minimap-marks { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3; pointer-events: none; }
+.script-over-console { position: fixed; inset: 0; z-index: 3; pointer-events: none; }
 
 /* OpenWar3's own hover hints (ui/gameTip.ts) — the idle-worker button, the XP bar's numbers, the
    clock — in place of the browser's `title` bubble, which grows DOWN from the pointer. Pinned by
@@ -1351,6 +1357,24 @@ body:not(.hud-tooltip-skinned) .dev-concede { outline: 1px solid rgba(200, 160, 
   pointer-events: none;
 }
 .hud-zone { position: absolute; pointer-events: auto; }
+
+/* A map's script has re-arranged the console (GameHud.applyStockLayout, compat/stockFrames.ts).
+   `hud-stock-hidden` is a piece the script took away; `hud-stock-free` is a container whose
+   pieces the script placed one by one, so it stops laying them out and stops being a thing to
+   click; `hud-stock-placed` is one of those pieces. The info panel goes INVISIBLE rather than
+   away — it stays the box its pieces are sized against (its `cqw`) — and each placed piece
+   turns itself back on. */
+.hud-stock-hidden { display: none !important; }
+/* The map's FDF gives these faces `AlphaMode "ADD"`: black is nothing, as on its own buttons. */
+.hud-stock-sys { background: center / 100% 100% no-repeat; mix-blend-mode: screen; pointer-events: auto; }
+.hud-stock-sys:hover, .hud-stock-sys.pad-hover { filter: brightness(1.35); }
+.hud-command.hud-stock-free,
+.hud-inventory.hud-stock-free { display: block; pointer-events: none; background: none; border: none; }
+.hud-inv-grid.hud-stock-free { display: block; position: static; height: 100%; }
+.hud-stock-free .hud-slot.hud-stock-placed { pointer-events: auto; }
+.hud-info-text.hud-stock-free { visibility: hidden; pointer-events: none; background: none; border: none; box-shadow: none; }
+.hud-info-text.hud-stock-free .hud-stat-cols { transform: none; }
+.hud-info-text.hud-stock-free .hud-stock-placed { visibility: visible; pointer-events: auto; margin: 0; white-space: nowrap; }
 
 /* The minimap frame. The map picture inside it (.hud-minimap-view) is contain-fitted
    to the map's aspect and centred on both axes, so a square map fills the frame while
@@ -2222,6 +2246,11 @@ body.hud-statbar-skinned .hud-hero-fill.mana { background-image: var(--statbar-m
   /* tuck under the golden arch */
   border-radius: 45% 45% 0 0 / 28% 28% 0 0;
 }
+/* With nobody in it the socket draws NOTHING: the black behind the arch is the console's own
+   backing, and a map's panel may stand there. Survival Chaos Reborn's race panel does, and had
+   the empty socket cut out of it. (The sockets themselves stay over a map's frames: Gaias
+   Retaliation lays its own HUD art under the minimap and the command buttons.) */
+.hud-console.hud-console-skinned .hud-portrait.empty { background: none; }
 /* HP and mana: the two strips the console art cuts under the arch, one number filling each
    (issue #92). The stacked `.hud-portrait-values` plate further down is the PLACEHOLDER
    console's — with the art up it is never built, so the bust keeps the whole arch. The size
@@ -2237,8 +2266,12 @@ body.hud-statbar-skinned .hud-hero-fill.mana { background-image: var(--statbar-m
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: calc(var(--console-h) * 0.052);
+  font-size: calc(var(--console-h) * 0.062);
   line-height: 1;
+  /* The face's digits sit a little under the middle of their own line box; measured against the
+     black the art leaves between two gold dividers, this is what centres the INK in it. */
+  box-sizing: border-box;
+  padding-bottom: 0.06em;
   white-space: nowrap;
   pointer-events: none;
 }
@@ -2394,6 +2427,10 @@ body.hud-tooltip-skinned .unit-crew-count::after {
    explanation under them is the ordinary white body, run straight on with no gap. */
 .hud-tooltip-desc.hud-tooltip-stats { color: #a8a8a8; }
 .hud-tooltip-desc.hud-tooltip-stats + .hud-tooltip-desc { margin-top: 0; }
+/* …except on the Rank slab and a Status buff's "Level:" line, which the same client sets half a
+   line clear of the title over them and of the white body under them (measured at 1024×768: 7 px of a 14 px line). */
+.hud-tooltip-title + .hud-tooltip-desc.hud-tooltip-stats.spaced,
+.hud-tooltip-desc.hud-tooltip-stats.spaced + .hud-tooltip-desc { margin-top: 0.5em; }
 /* The Hero Attributes slab's bullets are " - Each point…" with a LEADING space, which the
    client keeps as an indent under each attribute's name. */
 .hud-tooltip-desc.hud-tooltip-attrs { white-space: pre-wrap; }
@@ -2452,7 +2489,8 @@ body.hud-tooltip-skinned .unit-crew-count::after {
   box-shadow: inset 0 0 0 3px #fcd312, inset 0 0 14px 4px rgba(252, 211, 18, 0.85);
 }
 .hud-cmd-label { pointer-events: none; }
-/* Radial cooldown sweep (clockwise dark wedge) + seconds count over an ability. The count's
+/* Radial cooldown sweep (clockwise blue wedge with a light edge, ui/cooldownSweep.ts) +
+   seconds count over an ability. The count's
    size is the developer's pick, chosen by eye in a live match between 15 and 28 px: at 28 a
    three-digit wait (an Avatar's 117) still fits the button and reads at a glance. The same
    rule serves the inventory, so an item's cooldown is printed at the same size. */
@@ -2647,7 +2685,9 @@ body.hud-number-skinned .hud-count-badge:not(.plain) {
    is — one attribute, set from one function. */
 .hud-hp-value[data-state="yellow"] { color: #e0d84a; }
 .hud-hp-value[data-state="red"] { color: #e85048; }
-.hud-mp-value { font-size: 13px; color: #4a7cff; white-space: nowrap; }
+/* Reforged's pale blue-white, not classic's blue (the developer's pick): sampled off a Reforged
+   screenshot, the mean of the brightest, fully covered pixels of the number's strokes. */
+.hud-mp-value { font-size: 13px; color: #d2defc; white-space: nowrap; }
 .hud-mp-value:empty { display: none; }
 
 /* Detail panel: the unit's name + damage/armor, always
@@ -3937,6 +3977,14 @@ body.in-game .fdf-screen.fdf-ingame {
   font-size: 34px;
 }
 
+/* The wordmark in the heading's place (src/ui/gate.ts), between the heading's own gold rules. The
+   img carries its width/height, so the panel has its final size before the picture has loaded. */
+.load-gate-logo img {
+  flex: none;
+  width: 220px;
+  height: auto;
+}
+
 .load-gate-sub {
   margin: 0;
   font-size: 15px;
@@ -4118,7 +4166,7 @@ body.in-game .fdf-screen.fdf-ingame {
    than a stack of them, and these faces are alpha-blended, so a Down art that draws its detail
    a pixel or two in leaves the normal art's showing through beside it — the campaign rows'
    arrow button wore two arrows while held. */
-:where(:root:not(.ow3-alt-press)) .fdf-button:active > .fdf-base-face { opacity: 0; }
+:where(:root:not(.ow3-alt-press)) .fdf-button.fdf-has-pushed:active > .fdf-base-face { opacity: 0; }
 
 /* The multiboard's corner button (ui/multiboard.ts). Its pushed and disabled faces are the SAME
    file as its normal one (war3skins.txt MultiboardMinimizeButtonEnabled/Pushed/Disabled all name
@@ -4135,7 +4183,7 @@ body.in-game .fdf-screen.fdf-ingame {
 /* A latched button stays pressed even when not held — the Options screen's active category
    tab (Gameplay / Video / Sound), which WC3 keeps depressed to show which panel is open. */
 .fdf-button.fdf-latched .fdf-pushed { opacity: 1; }
-.fdf-button.fdf-latched > .fdf-base-face { opacity: 0; }
+.fdf-button.fdf-latched.fdf-has-pushed > .fdf-base-face { opacity: 0; }
 .fdf-button.fdf-latched .fdf-btn-text { transform: translate(var(--push-x, 0), var(--push-y, 0)); }
 
 /* --- disabled state (issue #61) — the FDF's own ControlDisabledBackdrop, revealed over
@@ -4198,6 +4246,15 @@ body.in-game .fdf-screen.fdf-ingame {
    and must draw over it, and the minimap/portrait/command card go in the bottom band's
    sockets) but above the world. Its chrome takes no clicks; the buttons inside it turn
    pointer events back on (.fdf-button). */
+/* A map's script frames (ui/scriptFrames.ts) are the FRAME group, which the game draws OVER the
+   SIMPLE frames the console is made of (the two groups' order, as Tasyen's Big UI-Frame Tutorial
+   lays it out — hiveworkshop pastebin 20598). Under the console strip, Direct Strike's
+   Move Army Front / Back buttons lost their lower half to the console art. Later in the DOM than
+   the top bar, so the same z-index puts it on top. */
+.fdf-screen.script-frames {
+  z-index: 2;
+}
+
 .fdf-screen.fdf-topbar {
   z-index: 2;
   pointer-events: none;
@@ -4396,8 +4453,6 @@ body.in-game .fdf-screen.fdf-ingame {
 .fdf-popup-menu {
   position: absolute;
   z-index: 3;
-  max-height: 42vh;
-  overflow-y: auto;
   pointer-events: auto;
   padding: 3px 0;
   /* The menu's FDF backdrop is the bordered button art; matched here as a flat panel so
@@ -4407,6 +4462,13 @@ body.in-game .fdf-screen.fdf-ingame {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.7);
   font-family: var(--ui-font, "Trajan Pro", "Cinzel", "Palatino Linotype", serif);
 }
+.fdf-popup-rows {
+  max-height: 42vh;
+  overflow-y: auto;
+}
+/* …scrolled by the game's own bar beside them (ui/fdf/widgets.ts buildPopup). */
+.fdf-popup-rows-barred { scrollbar-width: none; }
+.fdf-popup-rows-barred::-webkit-scrollbar { display: none; }
 /* …unless the FDF gave us the real thing. A POPUPMENU names a MENU frame (usually
    StandardPopupMenuMenuTemplate) carrying the bordered-button backdrop, MenuBorder and
    MenuItemHeight — with that composited behind the rows (ui/fdf/widgets.ts), the flat
@@ -4818,9 +4880,9 @@ body.in-game .fdf-screen.fdf-ingame {
 .fdf-scroll-view::-webkit-scrollbar { display: none; }
 
 /* A thin, dark scrollbar so the popup's own chrome (the FDF border) stays the loud part. */
-.fdf-popup-menu::-webkit-scrollbar { width: 10px; }
-.fdf-popup-menu::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.4); }
-.fdf-popup-menu::-webkit-scrollbar-thumb { background: #6b5f45; border-radius: 2px; }
+.fdf-popup-rows::-webkit-scrollbar { width: 10px; }
+.fdf-popup-rows::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.4); }
+.fdf-popup-rows::-webkit-scrollbar-thumb { background: #6b5f45; border-radius: 2px; }
 
 /* The GLUE screens (main menu, Single Player, Custom Game) hide themselves during a match.
    The in-game FDF panels — the script's dialogs and leaderboards (7.19) — are built from
@@ -5144,8 +5206,11 @@ body.in-game .glue-dialog-scrim > .fdf-screen {
 /* The "working" indicator over a glue list still being filled (ui/workingIndicator.ts): a gold
    ring centred over its host, taking no clicks. */
 /* The map summary's minimap (ui/mapBrowser.ts `minimapPicture`): the drawn canvas itself,
-   laid over its SPRITE frame the way the old `center/contain` background was. Ours. */
-.ow3-minimap { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+   laid over its SPRITE frame the way the old `center/contain` background was. On BLACK, as the
+   game draws it: a map that is not square leaves the rest of its picture transparent. Ours. */
+.ow3-minimap { background: #000; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+/* The scroll beside the map's name (`AuthIcon`), drawn into its frame per map. */
+.ow3-map-maker { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .ow3-working { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
 /* Sized in `--hud-px`, the pixel that shrinks below a 1080-line screen: a flat 30px ring stood
    a third of the map list's height on a phone. */
@@ -5202,3 +5267,92 @@ body.in-game .glue-dialog-scrim > .fdf-screen {
 .voice-tag-num[hidden] { display: none; }
 /* The one(s) selected: brighter, ringed — "you now hold Fiend 4". */
 .voice-tag.selected { background: rgba(0, 0, 0, 0.8); color: #fff; box-shadow: 0 0 0 1px rgba(255, 204, 0, 0.55); }
+
+/* "Computer+ Compatible" over a map's details (ui/plusBadge.ts): a sash across the corner of the
+   minimap. Ours. The layer is the minimap's own box and the type is sized in IT (cqh), so the sash
+   is one proportion of the picture on every screen that shows the pane. Pointing at it fades it out,
+   in case it covers something — by OPACITY, which leaves it there to be pointed at (`visibility` or
+   `display` would lose the hover and flicker). */
+.ow3-plus-badge { position: absolute; inset: 0; overflow: hidden; container-type: size; pointer-events: none; }
+.ow3-plus-tag {
+  position: absolute; right: -19cqh; top: 13cqh; width: 72cqh; padding: 1.8cqh 0 1.6cqh;
+  transform: rotate(45deg); text-align: center; white-space: nowrap; line-height: 1; pointer-events: auto;
+  font-family: var(--game-font); color: #fff; text-shadow: 0 0.5cqh 0.5cqh #000;
+  background: linear-gradient(to bottom, #2c55b4, #16296a);
+  box-shadow: 0 0 0 0.6cqh #d8b45a, 0 1cqh 2.4cqh rgba(0, 0, 0, 0.8);
+  transition: opacity 0.25s;
+}
+.ow3-plus-tag:hover, .ow3-plus-tag.pad-hover { opacity: 0; }
+.ow3-plus-tag b, .ow3-plus-tag i { display: block; font-weight: normal; font-style: normal; }
+.ow3-plus-tag b { font-size: 6.6cqh; color: #fcd312; }
+.ow3-plus-tag i { font-size: 4.6cqh; }
+
+/* ---------------------------------------------------------------------------
+   The context menu (ui/contextMenu.ts, docs/context-menu.md) — the one right-click menu, on the
+   glue screens and in a match. */
+.ctx-menu {
+  position: fixed;
+  z-index: 10002;
+  box-sizing: border-box;
+  min-width: calc(var(--stage-h) * 0.13 / 0.6);
+  padding: var(--ctx-pad);
+  font: 400 var(--ctx-font) / 1 var(--game-font);
+  color: #fff;
+  text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+  user-select: none;
+  isolation: isolate;
+}
+.ctx-menu::before {
+  content: "";
+  position: absolute;
+  z-index: -2;
+  inset: var(--ctx-inset);
+  background: var(--ctx-fill);
+}
+.ctx-menu::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border: var(--ctx-band) solid transparent;
+  border-image: var(--ctx-edge) var(--ctx-slice) / var(--ctx-band) round;
+  pointer-events: none;
+}
+.ctx-title {
+  color: #fcd312;
+  height: var(--ctx-row);
+  line-height: var(--ctx-row);
+  padding: 0 0.45em;
+  max-width: calc(var(--stage-h) * 0.26 / 0.6);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctx-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--ctx-row);
+  padding: 0 0.45em;
+}
+.ctx-label { flex: 1 1 auto; }
+.ctx-key { color: #fcd312; margin-left: 2em; }
+.ctx-check, .ctx-icon { display: none; flex: none; background: center / contain no-repeat; }
+.ctx-has-checks .ctx-check { display: block; width: 1.1em; height: 1.1em; margin-right: 0.35em; }
+.ctx-check.on { background-image: var(--ctx-check); }
+.ctx-has-icons .ctx-icon { display: block; height: calc(var(--ctx-row) * 0.86); aspect-ratio: 1; margin-right: 0.55em; }
+.ctx-arrow.on {
+  width: 0.42em;
+  height: 0.72em;
+  margin-left: 0.5em;
+  background: #fcd312;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+.ctx-sep { height: calc(var(--ctx-row) * 0.5); display: flex; align-items: center; }
+.ctx-sep::before { content: ""; flex: 1; height: 1px; margin: 0 0.45em; background: #2b3fb8; }
+/* The row under the pointer: the list box's own band (.fdf-list-row.selected). */
+.ctx-row.on { color: #fcd312; background: #0707a2; }
+.ctx-row.danger { color: #ff5a48; }
+.ctx-row.danger.on { color: #ff8a78; }
+.ctx-row.disabled, .ctx-row.disabled .ctx-key { color: #808080; }
+.ctx-row.disabled .ctx-icon { filter: grayscale(1) brightness(0.6); }

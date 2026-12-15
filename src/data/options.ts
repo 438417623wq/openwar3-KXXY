@@ -135,8 +135,8 @@ const BAR_VISIBILITIES = [
  *
  *  · `off` — the checkbox unticked: the UNITSOUNDS volume group at zero, exactly as before.
  *  · `on` — the checkbox ticked, and the default: every click and order is answered.
- *  · `less` — ours, after Dota 2: a selection or move line starts an 8 s timer and an attack
- *    line an 8 s timer of its own, both GLOBAL, and a line of that kind waits them out. Buildings
+ *  · `less` — ours, after Dota 2: a selection or move line starts a 12 s timer and an attack
+ *    line a 12 s timer of its own, both GLOBAL, and a line of that kind waits them out. Buildings
  *    run on timers of their own, apart from the units'. A trained unit's "Ready", a warcry and a
  *    death cry are never paced (audio/responsePacing.ts).
  *
@@ -482,7 +482,10 @@ export function withLowestVideo(o: Options): Options {
  * Not DEV-gated, unlike `?dev` — this one is for the machine that needs it. `location` is guarded
  * because this module is required from Node by `tools/sim-options-test.cjs`.
  */
+declare const __OW3_PERF_LOWPERF__: boolean | undefined;
+
 function lowPerfFlag(o: Options): Options {
+  if (typeof __OW3_PERF_LOWPERF__ !== "undefined" && __OW3_PERF_LOWPERF__) return withLowestVideo(o);
   try {
     if (typeof location !== "undefined" && new URLSearchParams(location.search).has("lowperf")) return withLowestVideo(o);
   } catch {

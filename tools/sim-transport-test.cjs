@@ -37,7 +37,7 @@ function check(what, got, want) {
 
 // The two data rows this rests on, as the SLKs have them.
 const ABILITIES = {
-  Sch5: { id: "Sch5", code: "Acar", order: "", levelData: [{ data: [10], area: 250, duration: 0.5 }] }, // Cargo Hold (Ship)
+  Sch5: { id: "Sch5", code: "Acar", order: "", levelData: [{ data: [10], area: 250, duration: 0.5, castRange: 200 }] }, // Cargo Hold (Ship) — Rng1 200
   Sch3: { id: "Sch3", code: "Acar", order: "", levelData: [{ data: [8], area: 250, duration: 0.5 }] }, // Cargo Hold (Transport) — the Zeppelin
   Slo3: { id: "Slo3", code: "Aloa", order: "load", levelData: [{ data: [] }] }, // the ship's Load button
   Aloa: { id: "Aloa", code: "Aloa", order: "load", levelData: [{ data: [] }] }, // …and the Zeppelin's
@@ -187,6 +187,10 @@ console.log("the order funnel routes board / load / unload");
   // It must NOT be swallowed by castOrder as the ship's own `Slo3` ability (Order=load).
   check('IssueTargetOrder(ship, "load", u)', authority.issueUnitOrder(ship.id, 0, "load", "target", 0, 0, rider.id), true);
   check("…and he is aboard again", ship.garrison, [rider.id]);
+  // "smart" is the right-click, and a right-click on a friendly ship boards it.
+  authority.issueUnitOrder(ship.id, 0, "unload", "immediate", 0, 0, 0);
+  check('IssueTargetOrder(u, "smart", ship)', authority.issueUnitOrder(rider.id, 0, "smart", "target", 0, 0, ship.id), true);
+  check("…boards him too", ship.garrison, [rider.id]);
 }
 
 console.log("…and then the ship SAILS — the other half of the scene");
@@ -306,6 +310,83 @@ console.log("Load from a SHIP: it sails for the water nearest the passenger, at 
   check("…without leaving the water", grid.walkable(bx, by, "water"), true);
   world.removeUnit(ship.id); // moored on the beach the next checks land a party on
   world.removeUnit(archer.id);
+}
+
+console.log("Load from a ship out at sea: the passenger walks to ITS shore, not to the nearest land");
+{
+  // NightElfX04: the transport lay off a Naga island, the Runner stood on the mainland, and every
+  // Load was refused. The door beside a ship is in the waves; the old walk-up snapped it to the
+  // nearest LAND — the island — found no way there, and stood the passenger down before the
+  // ship had set off. Its own grid: mainland on the left, sea, and an island between them.
+  const F = new Uint8Array(64 * 64).fill(SEA);
+  for (let cy = 0; cy < 64; cy++) for (let cx = 0; cx < 20; cx++) F[cy * 64 + cx] = LAND;
+  for (let cy = 28; cy < 36; cy++) for (let cx = 40; cx < 47; cx++) F[cy * 64 + cx] = LAND; // the island
+  const g2 = new PathingGrid({ width: 64, height: 64, flags: F }, [0, 0]);
+  const w2 = new SimWorld(g2, 1, abilities, undefined, unitReg);
+  const ship = w2.add(
+    {
+      id: 903, typeId: "etrs", owner: 0, team: 0, race: "nightelf", x: 1616, y: 1024,
+      prevX: 1616, prevY: 1024, facing: 0, speed: 270, turnRate: 0.6, radius: 48, flying: false,
+      flyHeight: 0, sightDay: 1400, sightNight: 1400, hp: 500, maxHp: 500, mana: 0, maxMana: 0,
+      armor: 0, baseArmor: 0, baseMaxHp: 500, baseMaxMana: 0, baseSpeed: 270,
+      weapons: [], attackType: "normal", armorType: "medium", food: 0, foodMade: 0,
+      goldCost: 0, lumberCost: 0, buildTime: 0, worker: null, abilities: ["Sch5"], buffs: [],
+      inventory: [], footprint: 4, hasReservation: false, detectRadius: 0, isSummon: false,
+      depotGold: false, depotLumber: false,
+    },
+    null,
+  );
+  if (!ship.garrisonCap) ship.garrisonCap = w2.computeGarrisonCap("etrs");
+  const runner = w2.add(
+    {
+      id: 904, typeId: "hfoo", owner: 0, team: 0, race: "nightelf", x: 300, y: 1024,
+      prevX: 300, prevY: 1024, facing: 0, speed: 270, turnRate: 0.6, radius: 16, flying: false,
+      flyHeight: 0, sightDay: 1400, sightNight: 1400, hp: 500, maxHp: 500, mana: 0, maxMana: 0,
+      armor: 0, baseArmor: 0, baseMaxHp: 500, baseMaxMana: 0, baseSpeed: 270,
+      weapons: [], attackType: "normal", armorType: "medium", food: 0, foodMade: 0,
+      goldCost: 0, lumberCost: 0, buildTime: 0, worker: null, abilities: [], buffs: [],
+      inventory: [], footprint: 1, hasReservation: false, detectRadius: 0, isSummon: false,
+      depotGold: false, depotLumber: false,
+    },
+    null,
+  );
+  const [ix, iy] = g2.worldToCell(1616 - 128, 1024);
+  check("(the land beside the ship is the island)", g2.walkable(ix, iy), true);
+  check("Load took", w2.issueLoad(ship.id, runner.id), true);
+  check("…the passenger keeps his order", runner.order, "garrison");
+  check("…and the ship is under way", ship.order, "load");
+  for (let i = 0; i < 60 * 12 && !runner.inBurrow; i++) w2.tick(1 / 60);
+  check("they meet, and he is aboard", runner.garrisonHost, ship.id);
+  check("…having never set foot on the island", runner.x < 20 * 32 || runner.inBurrow, true);
+}
+
+console.log("a ship lying against a rock band is boarded from the sand beyond it (Sch5 Rng1)");
+{
+  // Misconceptions (HumanX01): between the sea and the beach a band of rock four cells wide,
+  // which neither hull nor peasant may stand on. The ship lay against the rocks, the peasant
+  // stood on the sand 250 from it, and each waited for the other for ever. The hold's own
+  // cast range (Sch5 "Cargo Hold (Ship)" Rng1 = 200, edge to edge) is how far a ship is
+  // boarded from.
+  const ROCK = 0xca;
+  const F = new Uint8Array(64 * 64).fill(SEA);
+  for (let cy = 0; cy < 64; cy++) for (let cx = 0; cx < 20; cx++) F[cy * 64 + cx] = LAND;
+  for (let cy = 0; cy < 64; cy++) for (let cx = 20; cx < 24; cx++) F[cy * 64 + cx] = ROCK;
+  const g3 = new PathingGrid({ width: 64, height: 64, flags: F }, [0, 0]);
+  const w3 = new SimWorld(g3, 1, abilities, undefined, unitReg);
+  const base = {
+    owner: 0, team: 0, race: "human", facing: 0, speed: 270, turnRate: 0.6, flying: false,
+    flyHeight: 0, sightDay: 1400, sightNight: 1400, hp: 500, maxHp: 500, mana: 0, maxMana: 0,
+    armor: 0, baseArmor: 0, baseMaxHp: 500, baseMaxMana: 0, baseSpeed: 270, weapons: [],
+    attackType: "normal", armorType: "medium", food: 0, foodMade: 0, goldCost: 0, lumberCost: 0,
+    buildTime: 0, worker: null, buffs: [], inventory: [], hasReservation: false, detectRadius: 0,
+    isSummon: false, depotGold: false, depotLumber: false,
+  };
+  const ship = w3.add({ ...base, id: 905, typeId: "etrs", x: 24 * 32 + 64, y: 1024, prevX: 24 * 32 + 64, prevY: 1024, radius: 48, abilities: ["Sch5"], footprint: 4 }, null);
+  if (!ship.garrisonCap) ship.garrisonCap = w3.computeGarrisonCap("etrs");
+  const peasant = w3.add({ ...base, id: 906, typeId: "hfoo", x: 300, y: 1024, prevX: 300, prevY: 1024, radius: 16, abilities: [], footprint: 1 }, null);
+  check("Load took", w3.issueLoad(ship.id, peasant.id), true);
+  for (let i = 0; i < 60 * 15 && !peasant.inBurrow; i++) w3.tick(1 / 60);
+  check("he boards across the rocks", peasant.garrisonHost, ship.id);
 }
 
 console.log("a right-click board also fetches an IDLE transport — and never a busy one");
@@ -475,6 +556,66 @@ console.log("a hold that dies: `Achd` says who goes down with it");
     return grid.walkable(c[0], c[1]);
   }), true);
   check("…beside the wreck", peons.every((p) => Math.hypot(p.x - 400, p.y - 1200) < 400), true);
+}
+
+console.log("the buttons are ORDERS and SPELLS to a map's script, heard before they take effect");
+{
+  // Risk Europe (W3Champions): its ships may load and unload only on a port's pebble, and the
+  // script enforces it by stopping the ship from the order and spell events.
+  const authority = new Authority(world, unitReg, abilities, undefined, undefined);
+  world.captureOrders = world.captureSpells = true;
+  const zep = zeppelin({ x: 600, y: 700, abilities: [{ id: "a010", code: "Aloa", level: 1 }, { id: "a011", code: "Adro", level: 1 }] });
+  const a = unit({ typeId: "hfoo", x: 600, y: 700 });
+  const b = unit({ typeId: "hfoo", x: 620, y: 700 });
+  world.drainOrderEvents(), world.drainSpellEvents();
+  const orders = () => world.drainOrderEvents().map((o) => [o.orderId, o.kind, o.target ? o.target.id : 0]);
+  const spells = () => world.drainSpellEvents().map((s) => `${s.abilityId} ${s.phase}`);
+  const START = (id) => [`${id} channel`, `${id} cast`, `${id} effect`];
+  const END = (id) => [`${id} finish`, `${id} endcast`];
+
+  // (zeppelin(…) stands right beside them; issueGarrison boards such a unit on the spot, so
+  // the passengers are put within walking distance instead.)
+  a.x = 200; b.x = 1000;
+  check("Load is taken", authority.execute(0, { c: "load", transportId: zep.id, unitId: a.id }), true);
+  check('…the script hears "load" (852046) aimed at the passenger', orders(), [[852046, "target", a.id]]);
+  let heard = [];
+  for (let t = 0; t < 900 && !heard.length; t++) { world.tick(1 / 60); heard = spells(); }
+  check("…then the spell, at the door", heard, START("a010"));
+  check("…with nobody aboard yet", zep.garrison, []);
+  world.tick(1 / 60);
+  check("…and a step later he is in, and the spell ends", [zep.garrison, spells()], [[a.id], END("a010")]);
+
+  // Refused at the door, the way the script refuses: stop both.
+  authority.execute(0, { c: "load", transportId: zep.id, unitId: b.id });
+  for (let t = 0, h = []; t < 900 && !h.length; t++) { world.tick(1 / 60); h = spells(); }
+  world.stop(b.id), world.stop(zep.id);
+  world.tick(1 / 60);
+  check("a script's stop at the door keeps him out", [zep.garrison, spells()], [[a.id], ["a010 endcast"]]);
+
+  // One passenger out of the panel.
+  orders();
+  check("a click on his slot is taken", authority.execute(0, { c: "unloadone", buildingId: zep.id, unitId: a.id }), true);
+  check('…"unload" (852047) aimed at him', orders(), [[852047, "target", a.id]]);
+  world.stop(zep.id);
+  world.tick(1 / 60);
+  check("…a stop from the script keeps him aboard", zep.garrison, [a.id]);
+  authority.execute(0, { c: "unloadone", buildingId: zep.id, unitId: a.id });
+  world.tick(1 / 60);
+  check("…and with none he steps off", zep.garrison, []);
+
+  // Unload All.
+  world.issueGarrison(a.id, zep.id);
+  for (let t = 0; t < 300 && !zep.garrison.length; t++) world.tick(1 / 60);
+  orders(), spells();
+  check("Unload All is taken", authority.execute(0, { c: "unloadat", unitId: zep.id, x: 300, y: 900 }), true);
+  check('…"unloadall" (852048) at the point', orders(), [[852048, "point", 0]]);
+  let ev = [];
+  for (let t = 0; t < 900 && !ev.length; t++) { world.tick(1 / 60); ev = world.drainSpellEvents(); }
+  check("…the spell is raised where it came to", [ev.map((s) => s.phase), Math.hypot(ev[0].x - zep.x, ev[0].y - zep.y) < 16], [["channel", "cast", "effect"], true]);
+  check("…with its cargo still aboard", zep.garrison, [a.id]);
+  for (let t = 0; t < 120 && zep.order === "unload"; t++) world.tick(1 / 60);
+  check("…and ends once it is empty", [zep.garrison, spells()], [[], END("a011")]);
+  world.captureOrders = world.captureSpells = false;
 }
 
 console.log(failed === 0 ? "\ntransport: all checks passed" : `\ntransport: ${failed} FAILED`);
