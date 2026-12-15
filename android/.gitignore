@@ -100,8 +100,9 @@ app/src/main/assets/capacitor.config.json
 app/src/main/assets/capacitor.plugins.json
 app/src/main/res/xml/config.xml
 
-# The release signing key and its passwords (docs/android.md) - never committed.
-kxxy-keystore.properties
+# The fork release signing key is committed ON PURPOSE so every build (on any machine,
+# including CI) is signed with the same certificate and installs over the previous APK.
+# Do not replace it or its passwords: changing the certificate means users can no
+# longer update in place. Never commit upstream's keystore.properties or other keys.
 keystore.properties
-*.jks
 *.keystore

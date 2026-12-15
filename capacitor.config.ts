@@ -3,8 +3,8 @@ import type { CapacitorConfig } from "@capacitor/cli";
 // Keep the old KXXY WebView origin: localStorage, IndexedDB and OPFS are keyed by it.
 // The external browser reads this same dist from its own authenticated loopback origin.
 const config: CapacitorConfig = {
-  appId: "dev.openwar3.android",
-  appName: "OpenWar3",
+  appId: "com.openwar3.cfzc",
+  appName: "War3重返战场",
   webDir: "dist",
   android: {
     // The page is served from https://appassets.androidplatform.net (the old KXXY origin —

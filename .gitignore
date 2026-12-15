@@ -56,4 +56,5 @@ android/local.properties
 android/**/build/
 android/app/src/main/assets/web/
 *.jks
+!android/kxxy-release.jks
 *.keystore

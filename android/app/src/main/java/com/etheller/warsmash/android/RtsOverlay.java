@@ -1,6 +1,6 @@
 package com.etheller.warsmash.android;
 
-import dev.openwar3.android.R; // OpenWar3 host resource namespace.
+import com.openwar3.cfzc.R; // OpenWar3 host resource namespace.
 
 import java.util.ArrayList;
 import java.util.HashMap;

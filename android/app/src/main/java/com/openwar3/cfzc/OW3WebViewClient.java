@@ -1,4 +1,4 @@
-package dev.openwar3.android;
+package com.openwar3.cfzc;
 
 import android.net.Uri;
 import android.webkit.WebResourceRequest;

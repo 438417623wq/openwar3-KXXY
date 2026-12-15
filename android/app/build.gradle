@@ -1,6 +1,7 @@
 apply plugin: 'com.android.application'
 
-// Keep the KXXY package (including its separate debug sandbox) across the move to Capacitor.
+// Fixed CFZC identity: every release must use com.openwar3.cfzc (debug keeps its own
+// .dev sandbox) and the same engine versionCode, so an upgrade installs over the previous APK.
 // The previous KXXY APK was versionCode 6. Use upstream's monotonically packed engine version.
 def ow3Version = new groovy.json.JsonSlurper().parse(file('../../package.json')).version as String
 def parts = ow3Version.tokenize('.-').take(3).collect { it.toInteger() }
@@ -14,10 +15,10 @@ def key = { String name, String env -> signing.getProperty(name) ?: System.geten
 def keyPath = key('storeFile', 'KXXY_KEYSTORE_FILE')
 
 android {
-    namespace = 'dev.openwar3.android'
+    namespace = 'com.openwar3.cfzc'
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId 'dev.openwar3.android'
+        applicationId 'com.openwar3.cfzc'
         minSdk = rootProject.ext.minSdkVersion
         targetSdk = rootProject.ext.targetSdkVersion
         versionCode ow3VersionCode
@@ -54,7 +55,9 @@ android {
 }
 
 // Refuse a release signed as official OpenWar3, with the SDK debug key, or with a key
-// other than the fork fingerprint the maintainer pinned. Also applies to direct Gradle builds.
+// other than the fork fingerprint pinned here. The fork keystore is committed on purpose
+// (android/kxxy-release.jks + kxxy-keystore.properties) so upgrades keep the same signature.
+def forkCertSha256 = '106c024cb4cfd586f24499a500b96dd32f6212bf8a7814ac8c326f41efcdef64'
 def validateForkKey = tasks.register('validateKxxyReleaseKey') {
     doLast {
         if (!keyPath) throw new GradleException('KXXY release signing key missing; see docs/android.md.')
@@ -63,9 +66,10 @@ def validateForkKey = tasks.register('validateKxxyReleaseKey') {
         if (!cert) throw new GradleException('KXXY signing alias has no certificate.')
         def sha = java.security.MessageDigest.getInstance('SHA-256').digest(cert.encoded).encodeHex().toString()
         def pin = key('certSha256', 'KXXY_CERT_SHA256')?.replace(':', '')?.trim()
-        if (sha == '73e8ec870cce2411f99913dbd8cbf30e3d7fed1329b9c3af6fa0f9e7c190e08c' ||
-                cert.subjectX500Principal.name.contains('CN=Android Debug') || (pin && !sha.equalsIgnoreCase(pin))) {
-            throw new GradleException('Wrong signing certificate for the KXXY release.')
+        if (sha != forkCertSha256 || (pin && !sha.equalsIgnoreCase(pin)) ||
+                cert.subjectX500Principal.name.contains('CN=Android Debug')) {
+            throw new GradleException('Wrong signing certificate for the KXXY release: expected SHA-256 ' +
+                    forkCertSha256 + ', got ' + sha + '. Use the committed android/kxxy-release.jks.')
         }
     }
 }

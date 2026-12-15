@@ -9,5 +9,5 @@ const run = (name, args) => {
   if (result.error) throw result.error;
   if (result.status) process.exit(result.status);
 };
-run('javac', ['-encoding', 'UTF-8', '-d', dir, 'android/app/src/main/java/dev/openwar3/android/LoopbackServer.java', 'tools/androidLoopbackCheck.java']);
+run('javac', ['-encoding', 'UTF-8', '-d', dir, 'android/app/src/main/java/com/openwar3/cfzc/LoopbackServer.java', 'tools/androidLoopbackCheck.java']);
 run('java', ['-cp', dir, 'androidLoopbackCheck']);

@@ -1,11 +1,12 @@
 # The Android app
 
-## KXXY APK (this fork)
+## CFZC APK (this fork)
 
-The KXXY launcher is still `dev.openwar3.android.MainActivity`: **开始游戏** opens the upstream
+The app is **War3重返战场** with the fixed package `com.openwar3.cfzc` (`.dev` for a debug
+build). Its launcher is `com.openwar3.cfzc.MainActivity`: **开始游戏** opens the upstream
 Capacitor game in `GameActivity`, while **使用浏览器打开** starts the existing loopback service.
-Both use the **same** `assets/public` bundle. Keep `dev.openwar3.android` (`.dev` for a debug
-build) and the WebView origin `https://appassets.androidplatform.net` stable across upgrades.
+Both use the **same** `assets/public` bundle. Keep `com.openwar3.cfzc` and the WebView origin
+`https://appassets.androidplatform.net` stable across upgrades.
 Existing imported MPQs stay in place and are read in slices; supported CASC installs are served
 from the granted tree. Neither the APK nor the loopback service supplies the game files.
 
@@ -15,9 +16,13 @@ are documented in [android/CONTROLS-SOURCE.md](../android/CONTROLS-SOURCE.md).
 
 `pnpm android:build` builds `release/OpenWar3-KXXY-<version>-android-debug.apk`. A release uses
 `pnpm dist:android` and the **fork's** `android/kxxy-keystore.properties` or `KXXY_KEYSTORE_FILE`,
-`KXXY_KEYSTORE_PASSWORD`, `KXXY_KEY_ALIAS` and `KXXY_KEY_PASSWORD`. The fork does **not** check for
+`KXXY_KEYSTORE_PASSWORD`, `KXXY_KEY_ALIAS` and `KXXY_KEY_PASSWORD`. The fork keystore
+(`android/kxxy-release.jks`, certificate SHA-256
+`106c024cb4cfd586f24499a500b96dd32f6212bf8a7814ac8c326f41efcdef64`) and its properties are
+committed on purpose so every build uses the same certificate and installs over the previous
+APK; `validateKxxyReleaseKey` refuses any other key. The fork does **not** check for
 or install the official APK. The upstream package ID, updater and signing instructions below are
-reference information about upstream, not release credentials or instructions for KXXY.
+reference information about upstream, not release credentials or instructions for this fork.
 
 ## Upstream Android app
 
