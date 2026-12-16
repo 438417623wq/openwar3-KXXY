@@ -4,17 +4,17 @@
     "index.html": {
       "file": "public/launcher/index.html",
       "shipped": true,
-      "sha256": "58bdbbdfdf90200dc0b5ed63e209e0a9db4cd39c65682c986437094e4a19099b"
+      "sha256": "0679e2afaf12e486f3eeb2842894cf13476e2f7b0d04cae82d916ec7de9b23b1"
     },
     "launcher.css": {
       "file": "public/launcher/launcher.css",
       "shipped": true,
-      "sha256": "2e9d49015c20a7f8bcb154ca459f16be24ccb83e9061f8ee56359b55c38ff406"
+      "sha256": "a122036fe532ed97e705e97fec56d2e0b22a8653e16779ab13b608f3c479b420"
     },
     "launcher.js": {
       "file": "android/controls-source/launcher/launcher.js",
       "shipped": false,
-      "sha256": "43f4377f5995a43824369b907d0a90fba716002ff07fc240e46dc4e2c5b28e2f"
+      "sha256": "56ad4011822dd7fe104945ce0f54aae6e00ce6e5baa398fdd07adf4236a58b77"
     }
   },
   "java": [
@@ -72,7 +72,7 @@
     },
     {
       "file": "android/controls-source/java/com/etheller/warsmash/android/KxxyControls.java",
-      "sha256": "55605556e6076ca129f1deed4e0a0c2a9ff20813c82ee6a1d3092599e46a525f"
+      "sha256": "861956d4bfc2a477a0c71eca2547f125ac2651d15cf619e2a790bef8f2f75195"
     }
   ],
   "libgdx": {

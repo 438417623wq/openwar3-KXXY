@@ -2,6 +2,7 @@ import ModelViewerCtor from "mdx-m3-viewer/dist/cjs/viewer/viewer";
 import mdxHandler from "mdx-m3-viewer/dist/cjs/viewer/handlers/mdx/handler";
 import blpHandler from "mdx-m3-viewer/dist/cjs/viewer/handlers/blp/handler";
 import type { DataSource } from "../vfs/types";
+import { createAssetSolver } from "./assetSolver";
 import { CanvasSize } from "./canvasSize";
 import { applyAnimProps, portraitClips } from "./unitAnims";
 
@@ -87,6 +88,7 @@ export class ModelViewerScene {
   private viewer: Viewer;
   private scene: Scene;
   private solver: Solver;
+  private readonly assetUrls: string[] = [];
   private model: MdxModel | null = null;
   private instance: MdxInstance | null = null;
   /** Whole-mesh multiply applied to the bust. The HUD portrait must wear whatever wash the
@@ -123,7 +125,10 @@ export class ModelViewerScene {
     // sixteen of Test of Balance's imported models name `Textures\Clouds8x8.blp`, which a
     // 1.30.4 install does not ship (it has the eight `Clouds8x8Fire`/`Mod`/`Fade`/… variants
     // and not the plain one).
-    this.solver = (src) => (typeof src === "string" ? (this.vfs.exists(src) ? this.vfs.read(src) : undefined) : src);
+    // mdx-m3-viewer handlers/mdx/handler.js passes event tables and sounds straight to
+    // loadGeneric. It requires a URL, otherwise the portrait requests /[object Promise].
+    const solve = createAssetSolver(vfs, { archive: null, epoch: 0 }, new Map(), this.assetUrls);
+    this.solver = (src) => typeof src !== "string" ? src : this.vfs.exists(src) ? solve(src) : undefined;
 
     viewer.addHandler(mdxHandler, this.solver, false); // also loads team-color textures
     viewer.addHandler(blpHandler);
@@ -274,6 +279,8 @@ export class ModelViewerScene {
   dispose(): void {
     this.stop();
     this.size.dispose();
+    for (const url of this.assetUrls) URL.revokeObjectURL(url);
+    this.assetUrls.length = 0;
   }
 
   /**

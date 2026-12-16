@@ -154,6 +154,13 @@ export interface CommandButton {
   cooldownLeft?: number; // seconds remaining on the ability's cooldown (0/undefined = ready)
   cooldownFrac?: number; // remaining fraction 0..1 (drives the radial sweep)
   count?: number; // corner badge (0/undefined = none) — e.g. a hero's unspent skill points
+  /** Ability buttons: the ability code/alias this cell casts (for the mobile RPG controller). */
+  abilityCode?: string;
+  /** Ability target kind from the row's own Targets/type (absent on non-ability buttons). */
+  castTarget?: "none" | "unit" | "point" | "passive";
+  /** Current rank's cast range / area (world units), for the mobile aim shape. */
+  castRange?: number;
+  castArea?: number;
 }
 
 /** One hero inventory slot (null = empty). */
@@ -396,7 +403,7 @@ export interface HudDriver {
    *  no match clock under the medallion. */
   isCampaign(): boolean;
   /** The observer HUD's Menu and Chat buttons — the same doors F10 and F12 open. */
-  openConsolePanel(panel: "menu" | "chat"): void;
+  openConsolePanel(panel: "quests" | "menu" | "allies" | "chat"): boolean;
   /** Select this unit (any player's — a watcher may look at anything) and centre on it. */
   observerFocus(simId: number): void;
   /** Creep-camp difficulty markers: camp centre + combined creep level (the HUD

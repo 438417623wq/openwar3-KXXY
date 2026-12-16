@@ -1,5 +1,5 @@
 .android-app body { touch-action:none; overscroll-behavior:none; }
-.rts-select-anchor{position:fixed;z-index:95;pointer-events:none;transform:translate(-50%,-50%);width:22px;height:22px;border:2px solid #8ef2b4;border-radius:50%;box-shadow:0 0 0 5px #173c3288;color:#b7ffce;font:11px system-ui;white-space:nowrap;text-indent:28px;line-height:18px;text-shadow:0 1px 3px #000}
+.rts-select-anchor{position:fixed;z-index:95;pointer-events:none;transform:translate(-50%,-50%);width:26px;height:26px;border:2px solid #2fd8cb;border-radius:50%;background:radial-gradient(circle,rgba(47,216,203,.32),transparent 70%);box-shadow:0 0 0 5px rgba(23,60,50,.55),0 0 14px rgba(47,216,203,.6);color:#d7fff6;font:600 11px system-ui;white-space:nowrap;text-indent:32px;line-height:22px;text-shadow:0 1px 4px #000}
 .rts-select-anchor[hidden]{display:none}
 .android-touch { display:none; position:fixed; inset:0; z-index:100; pointer-events:none; font-family:system-ui,sans-serif; --touch-scale:1; --touch-alpha:.94; }
 body.in-game .android-touch { display:block; }

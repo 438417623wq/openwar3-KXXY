@@ -18,7 +18,7 @@
 //   275c371a30b1f7302ae1ef968638213c5a532b1eb24efcda534882a15ca27552  android/controls-source/java/com/etheller/warsmash/android/RtsIcons.java
 //   38d5e466a65b84d8398ebde75031735fc3dff3318f3b0aaecc1ed4dbe9cf948b  android/controls-source/java/com/etheller/warsmash/android/RtsOverlaySettings.java
 //   62bcf88020e427c79562ad80aefe820551af7f46decc296f5cb8224afb8214f0  android/controls-source/java/com/etheller/warsmash/viewer5/handlers/w3x/ui/GameOptions.java
-//   55605556e6076ca129f1deed4e0a0c2a9ff20813c82ee6a1d3092599e46a525f  android/controls-source/java/com/etheller/warsmash/android/KxxyControls.java
+//   861956d4bfc2a477a0c71eca2547f125ac2651d15cf619e2a790bef8f2f75195  android/controls-source/java/com/etheller/warsmash/android/KxxyControls.java
 //   a835710bb135c2c687723b9474d5620f8158af90a96e07ce492f6169d7eee8cc  libGDX gdx-1.14.2.jar (tools/kxxy-input-keys.json)
 import type { BrowserSnapshot, ControlIcon } from './overlayModel';
 import type { ControlsState } from './state';

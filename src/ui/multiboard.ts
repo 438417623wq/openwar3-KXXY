@@ -165,6 +165,9 @@ export class MultiboardOverlay {
         // would run BEFORE it and paint into DOM that is about to be thrown away (the same bug
         // the leaderboard had: the board goes blank until the next revision bump).
         onBuild: (screen) => {
+          // The KXXY RPG's hide setting targets this FDF overlay root. The synthetic team
+          // resources panel uses the same renderer and is part of the same multiboard layer.
+          screen.element.classList.add("multiboard");
           // Our hook for the button's pressed and hover looks (style.css `.mb-minimize`).
           screen.element.querySelector('[data-frame="MultiboardMinimizeButton"]')?.classList.add("mb-minimize");
           this.paintCells(screen, mb);

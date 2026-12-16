@@ -1,53 +1,271 @@
-/* Browser counterpart of KXXY RtsOverlay/RtsKeyEditor/RpgLayoutEditorView, 0.5.921 (62305762). */
-.kxxy-overlay{position:fixed;inset:0;z-index:10050;pointer-events:none;color:#e7ede6;font:13px system-ui,sans-serif;--accent:#66d4be}
+/* Browser counterpart of KXXY RtsOverlay / BallView / RtsKeyEditor / RpgLayoutEditorView, 0.5.921 (62305762). */
+.kxxy-overlay{
+  position:fixed;inset:0;z-index:10050;pointer-events:none;color:#e8f1f2;
+  font:13px system-ui,-apple-system,"Segoe UI",sans-serif;
+  --accent:#2fd8cb;--warn:#ff9e5e;--gold:#edbf57;--surface:#101b21f5;--panel-border:#3b5d62;
+}
 .kxxy-overlay [hidden]{display:none!important}
 .kxxy-overlay *{box-sizing:border-box}
 .kxxy-overlay button,.kxxy-overlay input,.kxxy-overlay select{font:inherit;color:inherit}
-.kxxy-overlay button{min-height:34px;border:1px solid #49625e;border-radius:7px;padding:7px 11px;background:#192b30;cursor:pointer;pointer-events:auto;touch-action:manipulation}
-.kxxy-overlay button:active,.kxxy-overlay button[aria-pressed=true]{border-color:#79dbc3;background:#2c514e}
-.kxxy-overlay button.primary{border-color:#66d4be;background:#214d47}
-.kxxy-ball{position:absolute;width:48px;height:48px;min-height:48px!important;padding:0!important;border:2px solid #68c5b5!important;border-radius:50%!important;background:radial-gradient(circle at 35% 20%,#35464b,#142226 70%)!important;box-shadow:0 3px 10px #0009;touch-action:none!important;transition:transform .18s,opacity .18s;z-index:6}
-.kxxy-ball.active{border-color:#edbf57!important}.kxxy-ball.dragging{transform:scale(1.08)}
-.kxxy-ball.docked{transform:translateX(-55%);opacity:.6}.kxxy-ball.docked.right-edge{transform:translateX(55%)}
-.kxxy-lock-badge{position:absolute;right:-5px;top:-7px;min-width:18px;padding:2px 4px;border-radius:10px;background:#edbf57;color:#151f24;font-size:10px}
+.kxxy-overlay button{
+  min-height:34px;border:1px solid #3c585c;border-radius:8px;padding:7px 11px;
+  background:linear-gradient(180deg,#1c2e34,#142228);cursor:pointer;pointer-events:auto;touch-action:manipulation;
+  transition:border-color .14s,background .14s,transform .1s,box-shadow .14s;
+}
+.kxxy-overlay button:active,.kxxy-overlay button[aria-pressed=true]{
+  border-color:var(--accent);background:linear-gradient(180deg,#234a4c,#173538);
+  box-shadow:0 0 0 1px rgba(47,216,203,.25);
+}
+.kxxy-overlay button.primary{
+  border-color:var(--accent);background:linear-gradient(180deg,#1f5450,#163c3b);color:#e9fffb;font-weight:600;
+}
+
+.kxxy-backdrop{position:fixed;inset:0;background:rgba(4,10,14,.38);backdrop-filter:blur(2px);pointer-events:auto;z-index:5}
+
+/* KXXY 0.5.921 BallView — 52px 8-layer floating ball */
+.kxxy-ball{
+  position:absolute;display:flex;align-items:center;justify-content:center;
+  width:52px;height:52px;min-height:52px!important;padding:0!important;
+  border:none!important;border-radius:50%!important;
+  background:#1d2629f2!important;
+  box-shadow:0 4px 12px rgba(0,0,0,.46),inset 0 1.5px 1px rgba(255,255,255,.26)!important;
+  touch-action:none!important;transition:transform .16s cubic-bezier(.22,1,.36,1),opacity .18s,box-shadow .16s;
+  z-index:8;overflow:visible;
+}
+.kxxy-ball::before{
+  /* Layer 3: top 200°→340° specular highlight arc */
+  content:'';position:absolute;inset:1px;border-radius:50%;pointer-events:none;
+  background:radial-gradient(65% 32% at 50% 6%,rgba(255,255,255,.28),rgba(255,255,255,0) 75%);
+}
+.kxxy-ball-ring{
+  /* Layer 4: state ring — cyan idle (#2FD8CB), warm orange (#FF9E5E) when panel/edit open */
+  position:absolute;inset:2px;border-radius:50%;pointer-events:none;
+  border:2.2px solid var(--accent);
+  transition:border-color .16s,border-width .1s,box-shadow .16s;
+  box-shadow:0 0 8px rgba(47,216,203,.28);
+}
+.kxxy-ball.active .kxxy-ball-ring{border-color:var(--warn);box-shadow:0 0 10px rgba(255,158,94,.42)}
+.kxxy-ball.pressed{transform:scale(.92);box-shadow:0 5px 16px rgba(0,0,0,.64)!important}
+.kxxy-ball.pressed .kxxy-ball-ring{border-width:4px}
+.kxxy-ball.dragging{transform:scale(1.08);box-shadow:0 8px 20px rgba(0,0,0,.55)!important}
+.kxxy-ball.docked{transform:translateX(-46%);opacity:.82}
+.kxxy-ball.docked.right-edge{transform:translateX(46%)}
+
+/* Layer 5: scheme vector mark */
+.kxxy-ball-mark{
+  display:block;width:54%;height:54%;color:#e8f1f2;background:currentColor;
+  -webkit-mask-size:contain;mask-size:contain;-webkit-mask-position:center;mask-position:center;
+  -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;pointer-events:none;transition:opacity .18s;
+}
+.kxxy-ball.docked .kxxy-ball-mark,.kxxy-ball.docked .kxxy-ball-label{opacity:0}
+.kxxy-ball-label{font-size:11px;font-weight:700;letter-spacing:.3px;color:#e8f1f2;pointer-events:none}
+
+/* Layer 6: tucked dual-bar grip handle on the inward side */
+.kxxy-ball-grip{
+  position:absolute;top:50%;right:9px;transform:translateY(-50%);display:flex;gap:3px;
+  opacity:0;transition:opacity .18s;pointer-events:none;
+}
+.kxxy-ball.right-edge .kxxy-ball-grip{right:auto;left:9px}
+.kxxy-ball.docked .kxxy-ball-grip{opacity:.92}
+.kxxy-ball-grip i{display:block;width:2px;height:18px;border-radius:2px;background:#e8f1f2}
+
+/* Layer 7: RTS inward-facing mouse L/R badge (1:30 / 10:30) */
+.kxxy-mouse-badge{
+  position:absolute;left:70%;top:-2px;width:16px;height:16px;padding:2.5px;border-radius:50%;
+  background:#10191c;border:1.2px solid var(--accent);color:var(--accent);
+  box-shadow:0 1px 4px rgba(0,0,0,.6);pointer-events:none;
+}
+.kxxy-ball.right-edge .kxxy-mouse-badge{left:auto;right:70%}
+.kxxy-mouse-badge.right{border-color:var(--warn);color:var(--warn)}
+.kxxy-mouse-badge i{
+  display:block;width:100%;height:100%;background:currentColor;
+  -webkit-mask-size:contain;mask-size:contain;-webkit-mask-position:center;mask-position:center;
+  -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
+}
+
+/* Layer 8: inward-facing orange locked-key capsule (4:30 / 7:30) */
+.kxxy-lock-badge{
+  position:absolute;left:64%;bottom:-3px;display:inline-flex;align-items:center;justify-content:center;gap:2px;
+  min-width:16px;height:16px;padding:0 4px;border-radius:999px;
+  background:var(--warn);color:#10191c;font-size:10px;font-weight:700;line-height:1;
+  box-shadow:0 1px 5px rgba(0,0,0,.55);pointer-events:none;
+}
+.kxxy-ball.right-edge .kxxy-lock-badge{left:auto;right:64%}
+.kxxy-lock-icon{
+  display:inline-block;width:10px;height:10px;background:#10191c;
+  -webkit-mask-size:contain;mask-size:contain;-webkit-mask-position:center;mask-position:center;
+  -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
+}
+.kxxy-lock-count{font-size:10px;font-weight:800}
+
 .kxxy-fullscreen{position:absolute;right:max(8px,env(safe-area-inset-right));top:max(8px,env(safe-area-inset-top));z-index:5;opacity:.85}
-.kxxy-control-center,.kxxy-property-sheet{position:absolute;top:5%;bottom:5%;left:7%;width:min(430px,86vw);padding:12px;overflow:auto;overscroll-behavior:contain;border:1px solid #567872;border-radius:14px;background:#101e25fa;box-shadow:0 12px 40px #000b;pointer-events:auto;touch-action:pan-y;z-index:7}
+
+/* Control center & property sheet */
+.kxxy-control-center,.kxxy-property-sheet{
+  position:absolute;top:5%;bottom:5%;left:max(72px,7%);width:min(440px,82vw);padding:12px;overflow:auto;
+  overscroll-behavior:contain;border:1px solid #486e70;border-radius:14px;
+  background:linear-gradient(180deg,#122129fa,#0c171dfa);
+  box-shadow:0 14px 44px rgba(0,0,0,.72),inset 0 1px 0 rgba(255,255,255,.08);
+  pointer-events:auto;touch-action:pan-y;z-index:7;
+}
+.kxxy-control-center.from-right{left:auto;right:max(72px,7%)}
 .kxxy-property-sheet{left:auto;right:3%;width:min(420px,90vw);z-index:10}
 .kxxy-overlay header,.kxxy-overlay footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0 10px}
-.kxxy-overlay header strong{color:#d1e5da;font-size:16px}.kxxy-overlay header button{font-size:20px;line-height:1}
-.kxxy-overlay footer{padding:10px 0 0;justify-content:flex-end;flex-wrap:wrap}
-.kxxy-setting-group{margin:8px 0;border:1px solid #39534e;border-radius:9px;overflow:hidden}
-.kxxy-setting-group summary{padding:11px;cursor:pointer;background:#203037;color:#c7e5d9;font-weight:600}
-.kxxy-setting-body{padding:10px;display:flex;flex-direction:column;gap:9px}
-.kxxy-setting-body p{margin:3px 0;color:#a6bbb9;line-height:1.6;font-size:12px}
-.kxxy-setting-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:34px}
-.kxxy-setting-row input[type=text],.kxxy-setting-row select{min-width:0;width:53%;padding:7px;border:1px solid #58716b;border-radius:5px;background:#15272c;user-select:text}
-.kxxy-setting-row input[type=checkbox]{width:20px;height:20px;accent-color:#66d4be}
-.kxxy-slider{display:grid;grid-template-columns:1fr auto;gap:6px}.kxxy-slider input{grid-column:1/3;width:100%;accent-color:#66d4be;touch-action:auto}.kxxy-slider output{color:#9cdec9}
-.kxxy-segments{display:flex;gap:4px;flex-wrap:wrap}.kxxy-segments button{flex:1;padding:7px 5px}
-.kxxy-key-layer{position:absolute;inset:0;pointer-events:none;z-index:3}
-.kxxy-custom-key{position:absolute;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;gap:2px;flex-direction:column;padding:3px!important;min-height:0!important;background:var(--key-bg)!important;border-color:var(--key-border)!important;color:var(--key-fg)!important;touch-action:none!important;overflow:visible;user-select:none;-webkit-user-select:none}
-.kxxy-custom-key i,.kxxy-custom-key img{display:block;width:60%;height:60%;object-fit:contain;pointer-events:none}.kxxy-custom-key i{background:currentColor;-webkit-mask-size:contain;mask-size:contain;-webkit-mask-position:center;mask-position:center;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat}
-.kxxy-custom-key span{max-width:100%;overflow:hidden;text-overflow:ellipsis;pointer-events:none;line-height:1.1}
-.kxxy-custom-key.pressed,.kxxy-custom-key.latched{background:var(--key-down)!important;color:var(--key-down-fg)!important;box-shadow:0 0 0 2px #edbf5777}
-.kxxy-custom-key.chosen{outline:2px solid #82ffe0;outline-offset:3px}.kxxy-size-handle{position:absolute;bottom:-6px;right:-6px;background:#214d47;border:1px solid #66d4be;border-radius:5px;padding:2px;font-size:14px}
-.kxxy-group-layer{position:absolute;bottom:2%;left:25%;display:flex;gap:3px;z-index:2}.kxxy-group-layer button{min-width:28px;padding:5px}
-.kxxy-workbench{position:absolute;inset:0;z-index:2;pointer-events:auto;background:repeating-linear-gradient(0deg,transparent,transparent 39px,#8baca31c 40px),repeating-linear-gradient(90deg,transparent,transparent 39px,#8baca31c 40px);touch-action:none}
-.kxxy-edit-toolbar{position:absolute;top:8px;left:50%;transform:translateX(-50%);max-width:96%;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:5px;padding:8px;background:#10232bf5;border:1px solid #66b9a6;border-radius:10px;pointer-events:auto;z-index:8;box-shadow:0 3px 15px #0009}.kxxy-edit-toolbar strong{margin:0 5px;white-space:nowrap}
-.kxxy-rpg-handle{position:absolute;transform:translate(-50%,-50%);background:#163b4140!important;border:1px dashed #8af4d0!important;padding:1px!important;min-height:0!important;font-size:10px!important;touch-action:none!important}
-.kxxy-layout-list{display:flex;flex-direction:column;gap:7px}.kxxy-layout-row{display:flex;flex-wrap:wrap;gap:5px;padding:8px;background:#1d3035;border-radius:6px}.kxxy-layout-row span{width:100%;color:#c9e4d6}
-.kxxy-overlay-toast{position:absolute;left:50%;bottom:8%;transform:translateX(-50%);max-width:85%;padding:12px 18px;color:#dceee6;background:#10232bf5;border:1px solid #6d9d8e;border-radius:9px;z-index:20;text-align:center}
-.kxxy-dialog{width:min(420px,90vw);color:#e7ede6;background:#101e25;border:1px solid #66b9a6;border-radius:12px;padding:20px;font:14px system-ui}.kxxy-dialog::backdrop{background:#0008}.kxxy-dialog form{display:flex;flex-direction:column;gap:15px}.kxxy-dialog input{background:#15272c;color:inherit;border:1px solid #58716b;padding:10px;border-radius:5px;font:inherit}.kxxy-dialog footer{display:flex;justify-content:flex-end;gap:8px}.kxxy-dialog button{padding:8px 16px;background:#214d47;border:1px solid #66b9a6;border-radius:6px;color:inherit;font:inherit}
-@media(max-height:420px){.kxxy-control-center,.kxxy-property-sheet{top:3%;bottom:3%}.kxxy-setting-body{padding:8px}.kxxy-setting-group summary{padding:8px}.kxxy-edit-toolbar strong{font-size:11px}.kxxy-edit-toolbar button{padding:5px 7px;min-height:30px}}
+.kxxy-overlay header strong{color:#eaf7f3;font-size:16px;letter-spacing:.3px}
+.kxxy-overlay header button{font-size:18px;line-height:1;min-width:34px;padding:4px 8px}
+.kxxy-overlay footer{padding:10px 0 0;justify-content:flex-end;flex-wrap:wrap;border-top:1px solid rgba(90,130,132,.25);margin-top:8px}
 
-/* The native ball (RtsOverlay.BallView) as the iPhone shell wears it: the scheme's own glyph for a
-   mark, 52 pt across (BALL_DP), and in RTS the little mouse that says which button a tap sends —
-   accent for the left, warn for the right — on the side of the ball that faces into the screen. */
-/* KxxyControls.visible hides the whole native overlay outside a match. */
+.kxxy-setting-group{margin:8px 0;border:1px solid #2e4b4f;border-radius:10px;overflow:hidden;background:rgba(16,29,36,.65)}
+.kxxy-setting-group summary{padding:10px 12px;cursor:pointer;background:linear-gradient(180deg,#1d3138,#17272e);color:#d0efe6;font-weight:600;list-style:none}
+.kxxy-setting-group summary::-webkit-details-marker{display:none}
+.kxxy-setting-body{padding:10px;display:flex;flex-direction:column;gap:9px}
+.kxxy-setting-body p{margin:2px 0;color:#9bb6b8;line-height:1.6;font-size:12px}
+.kxxy-setting-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:34px}
+.kxxy-setting-row input[type=text],.kxxy-setting-row select{min-width:0;width:54%;padding:7px 8px;border:1px solid #496769;border-radius:6px;background:#112026;user-select:text}
+.kxxy-setting-row input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
+.kxxy-setting-block{display:flex;flex-direction:column;gap:6px}
+.kxxy-sub-label{font-size:12px;color:#b2cecc;font-weight:600}
+.kxxy-slider{display:grid;grid-template-columns:1fr auto;gap:6px}
+.kxxy-slider input{grid-column:1/3;width:100%;accent-color:var(--accent);touch-action:auto}
+.kxxy-slider output{color:#8be9dc;font-variant-numeric:tabular-nums}
+.kxxy-segments{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:4px}
+.kxxy-segments button{flex:1;padding:7px 5px;font-weight:600}
+.kxxy-lock-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;background:rgba(255,158,94,.08);border:1px solid rgba(255,158,94,.22);font-size:12px}
+
+/* 2×3 schemeCardGrid with icons */
+.kxxy-mode-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.kxxy-mode-grid button{position:relative;text-align:start;min-width:0;padding:9px 8px 8px;font-weight:600;display:flex;flex-direction:column;align-items:flex-start;gap:3px}
+.kxxy-mode-grid .kxxy-mode-icon{
+  position:absolute;top:7px;right:7px;width:18px;height:18px;opacity:.75;background:currentColor;
+  -webkit-mask-size:contain;mask-size:contain;-webkit-mask-position:center;mask-position:center;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
+}
+.kxxy-mode-grid button small{display:block;font-size:10px;font-weight:400;color:#99b3b4;margin-top:1px}
+.kxxy-mode-grid button[aria-pressed=true]{
+  border-color:var(--gold);background:linear-gradient(180deg,#4c3f24,#332a17);color:#fde68a;
+  box-shadow:0 0 12px rgba(237,191,87,.22);
+}
+.kxxy-mode-grid button[aria-pressed=true] small{color:#f5d58e}
+
+/* 3-column summary stat tiles (rpgStatTile) */
+.kxxy-stat-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.kxxy-stat-tile{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  padding:6px 4px;border-radius:9px;background:rgba(6,13,18,.58);border:1px solid rgba(255,255,255,.14);
+}
+.kxxy-stat-tile small{font-size:10px;color:#9fb4ba}
+.kxxy-stat-tile b{font-size:13px;color:#f5d07a;font-variant-numeric:tabular-nums}
+
+/* LOL fixed 8-key preview strip */
+.kxxy-lol-grid-preview{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:8px;border-radius:9px;background:#0a151b;border:1px solid #2b4a52}
+.kxxy-lol-cell{
+  display:flex;align-items:center;justify-content:center;height:32px;border-radius:7px;
+  font-weight:700;font-size:13px;background:#11232c;border:1px solid #4ad4db88;color:#b8f3f8;
+}
+.kxxy-lol-cell.primary-row{border-color:#edbf57bb;color:#ffe699;background:#241f14}
+
+/* Chips, zoom presets, health-bar color live preview, icon picker */
+.kxxy-preset-row,.kxxy-chip-group{display:flex;flex-wrap:wrap;gap:5px}
+.kxxy-chip{min-height:28px!important;padding:4px 9px!important;font-size:12px!important;border-radius:999px!important}
+.kxxy-hb-card{padding:8px;border-radius:8px;background:#13232a;border:1px solid #2f4b50;display:flex;flex-direction:column;gap:7px}
+.kxxy-hb-head{font-size:12px;font-weight:600;color:#d6eee7}
+.kxxy-hb-preview{height:12px;border-radius:999px;border:1px solid rgba(255,255,255,.2);box-shadow:inset 0 2px 3px rgba(255,255,255,.22)}
+.kxxy-hb-stops{display:grid;grid-template-columns:repeat(auto-fit,minmax(72px,1fr));gap:6px}
+.kxxy-hb-stop{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:4px 6px;border-radius:6px;background:#0e1b20;border:1px solid #2d464a;font-size:11px;color:#b4cccb}
+.kxxy-hb-stop input[type=color]{width:24px;height:20px;padding:0;border:none;background:none;cursor:pointer}
+.kxxy-icon-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:5px;max-height:170px;overflow:auto;padding:4px;border-radius:8px;background:#0d181e;border:1px solid #2d484d}
+.kxxy-icon-cell{min-height:36px!important;padding:5px!important;display:flex;align-items:center;justify-content:center;font-size:11px}
+.kxxy-icon-cell i,.kxxy-icon-cell img{width:20px;height:20px;display:block;object-fit:contain}
+.kxxy-icon-cell i{background:currentColor;-webkit-mask-size:contain;mask-size:contain;-webkit-mask-position:center;mask-position:center;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat}
+
+/* Virtual key layer */
+.kxxy-key-layer{position:absolute;inset:0;pointer-events:none;z-index:3}
+.kxxy-custom-key{
+  position:absolute;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;gap:2px;flex-direction:column;
+  padding:3px!important;min-height:0!important;background:var(--key-bg)!important;border:1.5px solid var(--key-border)!important;
+  color:var(--key-fg)!important;touch-action:none!important;overflow:visible;user-select:none;-webkit-user-select:none;
+  box-shadow:0 3px 8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.14);
+}
+.kxxy-custom-key i,.kxxy-custom-key img{display:block;width:58%;height:58%;object-fit:contain;pointer-events:none}
+.kxxy-custom-key i{background:currentColor;-webkit-mask-size:contain;mask-size:contain;-webkit-mask-position:center;mask-position:center;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat}
+.kxxy-custom-key span{max-width:100%;overflow:hidden;text-overflow:ellipsis;pointer-events:none;line-height:1.1;font-weight:600;text-shadow:0 1px 2px rgba(0,0,0,.85)}
+.kxxy-custom-key.has-mods{border-color:#b98cff!important;box-shadow:0 3px 8px rgba(0,0,0,.45),0 0 8px rgba(185,140,255,.28)}
+.kxxy-custom-key.long-arming::after{
+  content:'';position:absolute;inset:-3px;border-radius:inherit;pointer-events:none;
+  border:2.5px solid #1e88e5;box-shadow:0 0 10px rgba(30,136,229,.7);
+  animation:kxxy-long-ring var(--hold-ms,400ms) linear forwards;
+}
+.kxxy-custom-key.pressed,.kxxy-custom-key.latched{
+  background:var(--key-down)!important;color:var(--key-down-fg)!important;
+  box-shadow:0 0 0 2px rgba(237,191,87,.72),0 0 12px rgba(47,216,203,.38);
+}
+@keyframes kxxy-long-ring{0%{transform:scale(.82);opacity:.35}100%{transform:scale(1.06);opacity:1}}
+.kxxy-custom-key.chosen{outline:2px solid #82ffe0;outline-offset:3px}
+.kxxy-size-handle{position:absolute;bottom:-7px;right:-7px;background:#1b4d48;border:1px solid var(--accent);border-radius:5px;padding:1px 3px;font-size:12px;line-height:1.1;cursor:nwse-resize}
+
+/* RTS / AutoLR native-style control group bar */
+.kxxy-group-layer{
+  position:absolute;bottom:max(6px,1.6%);left:50%;transform:translateX(-50%);
+  display:flex;gap:4px;padding:4px 6px;border-radius:10px;
+  background:rgba(10,18,24,.74);border:1px solid rgba(237,191,87,.35);
+  box-shadow:0 4px 14px rgba(0,0,0,.45);z-index:2;pointer-events:auto;
+}
+.kxxy-group-btn{
+  min-width:28px;min-height:28px!important;padding:4px 7px!important;border-radius:6px!important;
+  font-size:12px;font-weight:700;border-color:rgba(138,158,173,.48)!important;
+  background:linear-gradient(180deg,#1a2b36,#101c24)!important;color:#f3e3b4!important;
+}
+.kxxy-group-shift{border-color:rgba(47,216,203,.65)!important;color:#8ef4e7!important;padding:4px 10px!important}
+.kxxy-group-btn.latched{border-color:var(--warn)!important;background:#4b331b!important;color:#ffe2a8!important}
+
+/* Visual workbench & editors */
+.kxxy-workbench{
+  position:absolute;inset:0;z-index:2;pointer-events:auto;
+  background:rgba(4,12,16,.28),repeating-linear-gradient(0deg,transparent,transparent 39px,#8baca320 40px),repeating-linear-gradient(90deg,transparent,transparent 39px,#8baca320 40px);
+  touch-action:none;
+}
+.kxxy-edit-toolbar{
+  position:absolute;top:8px;left:50%;transform:translateX(-50%);max-width:96%;
+  display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:5px;padding:7px 10px;
+  background:#0f2028f6;border:1px solid #56b3a0;border-radius:14px;pointer-events:auto;z-index:9;
+  box-shadow:0 6px 22px rgba(0,0,0,.65);
+}
+.kxxy-edit-toolbar.bottom{top:auto;bottom:10px}
+.kxxy-expand-toolbar{
+  position:absolute;top:10px;right:10px;z-index:9;border-radius:999px!important;
+  border-color:var(--gold)!important;background:linear-gradient(180deg,#523e18,#33260e)!important;
+  color:#ffe9a6!important;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.6);
+}
+.kxxy-edit-toolbar strong{margin:0 5px;white-space:nowrap;color:#fde68a}
+.kxxy-rpg-handle{
+  position:absolute;transform:translate(-50%,-50%);
+  background:rgba(18,52,58,.42)!important;border:1.5px dashed #76f2d4!important;border-radius:8px!important;
+  padding:2px 4px!important;min-height:0!important;font-size:11px!important;font-weight:600;color:#e6fff9!important;
+  text-shadow:0 1px 3px #000;touch-action:none!important;cursor:move;
+}
+.kxxy-rpg-handle.chosen{border-style:solid!important;border-color:var(--gold)!important;background:rgba(76,58,24,.56)!important;box-shadow:0 0 0 2px rgba(237,191,87,.5)}
+
+.kxxy-layout-list{display:flex;flex-direction:column;gap:7px}
+.kxxy-layout-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:8px;background:#172930;border:1px solid #2d474d;border-radius:7px}
+.kxxy-layout-row span{flex:1;min-width:100px;color:#d2ece3;font-weight:500}
+.kxxy-overlay-toast{
+  position:absolute;left:50%;bottom:8%;transform:translateX(-50%);max-width:85%;padding:10px 18px;
+  color:#e8f9f3;background:#0e1f27f6;border:1px solid var(--accent);border-radius:999px;z-index:20;
+  text-align:center;box-shadow:0 6px 20px rgba(0,0,0,.6);font-weight:500;
+}
+.kxxy-dialog{width:min(420px,90vw);color:#e7ede6;background:#101e25;border:1px solid #66b9a6;border-radius:12px;padding:20px;font:14px system-ui}
+.kxxy-dialog::backdrop{background:#0008}
+.kxxy-dialog form{display:flex;flex-direction:column;gap:15px}
+.kxxy-dialog input{background:#15272c;color:inherit;border:1px solid #58716b;padding:10px;border-radius:5px;font:inherit}
+.kxxy-dialog footer{display:flex;justify-content:flex-end;gap:8px}
+.kxxy-dialog button{padding:8px 16px;background:#214d47;border:1px solid #66b9a6;border-radius:6px;color:inherit;font:inherit}
+
+@media(max-height:420px){
+  .kxxy-control-center,.kxxy-property-sheet{top:3%;bottom:3%}
+  .kxxy-setting-body{padding:8px}
+  .kxxy-setting-group summary{padding:8px}
+  .kxxy-edit-toolbar strong{font-size:11px}
+  .kxxy-edit-toolbar button{padding:5px 7px;min-height:30px}
+}
+
+/* KxxyControls.visible hides the whole native overlay outside a match on iOS. */
 body:not(.in-game) .kxxy-native{display:none}
-.kxxy-native .kxxy-ball{display:flex;align-items:center;justify-content:center;width:52px;height:52px;min-height:52px!important}
-.kxxy-ball .kxxy-ball-mark,.kxxy-ball .kxxy-mouse-badge i{display:block;background:currentColor;-webkit-mask-size:contain;mask-size:contain;-webkit-mask-position:center;mask-position:center;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;pointer-events:none}
-.kxxy-ball .kxxy-ball-mark{width:52%;height:52%;color:#e8f1f2}
-.kxxy-ball .kxxy-mouse-badge{position:absolute;left:70%;top:3%;width:27%;height:27%;padding:3px;border-radius:50%;background:#10191c;border:1px solid currentColor;color:#2fd8cb;box-sizing:border-box;pointer-events:none}
-.kxxy-ball.right-edge .kxxy-mouse-badge{left:3%}
-.kxxy-ball .kxxy-mouse-badge.right{color:#ff9e5e}

@@ -15,6 +15,16 @@ const EXTRA_SKILL_ANGLES = [170, 138, 106];
 const LOL_SKILL_MODULES = ['skillG', 'skillC', 'skillF', 'skillD'];
 const ZERO: Box = { x: 0, y: 0, w: 0, h: 0, cx: 0, cy: 0, r: 0 };
 
+// RpgHudLayout.learningGeometry's default overlaps the permanent LOL R cell (88°).
+// Use the editor's .016 gap at the right edge for the untouched button only.
+export function learnDefaultOffset(width: number, height: number, buttonScale: number): number {
+  return Math.min(width, height) * (.22 - .09 * buttonScale - .016) / Math.max(1, width);
+}
+function learnX(width: number, scale: number, size: number, custom: boolean, dx: number, dy: number): number {
+  const x = custom && !dx && !dy ? width - size - scale * .016 : width - scale * .22 + dx * width;
+  return clamp(x, 0, Math.max(0, width - size));
+}
+
 export function rpgLayout(W: number, H: number, state: ControlsState, opts: RpgBoxOptions = {}): Record<string, Box> {
   const s = Math.min(W, H);
   const custom = state.scheme === 'Custom';
@@ -239,7 +249,7 @@ export function rpgLayout(W: number, H: number, state: ControlsState, opts: RpgB
   {
     const mButton = module('learnButton');
     const buttonSize = s * .09 * mButton.scale;
-    const bx = clamp(W - s * .22 + mButton.dx * W, 0, Math.max(0, W - buttonSize));
+    const bx = learnX(W, s, buttonSize, custom, mButton.dx, mButton.dy);
     const by = clamp(s * .47 + mButton.dy * H, 0, Math.max(0, H - buttonSize));
     set('learnButtonRect', bx, by, buttonSize, buttonSize);
     const mBadge = module('learnBadge');
@@ -351,7 +361,7 @@ export function rpgLearningGeometry(W: number, H: number, state: ControlsState, 
   const m = (id: string) => layout?.modules?.[id] ?? { dx: 0, dy: 0, s: 1, a: 1, v: true };
   const button = m('learnButton');
   const buttonSize = s * .09 * (button.s ?? 1);
-  const bx = clamp(W - s * .22 + (button.dx ?? 0) * W, 0, W - buttonSize);
+  const bx = learnX(W, s, buttonSize, custom, button.dx ?? 0, button.dy ?? 0);
   const by = clamp(s * .47 + (button.dy ?? 0) * H, 0, H - buttonSize);
   const orb: Box = { x: bx, y: by, w: buttonSize, h: buttonSize, cx: bx + buttonSize / 2, cy: by + buttonSize / 2, r: 0 };
   const badgeCfg = m('learnBadge');
@@ -362,15 +372,42 @@ export function rpgLearningGeometry(W: number, H: number, state: ControlsState, 
   };
   const n = Math.max(1, count);
   const barCfg = m('learnBar');
-  const leftMargin = s * .03, orbGap = s * .018;
-  const rightEdge = Math.max(leftMargin + s * .08, bx - orbGap + (barCfg.dx ?? 0) * W);
-  const availW = Math.max(s * .12, rightEdge - leftMargin);
+  const learning = layout?.learning;
+  const dir = learning?.direction ?? 0; // 0 = left, 1 = right, 2 = up
+  const gapRatio = Math.max(0.04, Math.min(0.45, learning?.spacing ?? 0.11));
+  const pageSize = Math.max(2, Math.min(8, learning?.pageSize ?? 4));
+  const margin = s * .03, orbGap = s * .018;
   const preferredSize = s * .098 * (barCfg.s ?? 1);
-  const maxFitSize = availW / (n + (n - 1) * .11);
+  if (dir === 1 || dir === 2) {
+    const perLine = Math.min(n, pageSize);
+    const avail = dir === 2 ? Math.max(s * .12, H - (by + buttonSize + orbGap) - margin) : Math.max(s * .12, W - (bx + buttonSize + orbGap) - margin);
+    const maxFit = avail / (perLine + (perLine - 1) * gapRatio);
+    const size = Math.max(s * .044, Math.min(preferredSize, maxFit));
+    const step = size * (1 + gapRatio);
+    const cells: Box[] = [];
+    let minX = W, minY = H, maxX = 0, maxY = 0;
+    for (let slot = 0; slot < count; slot++) {
+      const line = Math.floor(slot / perLine), idx = slot % perLine;
+      const cx = dir === 1
+        ? clamp(bx + buttonSize + orbGap + idx * step + (barCfg.dx ?? 0) * W, margin, Math.max(margin, W - size - margin))
+        : clamp(bx + (buttonSize - size) * .5 - line * step + (barCfg.dx ?? 0) * W, margin, Math.max(margin, W - size - margin));
+      const cy = dir === 1
+        ? clamp(by + (buttonSize - size) * .5 + line * step + (barCfg.dy ?? 0) * H, margin, Math.max(margin, H - size - margin))
+        : clamp(by + buttonSize + orbGap + idx * step + (barCfg.dy ?? 0) * H, margin, Math.max(margin, H - size - margin));
+      cells.push({ x: cx, y: cy, w: size, h: size, cx: cx + size / 2, cy: cy + size / 2, r: 0 });
+      minX = Math.min(minX, cx); minY = Math.min(minY, cy); maxX = Math.max(maxX, cx + size); maxY = Math.max(maxY, cy + size);
+    }
+    const bw = Math.max(size, maxX - minX), bh = Math.max(size, maxY - minY);
+    const bar: Box = { x: minX, y: minY, w: bw, h: bh, cx: minX + bw / 2, cy: minY + bh / 2, r: 0 };
+    return { orb, badge, bar, cells };
+  }
+  const rightEdge = Math.max(margin + s * .08, bx - orbGap + (barCfg.dx ?? 0) * W);
+  const availW = Math.max(s * .12, rightEdge - margin);
+  const maxFitSize = availW / (n + (n - 1) * gapRatio);
   const size = Math.max(s * .044, Math.min(preferredSize, maxFitSize));
-  const step = size * 1.11;
-  const totalW = n * size + (n - 1) * size * .11;
-  const startX = clamp(rightEdge - totalW, leftMargin, Math.max(leftMargin, W - totalW));
+  const step = size * (1 + gapRatio);
+  const totalW = n * size + (n - 1) * size * gapRatio;
+  const startX = clamp(rightEdge - totalW, margin, Math.max(margin, W - totalW));
   const y = clamp(by + (buttonSize - size) * .5 + (barCfg.dy ?? 0) * H, 0, Math.max(0, H - size));
   const bar: Box = { x: startX, y, w: totalW, h: size, cx: startX + totalW / 2, cy: y + size / 2, r: 0 };
   const cells: Box[] = [];

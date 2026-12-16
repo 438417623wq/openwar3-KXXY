@@ -9,7 +9,7 @@ const { join, posix } = require('node:path');
 const { createContext, runInContext } = require('node:vm');
 const ts = require('typescript');
 const modules = new Map([
-  'platform/kxxy', 'ui/touchControls', 'ui/androidTouch', 'ui/androidMatch',
+  'render/mobilePerf', 'platform/kxxy', 'ui/touchControls', 'ui/androidTouch', 'ui/androidMatch',
   'ui/kxxy/state', 'ui/kxxy/rtsGesture', 'ui/kxxy/autoTouch',
 ].map(name => [name, ts.transpileModule(readFileSync(join(__dirname, '../src', `${name}.ts`), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -148,6 +148,7 @@ function page(config = {}) {
     const event = new Event(type, { isTrusted: true, bubbles: true, cancelable: true, ...init });
     target.dispatchEvent(event); return event;
   };
+  assert.equal(load('render/mobilePerf').mobilePerf(), ['ios', 'android'].includes(config.platform), 'phone performance follows the native bridge');
   const touch = load('ui/touchControls'), platform = load('platform/kxxy'), android = load('ui/androidTouch');
   const match = { canAct: () => true, targeting: () => targeting, placingBuilding: () => false,
     autoButton: (x, y) => { autoTargets.push([x, y]); return 2; },
@@ -276,7 +277,8 @@ async function gestures(config) {
   assert.deepEqual(p.aims, [[120, 80]]); assert.deepEqual(pressed(p), [], 'armed orders use the match aiming gate');
   p.clear(); p.pointer('down', 7000); p.pointer('down', 7020, 180, 40, 3);
   p.pointer('move', 7050, 260, 40, 3); p.pointer('up', 7080, 260, 40, 3); p.pointer('up', 7100);
-  assert.deepEqual(p.pans, [[40, 0]]); assert.deepEqual(p.zooms, [2]);
+  assert.deepEqual(p.pans, [[40, 0]]); // Shared Android/iOS RTS gesture in androidTouch.ts damps a 2x spread.
+  assert.deepEqual(p.zooms, [2 ** 0.72]);
   assert.deepEqual(pressed(p), [], 'pinch never leaves a stray click'); assert.equal(p.map.captures.size, 0);
 
   // Release a held box and modifier on backgrounding; then prove the next tap starts clean.

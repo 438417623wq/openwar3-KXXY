@@ -1,7 +1,7 @@
 import launcherHtml from '../../public/launcher/index.html?raw';
 import launcherCss from '../../public/launcher/launcher.css?raw';
 import { clearNativeMaps, hasMpqInstallPicker, loadNativeInstall, openProjectLink, pickNativeInstall, pickLocalNativeInstall, pickNativeMpqInstall, readNativeManifest, rememberedInstall } from '../assets/nativeInstall';
-import { cacheArchives, cachedArchives, canCacheArchives, forgetCachedArchives, iosPickedArchives } from '../assets/iosFilePick';
+import { cacheArchives, cachedArchives, canCacheArchives, iosPickedArchives } from '../assets/iosFilePick';
 import type { PickedInstall } from '../assets/opfs';
 import { primeAudio } from '../audio/session';
 import type { InstallManifest } from '../assets/remoteInstall';
@@ -83,19 +83,45 @@ export function mountIOSLauncher(root: HTMLElement, loaded: (load: GateLoad) => 
   const status = (text: string, error = false): void => { if (disposed) return; $('status').textContent = text; $('status').classList.toggle('error', error); };
   // The shell and the engine say what went wrong in their own words; the launcher says it in Chinese.
   const failed = (error: unknown): string => localizeShellError(error instanceof Error ? error.message : String(error));
+  // Android launcher.js renderMode previews a tab. Only a successful switch changes the active source.
+  // Build 22 remembers one folder grant. WebKit's private file store holds the independent MPQ copy.
+  type Mode = 'mount' | 'copy';
+  const preference = 'ow3.ios.resourceMode';
+  let selected: Mode = 'mount', hasFolder = false, hasCopy = false;
+  const remember = (mode: Mode): void => {
+    selected = mode;
+    try { localStorage.setItem(preference, mode); } catch { /* keep this session */ }
+  };
+  const active = (): Mode | null => !manifest ? null : direct || imported ? 'copy' : 'mount';
   const paint = (): void => {
     if (disposed) return;
-    $('badge').textContent = manifest ? '经典资源已就绪 · 本地读取' : '等待导入游戏资源';
+    const mount = selected === 'mount', mode = active(), ready = mode === selected;
+    const label = mode === 'mount' ? '直接挂载' : direct && !imported ? '临时文件' : '本地副本';
+    for (const id of ['mount', 'copy']) {
+      const tab = $('mode-' + id);
+      tab.classList.toggle('active', id === selected);
+      tab.setAttribute('aria-selected', String(id === selected));
+    }
+    $('mode-hint').textContent = mount ? '原地读取游戏目录，添加地图后点刷新' : '多选经典 MPQ 文件，复制到应用私有存储';
+    $('badge').textContent = mode ? '经典资源已就绪 · ' + label : '等待选择游戏资源';
     $('badge').classList.toggle('ready', !!manifest);
-    $('primary').firstChild!.textContent = busy ? '正在加载 ' : manifest ? '开始游戏 ' : '导入资源 ';
-    for (const id of ['primary', 'replace', 'browser', 'refresh', 'stop-browser']) $(id).toggleAttribute('disabled', busy);
+    $('mods-sub').textContent = mode ? '经典版 · ' + label : '未就绪';
+    $('footer-mode').textContent = mode ? '当前：' + label : '预设：' + (mount ? '直接挂载' : '复制导入');
+    $('primary').firstChild!.textContent = busy ? '正在加载 ' : ready ? '开始游戏 '
+      : mount ? hasFolder ? '切换到挂载目录 ' : '选择目录挂载 '
+      : hasCopy ? '切换到本地副本 ' : '选择 MPQ 导入 ';
+    $('replace').textContent = mount ? '选择资源目录' : '重新复制导入';
+    $('browser').hidden = !mount;
+    fallback.hidden = !mount;
+    for (const id of ['primary', 'replace', 'browser', 'refresh', 'stop-browser', 'mode-mount', 'mode-copy', 'import-extra']) $(id).toggleAttribute('disabled', busy);
     $('progress').hidden = !busy;
-    $('browser-hint').textContent = direct && !imported ? '本次使用所选文件，重启后需要重新选择'
-      : !manifest ? '把游戏目录放进「文件 → 我的 iPhone → OpenWar3」，即可选择'
+    $('browser-hint').textContent = !ready && !mount ? '至少选择 War3.mpq 和 War3x.mpq'
+      : !ready && hasFolder ? '可以切回上次授权的游戏目录'
+      : direct && !imported ? '本次使用所选文件，重启后需要重新选择'
+      : !manifest ? '把游戏目录放进「文件 → 我的 iPhone → War3重返战场」，即可选择'
       : imported ? 'MPQ 已保存在本机，重启后自动读取' : '目录直接挂载读取，无需复制';
   };
-  // A manifest that cannot be had leaves nothing to start: the badge goes back to waiting and the
-  // primary button reads 导入资源, rather than 开始游戏 into a folder the shell just said it has not got.
+  // Ignore stale startup and resume scans after a new selection.
   const current = (id: number): boolean => !disposed && revision === id;
   // Only bound the page's wait. Files can still deliver a late answer, which must
   // never replace the next selection or let an older startup refresh repaint it.
@@ -107,42 +133,60 @@ export function mountIOSLauncher(root: HTMLElement, loaded: (load: GateLoad) => 
       })]);
     } finally { clearTimeout(timer); }
   };
-  const preview = async (id: number): Promise<void> => {
-    const next = await readNativeManifest('/_ow3install');
-    if (!current(id)) return;
-    manifest = next; paint(); status('');
+  const preview = (next: InstallManifest): void => {
+    manifest = next; hasFolder = !imported; remember(imported ? 'copy' : 'mount'); paint(); status('');
     if ($<HTMLDialogElement>('dialog').open && (panel === 'maps' || panel === 'campaigns')) {
       const scroll = $('dialog-content').scrollTop;
       show(panel); $('dialog-content').scrollTop = scroll;
     }
   };
   const useFiles = (install: PickedInstall, saved: boolean): void => {
-    direct = install; imported = saved; extras.clear();
+    if (saved) { hasCopy = true; remember('copy'); } else selected = 'copy';
+    if (!direct || !saved || !imported) extras.clear();
+    direct = install; imported = saved;
     folder = saved ? '已保存在本机的 MPQ 文件' : '本次选择的 MPQ 文件';
     manifest = { archives: [...install.files.keys()], maps: [], casc: null, customKeys: null };
     paint(); status('资源已就绪。可在模组管理中添加地图或战役。');
   };
-  const refresh = async (): Promise<void> => {
-    if (direct) { status('当前使用手选文件。更换资源请重新多选 MPQ 或打开目录。'); return; }
+  const refresh = async (requested?: Mode): Promise<void> => {
+    if (direct && !imported && !requested) { status('本次使用临时文件，重启后恢复上次保存的资源。'); return; }
     const id = ++revision;
     status('正在读取资源目录…');
     try {
-      if (canCacheArchives()) {
-        const saved = await cachedArchives().catch(() => null);
-        if (!current(id)) return;
-        if (saved) { useFiles(saved, true); return; }
+      const saved = canCacheArchives() ? await cachedArchives().catch(() => null) : null;
+      if (!current(id)) return;
+      hasCopy = !!saved;
+      let preferMount = requested === 'mount';
+      if (!requested) {
+        try { preferMount = localStorage.getItem(preference) === 'mount'; } catch { /* Build 22 prefers saved MPQ */ }
       }
+      if (saved && !preferMount) {
+        useFiles(saved, true);
+        // A slow external bookmark must not delay the independent copy.
+        void rememberedInstall().then(previous => {
+          if (current(id)) { hasFolder = previous.valid && !previous.imported; paint(); }
+        }).catch(() => {});
+        return;
+      }
+      if (requested === 'copy') { paint(); status('本地副本无法读取，请重新复制导入。', true); return; }
       const remembered = await bounded(rememberedInstall(), 30000, '上次的目录没有响应，请重新选择或直接多选 MPQ 文件。');
       if (!current(id)) return;
-      folder = remembered.path ?? '';
-      imported = !!remembered.imported;
-      manifest = null;
+      hasFolder = remembered.valid && !remembered.imported;
       const note = rememberedFolderMessage(remembered);
-      if (note) { paint(); status(note, !!remembered.path); return; }
-      await preview(id);
+      if (note && saved) { useFiles(saved, true); status(note, true); return; }
+      if (note) { folder = remembered.path ?? ''; manifest = null; paint(); status(note, !!remembered.path); return; }
+      // Read the directory first. A failed switch must leave the active MPQ usable.
+      const next = await readNativeManifest('/_ow3install');
+      if (!current(id)) return;
+      if (direct) extras.clear();
+      direct = null; folder = remembered.path ?? ''; imported = !!remembered.imported;
+      preview(next);
     } catch (error) {
       if (!current(id)) return;
-      manifest = null; paint(); status('读取资源状态失败：' + failed(error), true);
+      hasFolder = false;
+      if (!direct) manifest = null;
+      else selected = 'copy';
+      paint(); status('读取资源状态失败：' + failed(error), true);
     }
   };
   const choose = async (mode: 'local' | 'system' | 'mpq'): Promise<void> => {
@@ -163,11 +207,11 @@ export function mountIOSLauncher(root: HTMLElement, loaded: (load: GateLoad) => 
       else {
         // InstallStore.prepareSelection already committed this directory. installPath()
         // would drop its live grant and synchronously resolve the bookmark all over again.
-        forgetCachedArchives();
+        hasFolder = false;
         folder = result.path ?? ''; imported = !!result.imported; direct = null; manifest = null; extras.clear();
         status('正在读取地图和战役清单…');
-        await preview(id);
-        if (current(id)) status('资源已就绪，点击开始游戏。');
+        const next = await readNativeManifest('/_ow3install');
+        if (current(id)) { preview(next); status('资源已就绪，点击开始游戏。'); }
       }
     } catch (error) { status((archives ? '无法导入 MPQ：' : '无法打开游戏目录：') + failed(error), true); }
     finally { busy = false; paint(); }
@@ -236,13 +280,16 @@ export function mountIOSLauncher(root: HTMLElement, loaded: (load: GateLoad) => 
       line('兼容经典地图与自定义战役。Windows DLL / EXE 插件和重制版高清模组不在此版本的支持范围内。');
       if (hasMpqInstallPicker()) {
         line('多选 MPQ 会保存本机副本。空间不足时也可以临时使用，重启后恢复上次保存的资源。');
-        door('临时多选 MPQ（仅本次）', () => { $<HTMLDialogElement>('dialog').close(); pickFiles(true); });
+        door('临时多选 MPQ（仅本次）', () => { $<HTMLDialogElement>('dialog').close(); pickFiles(true, true); });
       }
-      line('更换基础资源请关闭此窗口，选择「选择资源目录」或「打开本机资源目录」。目录直接挂载读取，不复制游戏文件。');
+      if (active() === 'mount' && hasCopy) door('切换回已导入的 MPQ 副本', () => switchMode('copy'));
+      if (active() === 'copy' && hasFolder) door('切换回已授权的挂载目录', () => switchMode('mount'));
+      line('更换读取模式或基础资源请关闭此窗口，在主界面切换「直接挂载」或「复制导入」后操作。');
     } else if (kind === 'maps' || kind === 'campaigns') {
       const paths = [...(manifest?.maps ?? []), ...extras.keys()].filter(path => /\.w3n$/i.test(path) === (kind === 'campaigns'));
       line(kind === 'maps' ? '已导入的地图可在游戏「单人游戏 → 自定义游戏」选择。' : '原版战役位于游戏「单人游戏 → 战役」；自定义战役在下方管理。');
-      if (!paths.length) line(manifest ? '尚未导入自定义文件。' : '请先导入经典版游戏资源。');
+      if (kind === 'maps' && active() === 'copy') line('原目录新增的地图不会同步，请单独添加地图或切换回直接挂载。');
+      if (!paths.length) line(manifest ? '尚未导入自定义文件。' : '请先准备经典版游戏资源。');
       for (const path of paths) line(path.split('\\').pop()!, path);
     } else if (kind === 'about') {
       line('OpenWar3 · KXXY iOS 版', '项目维护：438417623wq / KXXY');
@@ -255,20 +302,21 @@ export function mountIOSLauncher(root: HTMLElement, loaded: (load: GateLoad) => 
         $('dialog-content').append(entry);
       }
       line('开源致谢', 'OpenWar3：MIT；KXXY 操控源码：AGPL-3.0。保留原作者及上游项目署名。游戏资源由玩家从自己的本地安装导入。');
-      line('iOS 外壳与移植', '源码在 github.com/438417623wq/openwar3-KXXY 的 build/ios-kxxy 分支，版本 ' + __OW3_VERSION__ + '。应用不附带 Blizzard 游戏资源。');
+      line('iOS 外壳与移植', '项目地址 github.com/438417623wq/openwar3-KXXY，版本 ' + __OW3_VERSION__ + '。应用不附带 Blizzard 游戏资源。');
       for (const [title, file] of LICENSES) door('查看许可证 · ' + title, () => void view(title, file));
     } else if (kind === 'licenses') {
       for (const [title, file] of LICENSES) door(title, () => void view(title, file));
     } else {
-      // launcher.js's 手机操作说明, line for line, except its 浏览器游戏 and 资源导入 entries, which
-      // are the Android app's: the iPhone reads a folder where it lies and has no back key.
-      line('悬浮球 / 模式', '点悬浮球，在「方案」中选择键鼠、触控、RTS、MOBA、RPG 或自动。悬浮球可以拖动到屏幕另一侧。');
+      // Adapt launcher.js to the six modes from KXXY 0.5.921. The folder picker and back button
+      // are provided by the iPhone shell and the in-game panel respectively.
+      line('悬浮球 / 模式', '点悬浮球，在「方案」中选择键鼠、触控、RTS、RPG、智能自动或 LOL。悬浮球可以拖动到屏幕另一侧。');
       line('自动 · 智能左右键', '点己方单位进行选择；选中可移动单位后点地面移动，选中工人后点树木或金矿采集。长按可强制查看。');
       line('RTS', '拖动平移镜头；按住后拖动框选；左右键按钮切换落点操作；Shift / Ctrl 配合数字键编队。');
-      line('MOBA / RPG', '左侧摇杆移动选中的单位；技能点按后选择目标，或拖动瞄准后松手。拖到顶部取消。停止与守住独立，丢弃按钮配合物品栏和地面使用。');
+      line('RPG / LOL', '左侧摇杆移动，技能可拖动瞄准。RPG 支持双背包，LOL 固定显示 QWER 和 GCFD 八个技能键。');
       line('镜头 / 选中', '点单位选中，双指拖动和平移缩放。英雄、工人和部队按钮快速选择；没有选中单位时战斗按钮不可用。');
       line('返回 / 菜单', '使用屏幕上的取消和菜单按钮。操作面板底部有「返回资源管理」，对局结束前请先保存。');
-      line('资源与地图', '用「文件」把 Warcraft III 游戏根目录放进「我的 iPhone → OpenWar3」，再用「打开本机资源目录」选择；或用「选择资源目录」从「文件」里选。目录直接挂载读取，无需复制。地图放进目录的 Maps，战役放进 Campaigns。');
+      line('资源读取模式', '直接挂载读取原目录。复制导入请一次选中同一版本的全部 MPQ。保存成功后可在两种模式间切换。');
+      line('资源与地图', '用「文件」把 Warcraft III 游戏根目录放进「我的 iPhone → War3重返战场」，再用「打开本机资源目录」选择；或用「选择资源目录」从「文件」里选。目录直接挂载读取，无需复制。地图放进目录的 Maps，战役放进 Campaigns。');
       line('声音', '没有声音时检查媒体音量，然后点一下屏幕。来电或切到其他应用后再回来，会自动恢复。');
     }
     const dialog = $<HTMLDialogElement>('dialog'); if (!dialog.open) dialog.showModal();
@@ -278,7 +326,7 @@ export function mountIOSLauncher(root: HTMLElement, loaded: (load: GateLoad) => 
   // The system file sheet may bring WKWebView to the foreground before it sends
   // change/cancel. A resume scan then would invalidate the selected files.
   let fileRequest: number | undefined;
-  const pickFiles = (archives: boolean): void => {
+  const pickFiles = (archives: boolean, temporary = false): void => {
     if (busy || disposed) return;
     const id = ++revision;
     fileRequest = id;
@@ -290,13 +338,13 @@ export function mountIOSLauncher(root: HTMLElement, loaded: (load: GateLoad) => 
       try {
         if (archives) {
           const install = iosPickedArchives(selected);
-          if (!hasMpqInstallPicker() && canCacheArchives()) {
+          if (!temporary && canCacheArchives()) {
             busy = true; paint(); status('正在保存 MPQ 到本机，请保持应用在前台…');
             const bar = $<HTMLProgressElement>('progress');
             bar.max = 1; bar.value = 0;
             try {
               const copy = await cacheArchives(install, part => { bar.value = part; }, () => current(id));
-              if (current(id)) useFiles(copy, true);
+              if (current(id)) { extras.clear(); useFiles(copy, true); }
             } catch {
               if (current(id)) {
                 useFiles(install, false);
@@ -324,9 +372,25 @@ export function mountIOSLauncher(root: HTMLElement, loaded: (load: GateLoad) => 
     status(archives ? '请一次选中根目录下的全部 MPQ 文件。' : '请选择地图或战役文件。');
     input.click();
   };
-  fallback.onclick = () => { if (hasMpqInstallPicker()) void choose('mpq'); else pickFiles(true); };
-  $('primary').onclick = () => { void start(); };
-  $('replace').onclick = () => { void choose('system'); };
+  const importCopy = (): void => {
+    if (!canCacheArchives() && hasMpqInstallPicker()) void choose('mpq');
+    else pickFiles(true);
+  };
+  const switchMode = (mode: Mode): void => {
+    if (busy || disposed) return;
+    if ($<HTMLDialogElement>('dialog').open) $<HTMLDialogElement>('dialog').close();
+    selected = mode;
+    if (mode === 'copy' && !hasCopy) return importCopy();
+    if (mode === 'mount' && !hasFolder) { void choose('local'); return; }
+    busy = true; paint();
+    void refresh(mode).finally(() => { busy = false; paint(); });
+  };
+  for (const mode of ['mount', 'copy'] as const) {
+    $('mode-' + mode).onclick = () => { if (!busy) { selected = mode; paint(); status(''); } };
+  }
+  fallback.onclick = importCopy;
+  $('primary').onclick = () => { if (selected === active()) void start(); else switchMode(selected); };
+  $('replace').onclick = () => { if (selected === 'copy') importCopy(); else void choose('system'); };
   $('browser').onclick = () => { void choose('local'); };
   $('refresh').onclick = () => { if (!busy) void refresh(); };
   $('help').onclick = () => show('help'); $('about').onclick = () => show('about');

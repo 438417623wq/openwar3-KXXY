@@ -1,4 +1,4 @@
-// The Android app's performance levers (docs/android.md, "Performance"): the ones that trade
+// The Android and iOS apps' performance levers (docs/android.md, "Performance"): the ones that trade
 // something a player could in principle notice — an off-screen clock reached a few frames late,
 // a HUD readout refreshed at 30 Hz instead of every frame — for the frame time a phone needs to
 // hold 60 fps. Each lever reads `mobilePerf()` and is the desktop's behaviour when it is false,
@@ -6,14 +6,13 @@
 
 let on: boolean | undefined;
 
-/** The Android app (the bridge platform/android.ts installs at import), or `?mobileperf` to
+/** Native Android and iOS (GameBridge.swift injects the platform at document start), or `?mobileperf` to
  *  measure the levers on a desktop. Asked lazily — a module may load before the bridge is in —
  *  and then remembered: neither can change while the page is up. */
 export function mobilePerf(): boolean {
   if (on === undefined && typeof window !== "undefined") {
-    on =
-      (window as unknown as { ow3native?: { platform?: string } }).ow3native?.platform === "android" ||
-      new URLSearchParams(location.search).has("mobileperf");
+    const platform = (window as unknown as { ow3native?: { platform?: string } }).ow3native?.platform;
+    on = platform === "android" || platform === "ios" || new URLSearchParams(location.search).has("mobileperf");
   }
   // A profiling build's remote switch (`ow3MobilePerf`, PerfProfiler's eval) for A/B runs.
   const forced = (globalThis as { ow3MobilePerf?: boolean }).ow3MobilePerf;

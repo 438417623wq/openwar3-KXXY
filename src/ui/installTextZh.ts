@@ -75,7 +75,7 @@ const SHELL: ReadonlyArray<readonly [RegExp, (...parts: string[]) => string]> = 
   [/^A folder selection is already in progress\.$/, () => '已有一次目录选择正在进行，请先完成或取消它。'],
   [/^Close the current panel, then choose the folder again\.$/, () => '请先关闭当前面板，再重新选择目录。'],
   [/^Checking this folder took too long\. Keep the game files under On My iPhone > OpenWar3, then choose the local folder\.$/,
-    () => '检查这个目录超时。请确认游戏文件放在「我的 iPhone → OpenWar3」下，再重新选择本机目录。'],
+    () => '检查这个目录超时。请确认游戏文件放在「我的 iPhone → War3重返战场」下，再重新选择本机目录。'],
   [/^Checking this folder took too long\. Copy the complete game folder to On My iPhone, then try again\.$/,
     () => '检查这个目录超时。请把完整的游戏目录复制到「我的 iPhone」后再试。'],
   [/^Choose one Warcraft III folder, not an individual file\.$/, () => '请选择 Warcraft III 的目录，而不是单个文件。'],

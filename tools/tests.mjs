@@ -24,7 +24,7 @@
 
 /** @type {Record<string, Suite>} */
 export const SUITES = {
-  android: { tests: ['android-http-check.mjs', 'android-browser-session-test.mjs', 'android-auto-lr-test.mjs'] },
+  android: { tests: ['android-http-check.mjs', 'android-browser-session-test.mjs', 'android-auto-lr-test.mjs', 'kxxy-rpg-control-test.mjs', 'kxxy-console-hud-test.mjs', 'kxxy-ui-parity-test.mjs'] },
   // Simulation, AI, rendering helpers, data overlays, net, saves and replays.
   sim: {
     build: ["tsc -p tools/tsconfig.casc.json", "tsc -p tools/tsconfig.sim.json", "tsc -p tools/tsconfig.w3g.json"],

@@ -50,7 +50,8 @@ export function installAutoTouch(state: () => ControlsState, live: () => boolean
   const pairFrame=()=>{const a=contacts.get(first)!, b=contacts.get(second)!; return {p:{x:(a.x+b.x)/2,y:(a.y+b.y)/2},distance:gap(a,b)};};
   const applyPair = () => {
     const {p,distance}=pairFrame(), {dx,dy,zoom}=pair!.sample(p,distance);
-    if(dx || dy)androidMatch?.pan(dx*state().panSpeed,dy*state().panSpeed);
+    const invert = state().invertScreenDrag ? -1 : 1;
+    if(dx || dy)androidMatch?.pan(dx*state().panSpeed*invert,dy*state().panSpeed*invert);
     if(zoom!==1){const s=state();s.viewZoom=Math.max(ZOOM_RANGE[0],Math.min(ZOOM_RANGE[1],s.viewZoom*zoom));androidMatch?.zoom(s.viewZoom);}
     return p;
   };
@@ -78,7 +79,7 @@ export function installAutoTouch(state: () => ControlsState, live: () => boolean
     const p=point(e), prev=contacts.get(e.pointerId)!;contacts.set(e.pointerId,p);
     if(mode==='two'){if(e.pointerId===first||e.pointerId===second)applyPair();return;}
     if(e.pointerId!==first||!gesture)return;
-    if(mode==='remaining'){androidMatch?.pan((p.x-prev.x)*state().panSpeed,(p.y-prev.y)*state().panSpeed);return;}
+    if(mode==='remaining'){const inv=state().invertScreenDrag?-1:1;androidMatch?.pan((p.x-prev.x)*state().panSpeed*inv,(p.y-prev.y)*state().panSpeed*inv);return;}
     if(mode==='pending' && gap(p,gesture.origin)>AUTO_SLOP){
       const intent=gesture.move(p.x,p.y,e.timeStamp);disarm();
       if(isMini())mode='miniDrag';else if(androidMatch?.targeting())mode='aim';else mode=intent==='box'?'box':'pan';
@@ -87,7 +88,7 @@ export function installAutoTouch(state: () => ControlsState, live: () => boolean
     }
     if(mode==='box'||mode==='miniDrag')emit('pointermove',p,0,1);
     else if(mode==='aim')emit('pointermove',androidMatch?.placingBuilding()?{x:p.x,y:Math.max(0,p.y-56)}:p,0,0);
-    else if(mode==='pan'){androidMatch?.pan((p.x-previous.x)*state().panSpeed,(p.y-previous.y)*state().panSpeed);previous=p;}
+    else if(mode==='pan'){const inv=state().invertScreenDrag?-1:1;androidMatch?.pan((p.x-previous.x)*state().panSpeed*inv,(p.y-previous.y)*state().panSpeed*inv);previous=p;}
   },opts);
   const end=(e:PointerEvent)=>{
     if(e.pointerType!=='touch'||!contacts.has(e.pointerId))return;

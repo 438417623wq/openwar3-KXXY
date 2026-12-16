@@ -6,13 +6,15 @@
 <header><div class="brand">OPEN<span>WAR</span>3</div><div class="brand-sub">M O B I L E <i></i> 经典 · 随行</div></header>
 <section class="intro"><span class="eyebrow">属于你的艾泽拉斯</span><h1>重返战场</h1><p>经典战场，随时启程。</p><div id="badge" class="badge">等待导入游戏资源</div></section>
 <main><div class="panel-title"><span>游戏资源</span><span class="tiny">ANDROID EDITION</span></div>
-<button class="row" data-panel="mods"><span class="mark">◇</span><span>模组管理</span><small>经典版</small><span class="arrow">⌄</span></button>
-<button id="primary">导入资源 <span>›</span></button>
+<div class="mode-switch" role="tablist" aria-label="资源读取模式"><button id="mode-mount" class="mode-btn active" role="tab" aria-selected="true">直接挂载 <span class="mode-tag">推荐</span></button><button id="mode-copy" class="mode-btn" role="tab" aria-selected="false">复制导入</button></div>
+<p id="mode-hint" class="mode-hint">原地读取本地目录，不复制文件，原目录加图立即生效</p>
+<button class="row" data-panel="mods"><span class="mark">◇</span><span>模组管理</span><small id="mods-sub">经典版</small><span class="arrow">⌄</span></button>
+<button id="primary">选择目录挂载 <span>›</span></button>
 <button id="browser" class="browser-launch"><span>使用浏览器打开</span><span aria-hidden="true">↗</span></button>
 <p id="browser-hint">选择喜欢的浏览器，继续使用本机资源</p>
 <button id="stop-browser" hidden>浏览器服务运行中 · 点击停止</button>
-<div class="bottom-actions"><button id="replace">选择资源目录</button><span>·</span><button id="refresh">刷新</button><span>·</span><button id="help">操作说明</button></div>
+<div class="bottom-actions"><button id="replace">更换挂载目录</button><span>·</span><button id="refresh">刷新</button><span>·</span><button id="help">操作说明</button></div>
 <div id="status" role="status" aria-live="polite"></div><progress id="progress" hidden></progress></main>
-<footer><span>OPENWAR3 <b> / </b> <span id="version"></span></span><span>资源保存在本机</span></footer>
+<footer><span>OPENWAR3 <b> / </b> <span id="version"></span></span><span id="footer-mode">模式：直接挂载目录</span></footer>
 <dialog id="dialog"><div class="dialog-head"><h2 id="dialog-title"></h2><button id="close" aria-label="关闭">×</button></div><div id="dialog-content"></div><button id="import-extra" hidden>导入地图 / 战役</button></dialog>
 <script src="launcher.js"></script></body></html>

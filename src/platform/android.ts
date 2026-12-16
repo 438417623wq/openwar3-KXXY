@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
+import { isIOSApp } from "./kxxy";
 import { ANDROID_INSTALL_BASE } from "../assets/androidInstall";
 import { installDomWriteGuards } from "../render/mobilePerf";
 import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
@@ -328,12 +329,15 @@ const matchLog = {
 // --- the bridge ------------------------------------------------------------------------------
 
 function install(): void {
-  if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== "android") return;
+  // docs/android.md, Performance on a phone. The iPhone needs the same rendering hooks.
+  // GameBridge.swift already installed its file picker and audio bridge before this runs.
+  const ios = isIOSApp();
+  if (!ios && (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== "android")) return;
   installDomWriteGuards(); // a phone's: writes that change nothing restyle nothing (render/mobilePerf.ts)
   installBlpDecode(); // a phone's textures decoded off the page's thread (render/blpDecode.ts)
   installMemAssets(); // …and its assets handed to the viewer without a blob of each (render/assetSolver.ts)
   const w = window as unknown as { ow3native?: unknown };
-  if (w.ow3native) return;
+  if (ios || w.ow3native) return;
   w.ow3native = {
     platform: "android",
     installBase: ANDROID_INSTALL_BASE,

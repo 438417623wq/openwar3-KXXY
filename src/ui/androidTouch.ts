@@ -42,11 +42,21 @@ export async function startAndroidTouch(): Promise<void> {
     document.body.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { ...pair, ...modifiers(), bubbles: true, cancelable: true }));
   };
   const tapKey = (key: string) => { keyEvent({ key, code: key }, true); keyEvent({ key, code: key }, false); };
-  const mobile = new KxxyMobile(() => state, live, tapKey, () => host.controlsFeedback());
+  const mobile = new KxxyMobile(() => state, live, tapKey, () => host.controlsFeedback(), () => host.controlsUpdated?.(state));
+  // MeleeUIInput.pressCommandCardKey / LolCommandGrid own QWERGCFD in LOL mode. Capture before
+  // GameHud's legacy hotkey handler, including for Android keys dispatched from the native ball.
+  window.addEventListener('keydown', e => {
+    const target = e.target;
+    const typing = target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+    if (typing || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (mobile.pressLolKey?.(e.code, e.repeat)) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
   const points = new Map<number, Point>();
   let canvas: HTMLCanvasElement | null = null, mouseButton = 0, dragging = false, multi = false;
   let start = { x: 0, y: 0 }, previous = start, distance = 0, lastPoint = { x: innerWidth / 2, y: innerHeight / 2 };
+  let twoStart = 0, twoStartMid = { x: 0, y: 0 }, twoStartDist = 0, twoMoved = false, twoConsumed = false;
   let gesture: RtsGesture | null = null, armTimer = 0;
+  let dragKind: 'aim' | 'box' | 'pan' | null = null;
   const anchor = document.createElement('div'); anchor.className = 'rts-select-anchor'; anchor.textContent = '拖动框选'; anchor.hidden = true; document.body.append(anchor);
   const clearArm = () => { window.clearTimeout(armTimer); anchor.hidden = true; };
   const sendMouse = (target: HTMLElement, type: string, p: Point, button: number, buttons: number, prev: Point, id: number): void => {
@@ -69,9 +79,9 @@ export async function startAndroidTouch(): Promise<void> {
   const release = (): void => {
     auto.cancel(); mobile.release();
     clearArm(); gesture = null;
-    if (canvas && dragging) pointer('pointercancel', previous, 0);
+    if (canvas && dragging && dragKind === 'box') pointer('pointercancel', previous, 0);
     if (canvas) for (const id of points.keys()) if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
-    points.clear(); canvas = null; dragging = multi = false;
+    points.clear(); canvas = null; dragging = multi = false; dragKind = null; twoMoved = twoConsumed = false;
     for (const [n, pair] of held) { held.delete(n); keyEvent(pair, false); }
     host.controlsReleased?.();
   };
@@ -106,8 +116,11 @@ export async function startAndroidTouch(): Promise<void> {
     }
     else if (points.size === 2) {
       clearArm(); gesture = null;
-      if (dragging) pointer('pointercancel', previous, 0); multi = true; dragging = false;
-      const [a, b] = [...points.values()]; previous = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; distance = Math.hypot(a.x - b.x, a.y - b.y);
+      if (dragging && dragKind === 'box') pointer('pointercancel', previous, 0); multi = true; dragging = false; dragKind = null;
+      const [a, b] = [...points.values()];
+      previous = twoStartMid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      distance = twoStartDist = Math.hypot(a.x - b.x, a.y - b.y);
+      twoStart = e.timeStamp || performance.now(); twoMoved = false; twoConsumed = false;
     }
   }, { capture: true, passive: false });
   document.addEventListener('pointermove', e => {
@@ -115,19 +128,34 @@ export async function startAndroidTouch(): Promise<void> {
     e.preventDefault(); e.stopImmediatePropagation(); points.set(e.pointerId, { x: e.clientX, y: e.clientY }); lastPoint = { x: e.clientX, y: e.clientY };
     if (points.size >= 2) {
       const [a, b] = [...points.values()], p = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-      androidMatch?.pan((p.x - previous.x) * state.panSpeed, (p.y - previous.y) * state.panSpeed); previous = p;
       const next = Math.hypot(a.x - b.x, a.y - b.y);
-      if (distance > 0) { state.viewZoom = Math.max(ZOOM_RANGE[0], Math.min(ZOOM_RANGE[1], state.viewZoom * next / distance)); androidMatch?.zoom(state.viewZoom); } distance = next;
+      if (Math.hypot(p.x - twoStartMid.x, p.y - twoStartMid.y) > 10 || Math.abs(next - twoStartDist) > 10) twoMoved = true;
+      const invert = state.invertScreenDrag ? -1 : 1;
+      androidMatch?.pan((p.x - previous.x) * state.panSpeed * invert, (p.y - previous.y) * state.panSpeed * invert); previous = p;
+      if (distance > 0 && next > 0) {
+        const ratio = next / distance;
+        if (Math.abs(ratio - 1) > 0.004) {
+          state.viewZoom = Math.max(ZOOM_RANGE[0], Math.min(ZOOM_RANGE[1], state.viewZoom * Math.pow(ratio, 0.72)));
+          androidMatch?.zoom(state.viewZoom);
+        }
+      }
+      distance = next;
     } else if (!multi) {
       if (!dragging && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) {
         const intent = gesture?.move(e.clientX, e.clientY, performance.now());
-        mouseButton = androidMatch?.targeting() || intent === 'box' ? 0 : 1;
+        const targeting = !!androidMatch?.targeting();
+        dragKind = targeting ? 'aim' : intent === 'box' ? 'box' : 'pan';
+        mouseButton = dragKind === 'box' ? 0 : 1;
         clearArm(); dragging = true;
-        if (mouseButton === 0) { pointer('pointermove', start, 0); pointer('pointerdown', start, 1); }
+        if (dragKind === 'box') { pointer('pointermove', start, 0); pointer('pointerdown', start, 1); }
       }
       if (dragging) {
-        if (mouseButton === 1) { const invert = state.invertScreenDrag ? -1 : 1; androidMatch?.pan((e.clientX - previous.x) * state.panSpeed * invert, (e.clientY - previous.y) * state.panSpeed * invert); previous = lastPoint; }
-        else pointer('pointermove', lastPoint, 1);
+        if (dragKind === 'pan') { const invert = state.invertScreenDrag ? -1 : 1; androidMatch?.pan((e.clientX - previous.x) * state.panSpeed * invert, (e.clientY - previous.y) * state.panSpeed * invert); previous = lastPoint; }
+        else if (dragKind === 'box') pointer('pointermove', lastPoint, 1);
+        else if (dragKind === 'aim') {
+          const aimPt = androidMatch?.placingBuilding() ? { x: lastPoint.x, y: Math.max(0, lastPoint.y - 56) } : lastPoint;
+          pointer('pointermove', aimPt, 0);
+        }
       }
     }
   }, { capture: true, passive: false });
@@ -136,19 +164,39 @@ export async function startAndroidTouch(): Promise<void> {
     e.preventDefault(); e.stopImmediatePropagation();
     clearArm();
     lastPoint = { x: e.clientX, y: e.clientY };
-    if (e.type === 'pointercancel' || multi || !live()) { if (dragging && mouseButton === 0) pointer('pointercancel', previous, 0); }
-    else if (dragging) { if (mouseButton === 0) pointer('pointerup', lastPoint, 0); }
+    if (e.type === 'pointercancel' || !live()) { if (dragging && dragKind === 'box') pointer('pointercancel', previous, 0); }
+    else if (multi) {
+      // KXXY RtsGestureListener.twoFingerTap: quick two-finger tap cancels armed spell/building/drag.
+      if (!twoMoved && !twoConsumed && (e.timeStamp || performance.now()) - twoStart <= 250) {
+        twoConsumed = true;
+        if (androidMatch?.targeting()) {
+          host.controlsFeedback();
+          if (androidMatch.rpgCancelArmed) androidMatch.rpgCancelArmed();
+          else tapKey('Escape');
+        }
+      }
+    }
+    else if (dragging) {
+      if (dragKind === 'aim') {
+        const aimPt = androidMatch?.placingBuilding() ? { x: lastPoint.x, y: Math.max(0, lastPoint.y - 56) } : lastPoint;
+        pointer('pointermove', aimPt, 0);
+        if (!androidMatch?.placingBuilding()) androidMatch?.aim(aimPt.x, aimPt.y);
+      }
+      else if (dragKind === 'box') pointer('pointerup', lastPoint, 0);
+    }
     else {
       const p = { x: e.clientX, y: e.clientY }, now = performance.now();
+      const heldArm = !!gesture?.arm(now);
       if (androidMatch?.targeting()) androidMatch.aim(p.x, p.y);
       else {
         click(p, state.right ? 2 : 0);
-        if (!state.right && now - lastTap.at < 300 && Math.hypot(p.x-lastTap.x,p.y-lastTap.y) < 24) { click(p, 2); lastTap.at = 0; }
+        if (heldArm) lastTap.at = 0;
+        else if (!state.right && now - lastTap.at < 300 && Math.hypot(p.x-lastTap.x,p.y-lastTap.y) < 24) { click(p, 2); lastTap.at = 0; }
         else lastTap = { ...p, at: now };
       }
     }
     if (canvas?.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
-    points.delete(e.pointerId); if (!points.size) { canvas = null; dragging = multi = false; gesture = null; host.controlsUpdated?.(state); }
+    points.delete(e.pointerId); if (!points.size) { canvas = null; dragging = multi = false; dragKind = null; gesture = null; twoMoved = twoConsumed = false; host.controlsUpdated?.(state); }
   };
   document.addEventListener('pointerup', up, { capture: true, passive: false });
   document.addEventListener('pointercancel', up, { capture: true, passive: false });

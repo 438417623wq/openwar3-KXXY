@@ -9085,6 +9085,18 @@ export class RtsController {
     this.castFromSelection(code, 0, 0, 0, false, false);
   }
 
+  /** Mobile RPG quick cast (MeleeUIRpg.castActiveCommandOnUnit / OnPoint): cast `code` at a
+   *  unit or world point without arming the two-click reticle first. The same target validation
+   *  as an aimed click is asked before the cast; refusals are spoken and leave no order. */
+  rpgCast(code: string, targetId: number, x: number, y: number): boolean {
+    const err = this.castRefusal(code, targetId, x, y);
+    if (err !== null) {
+      this.refuseOrder(err);
+      return false;
+    }
+    return this.castFromSelection(code, targetId, x, y, false);
+  }
+
   // --- inventory (hero items) ----------------------------------------------
 
   /** The primary selected hero's 6 inventory slots for the HUD (null = empty). An
@@ -9341,6 +9353,12 @@ export class RtsController {
 
   selectedSimUnit(): SimUnit | null {
     return this.primary !== null ? (this.sim.units.get(this.primary) ?? null) : null;
+  }
+
+  /** The player's map start location, when the match knows one (RPG recall's automatic point). */
+  playerStartLocation(player: number): { x: number; y: number } | null {
+    const s = this.meleeStarts.find((m) => m.player === player);
+    return s ? { x: s.x, y: s.y } : null;
   }
 
   /** Order-feedback arrows (Confirmation.mdx) at a destination: green for a

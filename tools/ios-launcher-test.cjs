@@ -23,7 +23,7 @@ const answered = value => { const pending = deferred(); pending.resolve(value); 
 // Let every promise that is already unblocked settle: a macrotask boundary, after which the
 // microtask queue has drained whole — awaiting a resolved promise 12 times does not always do.
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
-const VERSION = '0.4.32';
+const VERSION = JSON.parse(read('package.json')).version;
 const CHINESE = /[\u4e00-\u9fff]/;
 
 // --- a DOM big enough for the launcher ------------------------------------------------------------------
@@ -375,7 +375,7 @@ const idle = p => {
   assert.equal(p.$('stop-browser').hidden, false);
   assert.match(p.$('stop-browser').textContent, /多选 MPQ/);
   assert.equal(p.$('import-extra').textContent, '添加地图 / 战役');
-  assert.equal(p.primary(), '导入资源 ');
+  assert.equal(p.primary(), '选择目录挂载 ');
   assert.equal(p.$('primary').children[0].tag, 'span');
   assert.deepEqual(p.gateElement.querySelectorAll('[data-panel]').map(button => button.dataset.panel), ['mods']);
   assert.equal(p.$('dialog').open, false);
@@ -460,6 +460,25 @@ const idle = p => {
   assert.deepEqual([...await cacheRestart.log.profiles[0].picked.files.get('war3.mpq').mpqReader.read(0, 3)], [97, 98, 99]);
   cacheRestart.gate.dispose();
 
+  // The two slots survive a change of mode, a cancelled replacement and a cold restart.
+  const both = { storage, remembered: { path: 'Documents/Classic', valid: true } };
+  const dual = page(both); dual.manifest(MANIFEST); await flush();
+  assert.equal(dual.$('mode-copy').attrs.get('aria-selected'), 'true');
+  dual.click('mode-mount'); assert.equal(dual.primary(), '切换到挂载目录 ');
+  dual.click('primary'); await flush();
+  assert.match(dual.badge().text, /直接挂载/); assert.equal(dual.log.primes, 0);
+  dual.click('replace'); dual.pending.picker.resolve({ path: 'Documents/Classic' }); await flush();
+  assert.equal(batches.size, 1); dual.gate.dispose();
+  const again = page(both); again.manifest(MANIFEST); await flush();
+  assert.equal(again.$('mode-mount').attrs.get('aria-selected'), 'true');
+  again.click('mode-copy'); assert.equal(again.primary(), '切换到本地副本 ');
+  again.click('replace'); again.gateElement.querySelector('input').oncancel();
+  assert.match(again.badge().text, /直接挂载/);
+  again.click('primary'); await flush(); assert.match(again.badge().text, /本地副本/);
+  assert.equal(again.log.picks.length, 0); again.gate.dispose();
+  const copyAgain = page(both); await flush();
+  assert.match(copyAgain.badge().text, /本地副本/); copyAgain.gate.dispose();
+
   const files = page(); await flush();
   const input = files.gateElement.querySelector('input');
   files.click('stop-browser'); assert.ok(input.clicked); input.oncancel(); idle(files);
@@ -483,8 +502,8 @@ const idle = p => {
   await flush();
   assert.equal(p.log.fetches, 0, 'nothing remembered: nothing is fetched');
   assert.deepEqual(p.status(), { text: '尚未选择游戏资源目录。', error: false });
-  assert.deepEqual(p.badge(), { text: '等待导入游戏资源', ready: false });
-  assert.equal(p.$('browser-hint').textContent, '把游戏目录放进「文件 → 我的 iPhone → OpenWar3」，即可选择');
+  assert.deepEqual(p.badge(), { text: '等待选择游戏资源', ready: false });
+  assert.equal(p.$('browser-hint').textContent, '把游戏目录放进「文件 → 我的 iPhone → War3重返战场」，即可选择');
   idle(p);
   p.click('primary');
   assert.deepEqual(p.log.picks, ['local']);
@@ -513,13 +532,13 @@ const idle = p => {
     for (const part of expect) assert.ok(p.status().text.includes(part), `${p.status().text} says ${part}`);
     assert.ok(!/That folder|We recommend/.test(p.status().text));
     assert.equal(p.status().error, true);
-    assert.deepEqual(p.badge(), { text: '等待导入游戏资源', ready: false });
+    assert.deepEqual(p.badge(), { text: '等待选择游戏资源', ready: false });
     idle(p);
   }
   // A picker that fails is said too, in the launcher's language when the shell's sentence is one
   // it knows, and is not the end of the launcher.
   for (const [failure, text] of [
-    ['Checking this folder took too long. Keep the game files under On My iPhone > OpenWar3, then choose the local folder.', '无法打开游戏目录：检查这个目录超时。请确认游戏文件放在「我的 iPhone → OpenWar3」下，再重新选择本机目录。'],
+    ['Checking this folder took too long. Keep the game files under On My iPhone > OpenWar3, then choose the local folder.', '无法打开游戏目录：检查这个目录超时。请确认游戏文件放在「我的 iPhone → War3重返战场」下，再重新选择本机目录。'],
     ['Close the current panel, then choose the folder again.', '无法打开游戏目录：请先关闭当前面板，再重新选择目录。'],
     ['Something the shell has never said.', '无法打开游戏目录：Something the shell has never said.'],
   ]) {
@@ -537,7 +556,7 @@ const idle = p => {
   assert.deepEqual(p.log.picks.at(-1), 'local');
   p.pending.picker.resolve({ path: 'Documents/Warcraft III' }); await flush();
   assert.equal(p.log.fetches, 1);
-  assert.deepEqual(p.badge(), { text: '经典资源已就绪 · 本地读取', ready: true }, `status: ${JSON.stringify(p.status())}`);
+  assert.deepEqual(p.badge(), { text: '经典资源已就绪 · 直接挂载', ready: true }, `status: ${JSON.stringify(p.status())}`);
   assert.equal(p.primary(), '开始游戏 ');
   assert.equal(p.$('browser-hint').textContent, '目录直接挂载读取，无需复制');
   assert.deepEqual(p.status(), { text: '资源已就绪，点击开始游戏。', error: false });
@@ -551,11 +570,13 @@ const idle = p => {
   assert.ok(apkLines.has('悬浮球 / 模式'), 'the APK\'s help lines were read out of launcher.js');
   assert.equal(p.$('dialog-title').textContent, APK.match(/help:'([^']+)'/)[1]);
   assert.equal(p.$('import-extra').hidden, true);
-  for (const head of ['悬浮球 / 模式', '自动 · 智能左右键', 'RTS', 'MOBA / RPG', '镜头 / 选中']) assert.equal(detail(head), apkLines.get(head), `the help's "${head}" is the APK's line`);
+  assert.match(detail('悬浮球 / 模式'), /RTS、RPG、智能自动或 LOL/);
+  assert.match(detail('RPG / LOL'), /QWER 和 GCFD/);
+  for (const head of ['自动 · 智能左右键', 'RTS', '镜头 / 选中']) assert.equal(detail(head), apkLines.get(head), `the help's "${head}" is the APK's line`);
   assert.ok(!heads().includes('浏览器游戏'), 'the Android browser service is not the iPhone\'s');
   assert.equal(detail('返回 / 菜单'), '使用屏幕上的取消和菜单按钮。操作面板底部有「返回资源管理」，对局结束前请先保存。');
   assert.ok(apkLines.get('返回 / 菜单').startsWith('使用屏幕上的取消和菜单按钮。'));
-  assert.ok(detail('资源与地图').includes('我的 iPhone → OpenWar3') && detail('资源与地图').includes('无需复制') && detail('资源与地图').includes('Maps') && detail('资源与地图').includes('Campaigns'));
+  assert.ok(detail('资源与地图').includes('我的 iPhone → War3重返战场') && detail('资源与地图').includes('无需复制') && detail('资源与地图').includes('Maps') && detail('资源与地图').includes('Campaigns'));
   assert.ok(detail('声音').includes('点一下屏幕'));
   p.click('close'); assert.equal(p.$('dialog').open, false);
   const panel = p.gateElement.querySelector('[data-panel]');
@@ -563,7 +584,7 @@ const idle = p => {
   assert.equal(p.$('dialog-title').textContent, '模组管理');
   const compatibility = '兼容经典地图与自定义战役。Windows DLL / EXE 插件和重制版高清模组不在此版本的支持范围内。';
   assert.ok(apkLines.has(compatibility), 'the mods note is the APK\'s line, read out of launcher.js');
-  assert.deepEqual(heads(), ['当前资源：经典 Warcraft III', '地图管理', '战役管理', compatibility, '更换基础资源请关闭此窗口，选择「选择资源目录」或「打开本机资源目录」。目录直接挂载读取，不复制游戏文件。']);
+  assert.deepEqual(heads(), ['当前资源：经典 Warcraft III', '地图管理', '战役管理', compatibility, '更换读取模式或基础资源请关闭此窗口，在主界面切换「直接挂载」或「复制导入」后操作。']);
   assert.equal(p.content()[0].children[0].textContent, 'Documents/Warcraft III', 'the mods page names the folder in use');
   assert.equal(p.content().filter(entry => entry.tag === 'button').length, 2);
   p.content().find(entry => entry.textContent === '地图管理').onclick();
@@ -592,7 +613,7 @@ const idle = p => {
   assert.equal(p.content().find(entry => entry.firstChild.textContent === 'OpenWar3 · KXXY iOS 版').children[0].textContent, '项目维护：438417623wq / KXXY');
   assert.equal(detail('开源致谢'), apkLines.get('开源致谢'));
   const iosLine = detail('iOS 外壳与移植');
-  for (const part of ['build/ios-kxxy', '438417623wq/openwar3-KXXY', VERSION, '不附带 Blizzard']) assert.ok(iosLine.includes(part), `the about page says ${part}`);
+  for (const part of ['438417623wq/openwar3-KXXY', VERSION, '不附带 Blizzard']) assert.ok(iosLine.includes(part), `the about page says ${part}`);
   p.click('close');
   // …and the licences the about page says are in the box are there to read, out of the app's own files.
   p.click('about');
@@ -684,9 +705,9 @@ const idle = p => {
   assert.equal(p.log.fetches, beforeRefresh + 1); assert.equal(p.badge().ready, true); assert.equal(p.status().text, '');
   p.noManifest('no install chosen'); p.click('refresh'); await flush();
   assert.deepEqual(p.status(), { text: '读取资源状态失败：no install chosen', error: true });
-  assert.deepEqual(p.badge(), { text: '等待导入游戏资源', ready: false });
-  assert.equal(p.primary(), '导入资源 ');
-  assert.equal(p.$('browser-hint').textContent, '把游戏目录放进「文件 → 我的 iPhone → OpenWar3」，即可选择');
+  assert.deepEqual(p.badge(), { text: '等待选择游戏资源', ready: false });
+  assert.equal(p.primary(), '选择目录挂载 ');
+  assert.equal(p.$('browser-hint').textContent, '把游戏目录放进「文件 → 我的 iPhone → War3重返战场」，即可选择');
   idle(p);
   const fetches = p.log.fetches;
   p.remembered = { path: null, valid: false }; p.click('refresh'); await flush();
@@ -704,7 +725,7 @@ const idle = p => {
     assert.equal(q.log.fetches, 0, 'an unusable folder is not asked for a manifest');
     for (const part of expect) assert.ok(q.status().text.includes(part), `${q.status().text} says ${part}`);
     assert.deepEqual(q.status(), { text: q.status().text, error: true });
-    assert.equal(q.primary(), '导入资源 '); assert.equal(q.badge().ready, false);
+    assert.equal(q.primary(), '选择目录挂载 '); assert.equal(q.badge().ready, false);
     idle(q); q.gate.dispose();
   }
 

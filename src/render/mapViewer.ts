@@ -189,7 +189,7 @@ import { ZOOM_MIN_DISTANCE, zoomMax, zoomSteps } from "./zoomRange";
 import { solveTouchCamera, touchRay, type TouchLens } from "./touchCamera";
 import { centreGamepadCursor, gamepadPan, setGamepadHost } from "../ui/gamepad";
 import { touchControlsOn } from "../ui/touchControls";
-import { setAndroidMatch } from "../ui/androidMatch";
+import { setAndroidMatch, type RpgTarget, type RpgSkillInfo } from "../ui/androidMatch";
 import { autoWorldButton } from "../ui/kxxy/autoMouse";
 import { DORMANT_STRIDE, DYNAMIC_STRIDE, GRID_CELL, HIDDEN_STRIDE, SIM_HZ_MOBILE, STATIC_STRIDE, mobilePerf, perfFlag } from "./mobilePerf";
 import { installGlStateCache } from "./glStateCache";
@@ -1629,6 +1629,11 @@ export class MapViewerScene {
   private questLog: QuestDialogOverlay | null = null; // F9 — QuestDialog.fdf
   /** The console — both bands of ConsoleUI + UpperButtonBar + ResourceBar, all from the FDF. */
   private consoleUi: ConsoleUi | null = null;
+  /** MeleeUIRpg replacement of the classic console: hides the FDF console art (top strip
+   *  + bottom plate) while the RPG HUD owns the screen. Applied over the map's own hides. */
+  private rpgConsoleHidden = false;
+  private stockConsoleTop = true;
+  private stockConsoleBottom = true;
   /** war3map.w3i's name — the Quest Log's subtitle. May be a TRIGSTR_ until the script loads. */
   private mapDisplayName = "";
   /** The last FlashQuestDialogButton count the HUD was shown, so a new flash glows once. */
@@ -13896,10 +13901,135 @@ export class MapViewerScene {
         : null),
     });
     this.consoleUi.setObserver(this.observer);
+    this.syncConsoleArt();
     this.hud = new GameHud(ui, driver);
     // Our phone controls borrow the console's commands, target validation and pause gates.
     // Movement is the existing Move order at a projected point, recorded by Authority.
     const androidBaseDistance = this.distance;
+    // --- KXXY RPG controller engine bridge (ported MeleeUIRpg / RpgControlAdapter queries) ---
+    const rpgOnScreen = (wx: number, wy: number): { x: number; y: number } | null => {
+      const p = this.worldToCss(wx, wy);
+      return p ? { x: p.x + this.frame.left, y: p.y + this.frame.top } : null;
+    };
+    const rpgVisibleUnit = (id: number): boolean => {
+      const rts = this.rts; if (!rts) return false;
+      return (rts.seenByMask(id, [this.localPlayer]) & (1 << this.localPlayer)) !== 0;
+    };
+    const rpgShopSupported = (u: { hp: number; hidden?: boolean; neutralPassive?: boolean; waygate?: { active?: boolean } | null; typeId: string; id: number; abilities: Array<{ id: string; level?: number }> }): boolean => {
+      if (u.hp <= 0 || u.hidden || u.waygate?.active) return false;
+      const sw = this.rts?.simWorld; if (!sw) return false;
+      if (sw.isShopUnit(u.id)) return true; // SellItems / ShopPurchaseItem / SellUnits / neutral building stock
+      // Passive NPCs can show quest/display abilities. Ordinary armies and hostile creeps are not shops.
+      if (!u.neutralPassive) return false;
+      const show = (id: string): boolean => {
+        const d = this.abilities.get(id); if (!d || d.buttonX < 0) return false;
+        return !!(d.icon || d.researchIcon || d.tips[0]);
+      };
+      if (u.abilities.some((ab) => (ab.level ?? 0) > 0 && show(ab.id))) return true;
+      return (this.registry.get(u.typeId)?.abilities ?? []).some(show);
+    };
+    const rpgUnitTarget = (id: number): RpgTarget | null => {
+      const rts = this.rts, u = rts?.simView.units.get(id);
+      if (!rts || !u) return null;
+      const def = this.registry.get(u.typeId);
+      const own = u.owner === this.localPlayer;
+      const allied = own || (rts.playersAreCoAllied(this.localPlayer, u.owner) && u.owner >= 0);
+      const dead = u.hp <= 0;
+      const visible = own || rpgVisibleUnit(u.id);
+      const s = rpgOnScreen(u.x, u.y);
+      const hx = this.rts?.selectedSimUnit();
+      const distance = dead || !hx ? Infinity : Math.hypot(u.x - hx.x, u.y - hx.y);
+      const w = u.weapon;
+      const lvl = u.isHero ? u.level : (def?.level ?? 0);
+      return {
+        id: u.id, kind: "unit", name: def?.name ?? u.typeId, properName: u.properName || undefined,
+        icon: def?.icon ? (this.blpIcon(def.icon) ?? "") : "",
+        wx: u.x, wy: u.y, x: s?.x ?? -1, y: s?.y ?? -1, distance,
+        hp: u.hp, maxHp: u.maxHp, mana: u.mana, maxMana: u.maxMana,
+        hero: u.isHero, building: !!u.building,
+        own, ally: allied, neutral: !!u.neutralPassive,
+        shop: rpgShopSupported(u),
+        gate: !!u.waygate?.active,
+        warehouse: own && !u.isHero && !u.building && u.inventory.length > 0 && !dead,
+        townHall: own && def?.buffType === "townhall",
+        visible, dead,
+        level: lvl,
+        damageMin: w ? Math.round(w.damage - u.bonusDamage) + w.dice : 0,
+        damageMax: w ? Math.round(w.damage - u.bonusDamage) + w.dice * w.sides : 0,
+        damageBonus: Math.round(u.bonusDamage),
+        armor: Math.round(u.armor - u.bonusArmor),
+        armorBonus: Math.round(u.bonusArmor),
+        armorType: String(u.armorType || def?.armorType || ""),
+        moveSpeed: Math.round(u.speed),
+        invulnerable: !!u.invulnerable,
+        boss: !u.isHero && lvl >= 10,
+      };
+    };
+    const rpgItemTarget = (it: { id: number; itemId: string; x: number; y: number; hp: number; maxHp: number; charges?: number }): RpgTarget => {
+      const def = this.items.get(it.itemId);
+      const s = rpgOnScreen(it.x, it.y);
+      const hx = rpgHeroUnit();
+      const distance = hx ? Math.hypot(it.x - hx.x, it.y - hx.y) : Infinity;
+      return {
+        id: it.id, kind: "item", itemId: it.itemId, name: def?.name ?? it.itemId,
+        rawName: def?.name ?? it.itemId,
+        icon: def?.icon ? (this.blpIcon(def.icon) ?? "") : "",
+        wx: it.x, wy: it.y, x: s?.x ?? -1, y: s?.y ?? -1, distance,
+        hp: it.hp, maxHp: it.maxHp, mana: 0, maxMana: 0,
+        hero: false, building: false, own: false, ally: false, neutral: true,
+        shop: false, gate: false, warehouse: false, townHall: false, visible: true, dead: false,
+        charge: it.charges ?? 0,
+        desc: def ? this.tipText(def.description) : "",
+      };
+    };
+    const rpgHeroUnit = () => {
+      const rts = this.rts; if (!rts) return undefined;
+      const sel = rts.selectedSimUnit();
+      if (sel && sel.isHero && sel.owner === this.localPlayer) return sel;
+      const bar = rts.heroBar();
+      const pick = bar.find(h => !h.dead) ?? bar[0];
+      if (pick) { const u = rts.simView.units.get(pick.simId); if (u) return u; }
+      for (const u of rts.simView.units.values()) if (u.isHero && u.owner === this.localPlayer) return u;
+      return undefined;
+    };
+    const rpgWarehouseUnit = () => {
+      const rts = this.rts; if (!rts) return undefined;
+      for (const u of rts.simView.units.values()) {
+        if (u.owner === this.localPlayer && !u.isHero && !u.building && u.hp > 0 && u.inventory.length > 0) return u;
+      }
+      return undefined;
+    };
+    const rpgClearArmed = (): void => {
+      const rts = this.rts; if (!rts) return;
+      rts.orderMode = null; rts.armedCast = null; rts.armedItem = null;
+      rts.armedLoad = null; rts.armedUnload = null;
+      this.hud?.clearOrderMode();
+    };
+    const rpgPrepareLol = (): boolean => {
+      const rts = this.rts, h = rpgHeroUnit();
+      if (!rts || !h || h.hp <= 0) return false;
+      rpgClearArmed();
+      if (rts.selectedSimUnit()?.id !== h.id) rts.selectSingle(h.id);
+      this.cardPage = "root";
+      return true;
+    };
+    const rpgHeroTargets = (kind: "enemy" | "ally" | "interact", range: number): RpgTarget[] => {
+      const rts = this.rts, hx = rpgHeroUnit(); if (!rts || !hx) return [];
+      const out: RpgTarget[] = [];
+      for (const u of rts.simView.units.values()) {
+        if (u.hp <= 0 || u === hx) continue;
+        const info = rpgUnitTarget(u.id);
+        if (!info || !info.visible) continue;
+        if (kind === "enemy") {
+          if (!rts.simWorld.hostile(hx, u)) continue;
+        } else if (kind === "ally") {
+          if (!info.ally) continue;
+        } else if (!(info.shop && rts.simWorld.canUseShop(u.id, this.localPlayer)) && !info.gate) continue;
+        if (info.distance > range) continue;
+        out.push(info);
+      }
+      return out.sort((a, b) => a.distance - b.distance);
+    };
     setAndroidMatch({
       driver,
       busy: () => { const u = this.rts?.selectedSimUnit(); return !!u && (u.order === 'cast' || u.swingLeft >= 0); },
@@ -13963,6 +14093,247 @@ export class MapViewerScene {
         this.rts?.orderClickAt(x - this.frame.left, y - this.frame.top, false);
         this.hud?.clearOrderMode();
       },
+      // --- KXXY RPG mode (0.5.921 MeleeUIRpg port) ---
+      rpgConsoleHidden: (hidden) => this.setRpgConsoleHidden(hidden),
+      rpgHeroId: () => rpgHeroUnit()?.id ?? null,
+      rpgWarehouseId: () => rpgWarehouseUnit()?.id ?? null,
+      rpgSelect: (id, center) => {
+        const rts = this.rts; if (!rts) return false;
+        const u = rts.simView.units.get(id); if (!u) return false;
+        rts.selectSingle(id);
+        if (center) {
+          this.releaseCameraRide(); this.cameraLock = false;
+          this.cameraRide = id; this.voiceRide = [];
+          this.target[0] = u.x; this.target[1] = u.y;
+        }
+        return true;
+      },
+      rpgCameraLock: (id) => {
+        if (id === null) { this.releaseCameraRide(); this.cameraLock = false; return true; }
+        const u = this.rts?.simView.units.get(id); if (!u || u.hp <= 0) return false;
+        this.cameraLock = false; this.cameraRide = id; this.voiceRide = [];
+        this.target[0] = u.x; this.target[1] = u.y;
+        return true;
+      },
+      rpgWorldToScreen: (wx, wy) => rpgOnScreen(wx, wy),
+      rpgScreenToWorld: (x, y) => {
+        const g = this.rts?.groundPoint(x - this.frame.left, y - this.frame.top);
+        return g ? { x: g[0], y: g[1] } : null;
+      },
+      rpgWorldCircle: (wx, wy, radius) => {
+        const c = rpgOnScreen(wx, wy); if (!c) return null;
+        const e = rpgOnScreen(wx + radius, wy) ?? rpgOnScreen(wx, wy + radius);
+        if (!e) return null;
+        return { x: c.x, y: c.y, r: Math.max(1, Math.hypot(e.x - c.x, e.y - c.y)) };
+      },
+      rpgAimWorld: (casterId, dx, dy, reach, ratio) => {
+        const u = this.rts?.simView.units.get(casterId); if (!u) return null;
+        const len = Math.hypot(dx, dy); if (len < 1) return null;
+        const wdx = (Math.sin(this.yaw) * dx - Math.cos(this.yaw) * dy) / len;
+        const wdy = (-Math.cos(this.yaw) * dx - Math.sin(this.yaw) * dy) / len;
+        return { x: u.x + wdx * reach * ratio, y: u.y + wdy * reach * ratio };
+      },
+      rpgNearby: (kind, range) => {
+        const rts = this.rts, hx = rpgHeroUnit(); if (!rts || !hx) return [];
+        if (kind === "item") {
+          const out: RpgTarget[] = [];
+          for (const it of rts.simView.items.values()) {
+            if (!rts.itemVisible(it.id)) continue;
+            if (Math.hypot(it.x - hx.x, it.y - hx.y) > range) continue;
+            out.push(rpgItemTarget(it));
+          }
+          return out.sort((a, b) => a.distance - b.distance);
+        }
+        return rpgHeroTargets(kind, range);
+      },
+      rpgUnit: (id) => rpgUnitTarget(id),
+      rpgSkills: (): RpgSkillInfo[] => {
+        const rts = this.rts, hx = rpgHeroUnit(); if (!rts || !hx || !rts.simView.learnable) return [];
+        const out: RpgSkillInfo[] = [];
+        for (const ab of hx.abilities) {
+          const def = ab.def ?? this.abilities.get(ab.id);
+          if (!def || !rts.simView.learnable(hx, ab.id)) continue;
+          const rank = Math.max(1, Math.min(def.levels, ab.level || 1));
+          const lvl = def.levelData[Math.min(rank, def.levelData.length) - 1] ?? def.levelData[0];
+          const learned = ab.level >= 1;
+          const maxed = ab.level >= def.levels;
+          const canLearn = hx.skillPoints > 0 && !maxed && hx.level >= requiredHeroLevel(def, ab.level + 1);
+          const iconPath = def.researchIcon || iconAt(def, rank);
+          out.push({
+            abilityId: ab.id, code: def.code, name: def.name,
+            icon: iconPath ? this.blpIcon(iconPath) : null,
+            level: ab.level, maxLevel: def.levels, learned, canLearn,
+            passive: def.target === "passive", target: def.target,
+            range: lvl?.castRange ?? 0, area: lvl?.area ?? 0,
+            autocast: !!def.autocast, autocastOn: !!(ab as unknown as { autocastOn?: boolean }).autocastOn,
+            tip: def.tips[0] || def.name, desc: learned ? this.abilityDesc(def, Math.min(ab.level, def.levelData.length)) : this.abilityDesc(def, 1),
+          });
+        }
+        return out
+          .map((info, i) => ({ info, i }))
+          .sort((a, b) => {
+            const da = this.abilities.get(a.info.abilityId), db = this.abilities.get(b.info.abilityId);
+            const ka = da && da.code !== "Aamk" && da.buttonX >= 0 ? da.buttonY * 4 + da.buttonX : 1000 + a.i;
+            const kb = db && db.code !== "Aamk" && db.buttonX >= 0 ? db.buttonY * 4 + db.buttonX : 1000 + b.i;
+            return ka - kb;
+          })
+          .map((e) => e.info);
+      },
+      rpgSkillPoints: () => rpgHeroUnit()?.skillPoints ?? 0,
+      rpgLearn: (abilityId) => {
+        const rts = this.rts, hx = rpgHeroUnit(); if (!rts || !hx) return false;
+        return rts.execute(this.localPlayer, { c: "learnskill", unitId: hx.id, abilityId });
+      },
+      rpgInventory: (unitId) => {
+        const rts = this.rts, u = rts?.simView.units.get(unitId);
+        if (!rts || !u || !u.inventory.length) return [];
+        return u.inventory.map((held) => {
+          if (!held) return null;
+          const d = this.items.get(held.itemId);
+          const iconUrl = d?.icon ? this.blpIcon(d.icon) : null;
+          return {
+            icon: iconUrl, name: d?.name ?? held.itemId,
+            desc: d ? this.tipText(d.description) : "",
+            charges: held.charges ?? 0, cooldownLeft: held.cooldownLeft ?? 0, cooldownFrac: 0,
+            usable: d?.usable ?? false, pawnable: false, sellGold: 0, sellLumber: 0,
+            disabled: false, patronView: false,
+          };
+        });
+      },
+      rpgCast: (code, target, targetId, wx, wy) => {
+        const rts = this.rts; if (!rts) return false;
+        if (rts.orderMode === "cast" || rts.orderMode === "item" || rts.orderMode === "move" || rts.orderMode === "attack") {
+          rts.orderMode = null; rts.armedCast = null; rts.armedItem = null; this.hud?.clearOrderMode();
+        }
+        if (target === "none") { rts.castNoTarget(code); return true; }
+        const ok = target === "unit" ? rts.rpgCast(code, targetId, 0, 0) : rts.rpgCast(code, 0, wx, wy);
+        this.hud?.setArmed(false);
+        return ok;
+      },
+      rpgPickup: (unitId, itemId) => {
+        const rts = this.rts; if (!rts) return false;
+        const item = rts.simView.items.get(itemId); if (!item) return false;
+        return rts.execute(this.localPlayer, { c: "getitem", unitId, itemId });
+      },
+      rpgGive: (fromId, slot, toId) => {
+        const rts = this.rts; if (!rts) return false;
+        return rts.execute(this.localPlayer, { c: "giveitem", unitId: fromId, slot, targetId: toId });
+      },
+      rpgDrop: (fromId, slot, wx, wy) => {
+        const rts = this.rts; if (!rts) return false;
+        let near: number | null = null, best = 150 * 150;
+        for (const other of rts.simView.units.values()) {
+          if (other.id === fromId || other.hp <= 0 || !other.inventory.length) continue;
+          if (other.owner !== this.localPlayer && !rts.playersAreCoAllied(this.localPlayer, other.owner)) continue;
+          const d2 = (other.x - wx) ** 2 + (other.y - wy) ** 2;
+          if (d2 <= best) { best = d2; near = other.id; }
+        }
+        if (near !== null) return rts.execute(this.localPlayer, { c: "giveitem", unitId: fromId, slot, targetId: near });
+        return rts.execute(this.localPlayer, { c: "dropitem", unitId: fromId, slot, x: wx, y: wy, queued: false });
+      },
+      rpgPawn: (fromId, slot, shopId) => {
+        const rts = this.rts; if (!rts) return false;
+        return rts.execute(this.localPlayer, { c: "giveitem", unitId: fromId, slot, targetId: shopId });
+      },
+      rpgInteract: (unitId, targetId) => {
+        const rts = this.rts; if (!rts) return { kind: "shop", ok: false };
+        const target = rts.simView.units.get(targetId); if (!target) return { kind: "shop", ok: false };
+        if (target.waygate?.active) {
+          rts.selectSingle(unitId);
+          const s = rpgOnScreen(target.x, target.y);
+          if (s) rts.moveAt(s.x - this.frame.left, s.y - this.frame.top);
+          return { kind: "gate", ok: !!s };
+        }
+        rts.selectSingle(targetId);
+        return { kind: "shop", ok: true };
+      },
+      rpgRecallPoint: (heroId) => {
+        const rts = this.rts, hx = rts?.simView.units.get(heroId); if (!rts || !hx) return null;
+        const start = rts.playerStartLocation(this.localPlayer);
+        let anchor = start ?? { x: hx.x, y: hx.y };
+        let best: { x: number; y: number } | null = null, bestD = Infinity;
+        for (const u of rts.simView.units.values()) {
+          if (u.owner !== this.localPlayer || u.hp <= 0) continue;
+          const def = this.registry.get(u.typeId);
+          if (def?.buffType !== "townhall") continue;
+          const d = (u.x - anchor.x) ** 2 + (u.y - anchor.y) ** 2;
+          if (d < bestD) { bestD = d; best = { x: u.x, y: u.y }; }
+        }
+        return best ?? start;
+      },
+      rpgRecallTeleport: (heroId, wx, wy) => {
+        const rts = this.rts; if (!rts || !rts.simView.units.has(heroId)) return false;
+        rts.simWorld.setUnitPosition(heroId, wx, wy);
+        return true;
+      },
+      rpgMode: () => ({ multiplayer: this.multiplayerMatch, singlePlayer: !this.multiplayerMatch && !this.replayPlayback, replay: !!this.replayPlayback }),
+      rpgMapKey: () => `${this.mapDisplayName || "map"}:${this.localPlayer}`,
+      rpgCancelArmed: () => { rpgClearArmed(); },
+      rpgRootCard: () => { this.cardPage = "root"; rpgClearArmed(); },
+      rpgPrepareLol: () => rpgPrepareLol(),
+      rpgCombat: (unitId) => {
+        const rts = this.rts, u = rts?.simView.units.get(unitId);
+        if (!rts || !u) return null;
+        return {
+          id: u.id, x: u.x, y: u.y, facing: u.facing,
+          range: u.weapon?.range ?? 0, cooldownLeft: u.cooldownLeft, swingLeft: u.swingLeft,
+          order: String(u.order), targetId: u.targetId ?? null, dead: u.hp <= 0, weapon: !!u.weapon,
+        };
+      },
+      rpgAttack: (unitId, targetId, directional, wx, wy, automatic) => {
+        const rts = this.rts, u = rts?.simView.units.get(unitId);
+        if (!rts || !u || u.hp <= 0) return false;
+        const order = (o: import("../sim/world").QueuedOrder): boolean =>
+          rts.execute(this.localPlayer, { c: "order", unitId, order: o, queued: false });
+        if (targetId !== null) return order({ kind: "attack", targetId, solo: true });
+        if (automatic) return false;
+        if (directional) return order({ kind: "attackmove", x: wx, y: wy });
+        return order({ kind: "attackmove", x: u.x + Math.cos(u.facing) * 64, y: u.y + Math.sin(u.facing) * 64 });
+      },
+      rpgOrder: (unitId, kind) => {
+        const rts = this.rts, u = rts?.simView.units.get(unitId);
+        if (!rts || !u || u.hp <= 0) return false;
+        return rts.execute(this.localPlayer, { c: "order", unitId, order: kind === "stop" ? { kind: "stop" } : { kind: "hold" }, queued: false });
+      },
+      rpgCanHit: (unitId, targetId) => {
+        const rts = this.rts, u = rts?.simView.units.get(unitId), t = rts?.simView.units.get(targetId);
+        if (!rts || !u || !t || u.hp <= 0 || t.hp <= 0 || !u.weapon || u.ethereal || t.invulnerable) return false;
+        if (!rts.simWorld.canAttack(u, t)) return false;
+        return Math.hypot(u.x - t.x, u.y - t.y) - u.radius - t.radius <= u.weapon.range + 1;
+      },
+      rpgCanPursue: (unitId, targetId) => {
+        const rts = this.rts, u = rts?.simView.units.get(unitId), t = rts?.simView.units.get(targetId);
+        if (!rts || !u || !t || u.hp <= 0 || t.hp <= 0 || !u.weapon || u.ethereal || t.invulnerable) return false;
+        return rts.simWorld.canAttack(u, t);
+      },
+      rpgItemInfo: (unitId, slot) => {
+        const rts = this.rts, u = rts?.simView.units.get(unitId), held = u?.inventory[slot];
+        if (!rts || !u || !held) return null;
+        for (const aid of rts.simWorld.itemAbilitiesOf(held)) {
+          const ad = rts.simWorld.itemAbilityDefOf(held.id, aid);
+          if (ad && (ad.target === "unit" || ad.target === "point")) {
+            const lvl = ad.levelData[0];
+            return { target: ad.target, range: lvl?.castRange ?? 0, area: lvl?.area ?? 0 };
+          }
+        }
+        return { target: "none", range: 0, area: 0 };
+      },
+      rpgUseItem: (unitId, slot, targetId, wx, wy) => {
+        const rts = this.rts, u = rts?.simView.units.get(unitId), held = u?.inventory[slot];
+        if (!rts || !u || !held) return false;
+        if (rts.simWorld.itemUseError(unitId, slot, targetId) !== null) return false;
+        const x = targetId ? u.x : wx, y = targetId ? u.y : wy;
+        return rts.execute(this.localPlayer, { c: "useitem", unitId, slot, targetId, x, y });
+      },
+      rpgSwap: (unitId, from, to) => {
+        const rts = this.rts; if (!rts) return false;
+        return rts.execute(this.localPlayer, { c: "swapitem", unitId, from, to });
+      },
+      rpgAutocast: (code) => {
+        const rts = this.rts; if (!rts) return false;
+        rts.toggleAutocast(code); return true;
+      },
+      commandCardNow: () => this.commandCard(),
     });
     this.hud.onSystemButton = (panel) => { if (!this.deadPanels().has(panel)) this.togglePanel(panel); };
     this.consoleUi.mountQuestGlow(); // the strip may have built before there was a HUD to ask
@@ -15432,8 +15803,10 @@ export class MapViewerScene {
    *  exactly the click the Quests button makes, and F9 again shuts it with the click of Done.
    *  (The Escape half of that lives on each panel's own key handler.) Silent when the key was
    *  refused — nothing was pressed and nothing moved. */
-  private togglePanelByKey(panel: ConsolePanel): void {
-    if (this.togglePanel(panel)) playFdfClick();
+  private togglePanelByKey(panel: ConsolePanel): boolean {
+    const toggled = this.togglePanel(panel);
+    if (toggled) playFdfClick();
+    return toggled;
   }
 
   /** Is this panel on screen right now? */
@@ -15775,9 +16148,24 @@ export class MapViewerScene {
     this.stockRevision = model.revision;
     const layout = stockLayout(model, (h) => this.scriptFrames?.rectOf(h) ?? null);
     this.hud?.applyStockLayout(layout);
-    this.consoleUi?.setArtVisible(layout.of("consoleTop").shown, layout.of("consoleBottom").shown);
+    this.stockConsoleTop = layout.of("consoleTop").shown;
+    this.stockConsoleBottom = layout.of("consoleBottom").shown;
+    this.syncConsoleArt();
     this.consoleUi?.setScriptResources(resourceReadouts(model));
     this.leaderboard?.setChrome(layout.of("leaderboardBackdrop").shown, layout.of("leaderboardTitle").shown);
+  }
+
+  /** Hand the console art both the map's own `BlzHideOriginFrames` result and the RPG HUD's
+   *  takeover, so a map that hid the strip keeps it hidden when the RPG HUD lets go. */
+  private syncConsoleArt(): void {
+    this.consoleUi?.setArtVisible(this.stockConsoleTop && !this.rpgConsoleHidden, this.stockConsoleBottom && !this.rpgConsoleHidden);
+  }
+
+  /** MeleeUIRpg.hidesConsole(): true while the RPG HUD replaces the classic console. */
+  private setRpgConsoleHidden(hidden: boolean): void {
+    if (hidden === this.rpgConsoleHidden) return;
+    this.rpgConsoleHidden = hidden;
+    this.syncConsoleArt();
   }
 
   /** The HUD is on screen while the interface (ShowInterface) is. EnableUserUI is the other
@@ -17468,6 +17856,10 @@ export class MapViewerScene {
         // its own Untip says "Right-click to activate auto-casting."
         id: passive ? "noop" : isStance(def) ? `autocast:${ab.code}` : `ability:${pressKey}`,
         altId: passive || !def.autocast ? undefined : `autocast:${ab.code}`,
+        abilityCode: ab.code,
+        castTarget: def.target,
+        castRange: lvl?.castRange ?? 0,
+        castArea: lvl?.area ?? 0,
         icon: this.blpIcon(reversed ? def.unIcon : iconAt(def, ab.level)),
         // The reverse direction has no `Unname` of its own — the row carries one Name — so
         // the title comes from `Untip`, which is where WC3 keeps it ("Up|cffffcc00r|root").
@@ -20674,6 +21066,7 @@ export class MapViewerScene {
    *  `cine-on` still on the body so the menu had no cursor. */
   dispose(): void {
     this.disposed = true;
+    this.rpgConsoleHidden = false;
     this.loadAbort.abort(new Error("The map scene was disposed."));
     setGamepadHost(null); // the pad's match actions die with the match
     setAndroidMatch(null);
