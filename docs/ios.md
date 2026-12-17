@@ -1,12 +1,12 @@
-# KXXY 界面版 iPhone 测试构建
+# KXXY 界面版 iPhone iOS 18+ 构建
 
-本地 0.4.43 Build 23 同步了 Android 的 War3重返战场启动器和 KXXY 0.5.921 操控。最低系统 iOS 26.0。包名为 `OpenWar3-KXXY-0.4.43-ios26.0-build23-unsigned.ipa`，旁边的 `.sha256` 用于核对 IPA 自身的 SHA-256。安装前需自行签名，升级请保留原签名身份和应用标识。
+本指南对应独立维护的 `ios18` 分支，最低系统为 iOS 18.0。CI 构建的未签名 arm64 真机包命名为 `OpenWar3-KXXY-<版本>-ios18.0-kxxy-ui-unsigned.ipa`，同目录 `.sha256` 用于核对 IPA。安装前需自行签名，升级请保留原签名身份和应用标识 `dev.openwar3.kxxy.ios`。
 
-此包沿用 Build 22 的未签名 arm64 可执行文件，更新了显示名、版本和完整的 Safari 生产页面。应用标识仍为 dev.openwar3.kxxy.ios。未重新编译 Swift，未在 iPhone 或模拟器运行。下方 Actions 说明适用于单独的 Xcode 构建。
+工作区原有的 Build 23 包最低要求 iOS 26.0，不能用于 iOS 18；请只用 `ios18` 分支构建的 IPA 验证本版本。该分支沿用 KXXY 启动器、控件和原生 WebKit 壳；实际最低系统兼容性以 Xcode 16.4/iOS 18.5 模拟器及签名后的真机测试为准。
 
 ## 安装和资源
 
-在 Actions 的 **KXXY interface iOS 26 and 27 unsigned build** 下载该次产物。`OpenWar3-KXXY-ios26.0-kxxy-ui-unsigned` 只在 iOS 26 模拟器测试成功后上传；`ahead-of-simulator` 是先保留的真机编译与包体校验产物，不代表模拟器测试通过。两代系统的测试结果分别查看，不把其中一代成功当作两代成功。解开外层 ZIP，保持里面的 IPA 完整，自行签名；不需要向项目提供 Apple 密码或证书。保留相同应用标识和签名身份升级，卸载会删除本地数据。
+在 Actions 的 **KXXY interface iOS 18 and 27 unsigned build** 下载该次产物。`OpenWar3-KXXY-ios18.0-kxxy-ui-unsigned` 只在 iOS 18 模拟器测试成功后上传；`ahead-of-simulator` 是先保留的真机编译与包体校验产物，不代表模拟器测试通过。iOS 18 验证最低支持系统，iOS 27 检查较新系统的兼容性；两项结果分别查看，不能以其中一项成功代替另一项。解开外层 ZIP，保持里面的 IPA 完整，自行签名；不需要向项目提供 Apple 密码或证书。保留相同应用标识和签名身份升级，卸载会删除本地数据。
 
 将玩家自己的完整经典版魔兽目录放入「文件 → 我的 iPhone → War3重返战场」。在中文启动器点本机目录入口，进入含 `War3.mpq`／`War3x.mpq` 的层级再点 Open。系统目录选择仍可用；若系统右上角“打开”不响应，请用本机目录入口。这里只浏览应用 Documents，不能读取其它应用的私有目录。选择完成有检查提示和取消，30 秒超时不保存迟到结果。iCloud 目录需先复制到本机。
 
@@ -40,18 +40,17 @@ Build 23 在桌面 Chromium 的 iOS 桥替身上通过启动器、单人模式�
 
 无游戏文件的回归在 `tools/tests.mjs` 登记：`ios-launcher-test.cjs`、`ios-audio-test.cjs`、`kxxy-ios-defaults-test.mjs`、`ios-touch-controls-test.cjs`，加上安装桥与 IPA 包体校验。包体必须包含 KXXY 启动器、六方案数据与样式、许可证和音频会话代码，防止再次误装上游页面。
 
-整合提交 `a3c2895` 的 [云端验证](https://github.com/438417623wq/openwar3-KXXY/actions/runs/49080547442) 中，iOS 26 真机应用编译和 IPA 校验成功，iOS 26／27 各 16 项原生单元测试通过；目录选择器界面测试尚未全部通过。iOS 26 的无效目录检查实际触发了 30 秒超时，系统目录选择测试遇到辅助功能查询中断；iOS 27 的系统目录选择测试未观察到选择器打开。这些结果仍待排查，不能据此宣称两代模拟器或真机验收通过。
+原 iOS 26/27 维护线整合提交 `a3c2895` 的 [云端验证](https://github.com/438417623wq/openwar3-KXXY/actions/runs/49080547442) 中，iOS 26 真机应用编译和 IPA 校验成功，iOS 26／27 各 16 项原生单元测试通过；目录选择器界面测试尚未全部通过：iOS 26 的无效目录检查触发了 30 秒超时，系统目录选择测试遇到辅助功能查询中断；iOS 27 的系统目录选择测试未观察到选择器打开。这些旧结果不是 iOS 18 兼容性证明；`ios18` 分支的模拟器和真机验证应以本分支对应的 Actions 与签名后实机测试为准。
 
 ## 构建
 
-macOS + Xcode 26／27：
-
+macOS + Xcode 16.4（iOS 18.5 SDK/runtime）或 Xcode 27.x：
 ```sh
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm dist:ios --test
 ```
 
-Windows 可以校验包体：`node tools/release-ios.mjs --verify <IPA路径>`，需系统 `tar.exe`。工作流可在 `build/ios-kxxy` 和整合分支 `build/mobile-0432` 构建，也可手动触发；整合源码同步到 `main`。不发布 Release，不上传签名材料。两代系统独立运行模拟器测试，只有 26 作业生成最低 26.0 的真机包。产物保留 14 天。
+Windows 可以校验包体：`node tools/release-ios.mjs --verify <IPA路径>`，需系统 `tar.exe`。`.github/workflows/ios-build.yml` 只在 `ios18` 分支自动构建，也可手动触发；Xcode 16.4 作业在 iOS 18.5 模拟器测试并生成最低 iOS 18.0 的真机包，Xcode 27.2 作业验证较新系统。不发布 Release，不上传签名材料。Actions 产物保留 14 天。
 
 WKWebView、`dist/` 和 `/_ow3install` 在同一受保护回环服务中。MPQ 只按 offset／length，CASC 按精确闭区间读取。保留取消、权限和路径边界，不将资源服务开放到局域网。构建不包含 Blizzard 游戏资产，游戏只读取玩家本机授权目录。

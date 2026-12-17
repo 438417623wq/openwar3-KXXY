@@ -1,8 +1,8 @@
-name: KXXY interface iOS 26 and 27 unsigned build
+name: KXXY interface iOS 18 and 27 unsigned build
 
 on:
   push:
-    branches: [build/ios-kxxy, build/mobile-0432]
+    branches: [ios18]
   workflow_dispatch:
 
 permissions:
@@ -11,20 +11,20 @@ permissions:
 jobs:
   ios:
     name: iOS ${{ matrix.ios }} — ${{ matrix.phone }}
-    # Queue retests of the same OS without making iOS 27 wait for the iOS 26 job.
+    # Queue retests of the same OS without making iOS 27 wait for iOS 18.
     concurrency:
       group: ios-${{ matrix.ios }}-${{ github.ref }}
       cancel-in-progress: false
-    # Each runner has the Xcode for its OS. Only the 26 job makes a phone binary:
-    # the same IPA keeps that deployment floor when installed on 27.
+    # Each runner has the Xcode for its OS. The 18 job makes the phone binary;
+    # that IPA keeps its deployment floor when installed on newer iOS releases.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - ios: '26'
+          - ios: '18'
             phone: iPhone 16
             runner: macos-15-intel
-            xcode: Xcode_26.0.1.app
+            xcode: Xcode_16.4.app
           - ios: '27'
             phone: iPhone 15
             runner: xcode-27
@@ -64,12 +64,12 @@ jobs:
           set -o pipefail
           node tools/release-ios.mjs --ci-stage web 2>&1 | tee "$RUNNER_TEMP/ios-web.log"
       - name: Compile the arm64 iPhone application
-        if: matrix.ios == '26'
+        if: matrix.ios == '18'
         run: |
           set -o pipefail
           node tools/release-ios.mjs --ci-stage device 2>&1 | tee "$RUNNER_TEMP/ios-device.log"
       - name: Package and verify the iPhone application
-        if: matrix.ios == '26'
+        if: matrix.ios == '18'
         run: |
           set -o pipefail
           node tools/release-ios.mjs --ci-stage package 2>&1 | tee "$RUNNER_TEMP/ios-package.log"
@@ -77,12 +77,12 @@ jobs:
       # the KXXY interface, with the simulator tests still ahead of it. The artifact below is the
       # one to install; it is uploaded only once those have passed.
       - name: Keep the device build ahead of the simulator run
-        if: matrix.ios == '26'
+        if: matrix.ios == '18'
         run: |
           set -euo pipefail
           trial="$RUNNER_TEMP/ow3-kxxy-ui-ahead-of-simulator"
           mkdir "$trial"
-          for ipa in release/*-ios26.0-kxxy-ui-unsigned.ipa; do
+          for ipa in release/*-ios18.0-kxxy-ui-unsigned.ipa; do
             name="$(basename "$ipa" -unsigned.ipa)-ahead-of-simulator-unsigned.ipa"
             cp "$ipa" "$trial/$name"
             read -r sha _ < "$ipa.sha256"
@@ -91,10 +91,10 @@ jobs:
             printf '::notice title=Device build ahead of the simulator run::%s  %s (KXXY interface verified in the package; simulator tests not yet run)\n' "$sha" "$name"
           done
       - id: trial
-        if: matrix.ios == '26'
+        if: matrix.ios == '18'
         uses: actions/upload-artifact@v4
         with:
-          name: OpenWar3-KXXY-ios26.0-kxxy-ui-ahead-of-simulator-unsigned
+          name: OpenWar3-KXXY-ios18.0-kxxy-ui-ahead-of-simulator-unsigned
           path: ${{ runner.temp }}/ow3-kxxy-ui-ahead-of-simulator/
           if-no-files-found: error
           retention-days: 14
@@ -119,18 +119,18 @@ jobs:
           logs=("$RUNNER_TEMP"/ios-*.log)
           if (( ${#logs[@]} )); then node tools/ios-build-errors.mjs "${logs[@]}"; fi
       - id: artifact
-        if: matrix.ios == '26'
+        if: matrix.ios == '18'
         uses: actions/upload-artifact@v4
         with:
-          name: OpenWar3-KXXY-ios26.0-kxxy-ui-unsigned
+          name: OpenWar3-KXXY-ios18.0-kxxy-ui-unsigned
           path: |
-            release/OpenWar3-KXXY-*-ios26.0-kxxy-ui-unsigned.ipa
-            release/OpenWar3-KXXY-*-ios26.0-kxxy-ui-unsigned.ipa.sha256
+            release/OpenWar3-KXXY-*-ios18.0-kxxy-ui-unsigned.ipa
+            release/OpenWar3-KXXY-*-ios18.0-kxxy-ui-unsigned.ipa.sha256
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
       - name: Report the verified download
-        if: matrix.ios == '26'
+        if: matrix.ios == '18'
         env:
           ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
         run: |

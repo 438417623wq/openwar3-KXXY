@@ -16,7 +16,7 @@ const bundleIds = new Set([...readFileSync(join(project, 'project.pbxproj'), 'ut
   .matchAll(/\bPRODUCT_BUNDLE_IDENTIFIER\s*=\s*([\w.-]+);\s*PRODUCT_NAME\s*=\s*OpenWar3\s*;/g)].map(match => match[1]));
 if (bundleIds.size !== 1) throw new Error('Expected one OpenWar3 bundle identifier in the Xcode project');
 const [bundleId] = bundleIds;
-const iosTarget = '26.0'; // The deployment floor, not the SDK or the newest tested OS.
+const iosTarget = '18.0'; // The deployment floor, not the SDK or the newest tested OS.
 const [major, minor] = iosTarget.split('.').map(Number);
 const minOS = (major << 16) | (minor << 8); // mach-o/loader.h: xxxx.yy.zz
 const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, stdio: 'inherit' });
@@ -220,7 +220,7 @@ function testPhone() {
   const sdkMajor = sdk.split('.')[0];
   const testOS = process.env.OW3_TEST_IOS_MAJOR ?? sdkMajor;
   const phone = process.env.OW3_TEST_IPHONE ?? 'iPhone 16';
-  if (!['26', '27'].includes(testOS) || sdkMajor !== testOS) throw new Error(`iOS ${testOS} simulator tests need the matching SDK (found ${sdk})`);
+  if (!['18', '27'].includes(testOS) || sdkMajor !== testOS) throw new Error(`iOS ${testOS} simulator tests need the matching SDK (found ${sdk})`);
   if (!['iPhone 15', 'iPhone 16'].includes(phone)) throw new Error('Use iPhone 15 or iPhone 16 for this compatibility test');
 
   const shown = spawnSync('xcodebuild', [...xcode, '-sdk', 'iphonesimulator', '-showdestinations'], { encoding: 'utf8' });
@@ -259,7 +259,7 @@ function testSummary(result) {
 }
 
 export function bootTestPhone(id, created, invoke = spawnSync) {
-  // Fresh iOS 26 runtimes on the Intel runner spend several minutes in LaunchServices migration
+  // Fresh iOS runtimes on the Intel runner can spend several minutes in LaunchServices migration
   // (Actions #16). Let that migration finish rather than erasing its progress after two minutes.
   const boot = () => invoke('xcrun', ['simctl', 'bootstatus', id, '-b'], { stdio: 'inherit', timeout: 600000, killSignal: 'SIGKILL' });
   let result = boot();

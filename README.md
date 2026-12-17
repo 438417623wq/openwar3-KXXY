@@ -31,7 +31,7 @@ For this fork's **KXXY Android app**, build instructions and the six control sch
 [the Android guide](docs/android.md#kxxy-apk-this-fork). The integrated 0.4.32 source includes map
 list refresh after adding, replacing or deleting maps, bounded loading checks and failure recovery.
 
-For the **KXXY iPhone test build** (iOS 26.0 and later), personal signing, local game folders,
+For the **KXXY iPhone iOS 18+ build** (maintained on the separate `ios18` branch), personal signing, local game folders,
 the six control schemes and audio recovery, see [the iOS guide](docs/ios.md). Simulator and device
 validation are reported separately there.
 

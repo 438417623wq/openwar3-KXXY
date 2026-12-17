@@ -8,16 +8,16 @@ import { checkContents, checkDeviceExecutable, checkInfoPlist, checkKxxyContents
 
 // Both iPhone and Apple Silicon Simulator builds have the same CPU type.
 const bin = Buffer.alloc(80);
-for (const [at, n] of [[0, 0xfeedfacf], [4, 0x0100000c], [12, 2], [16, 2], [20, 48], [32, 0x32], [36, 24], [40, 2], [44, 0x001a0000], [48, 0x001a0000], [56, 0x80000028], [60, 24]]) bin.writeUInt32LE(n, at);
+for (const [at, n] of [[0, 0xfeedfacf], [4, 0x0100000c], [12, 2], [16, 2], [20, 48], [32, 0x32], [36, 24], [40, 2], [44, 0x00120000], [48, 0x00120000], [56, 0x80000028], [60, 24]]) bin.writeUInt32LE(n, at);
 checkDeviceExecutable(bin);
 bin.writeUInt32LE(0x001b0000, 48); // A newer SDK is fine as long as minos still covers both generations.
 checkDeviceExecutable(bin);
 bin.writeUInt32LE(0x001b0000, 44);
-assert.throws(() => checkDeviceExecutable(bin), /target iOS 26\.0/);
-bin.writeUInt32LE(0x001a0000, 44);
+assert.throws(() => checkDeviceExecutable(bin), /target iOS 18\.0/);
+bin.writeUInt32LE(0x00120000, 44);
+bin.writeUInt32LE(0x00110000, 48);
+assert.throws(() => checkDeviceExecutable(bin), /SDK older than iOS 18\.0/);
 bin.writeUInt32LE(0x00120000, 48);
-assert.throws(() => checkDeviceExecutable(bin), /SDK older than iOS 26\.0/);
-bin.writeUInt32LE(0x001a0000, 48);
 bin.writeUInt32LE(7, 40);
 assert.throws(() => checkDeviceExecutable(bin), /iPhone device/);
 assert.throws(() => checkDeviceExecutable(bin.subarray(0, 64)), /Truncated/);
@@ -39,14 +39,14 @@ const plist = readFileSync(new URL('../ios/OpenWar3/Info.plist', import.meta.url
   .replaceAll('$(PRODUCT_MODULE_NAME)', 'OpenWar3')
   .replace('<dict>', `<dict>
     <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
-    <key>MinimumOSVersion</key><string>26.0</string>
+    <key>MinimumOSVersion</key><string>18.0</string>
     <key>UIDeviceFamily</key><array><integer>1</integer></array>
     <key>DTPlatformName</key><string>iphoneos</string>
-    <key>DTSDKName</key><string>iphoneos26.0</string>`);
+    <key>DTSDKName</key><string>iphoneos18.0</string>`);
 const field = (key, value) => plist.replace(new RegExp(`(<key>${key}</key>\\s*<string>)[^<]*`), (_, start) => start + value);
 const checkPlist = xml => checkInfoPlist(Buffer.from(xml));
 checkPlist(plist);
-checkPlist(field('MinimumOSVersion', '26.0.0'));
+checkPlist(field('MinimumOSVersion', '18.0.0'));
 checkPlist(plist.replaceAll('\n', '\r\n'));
 checkPlist(field('CFBundleDisplayName', 'OpenWar3 &amp; KXXY'));
 const badPlists = [
@@ -55,7 +55,7 @@ const badPlists = [
   [field('CFBundleExecutable', 'Other'), /CFBundleExecutable/],
   [plist.replace('<string>iPhoneOS</string>', '<string>iPhoneSimulator</string>'), /iPhoneOS/],
   [plist.replace('<array><string>iPhoneOS</string></array>', '<string>iPhoneOS</string>'), /iPhoneOS/],
-  ...['25.0', '27.0', '26.0.1', '26', '26.0 '].map(os => [field('MinimumOSVersion', os), /MinimumOSVersion/]),
+  ...['17.0', '19.0', '18.0.1', '18', '18.0 '].map(os => [field('MinimumOSVersion', os), /MinimumOSVersion/]),
 ];
 for (const [xml, error] of badPlists) assert.throws(() => checkPlist(xml), error);
 for (const key of ['CFBundleShortVersionString', 'CFBundleIdentifier', 'CFBundleExecutable', 'MinimumOSVersion']) {
@@ -186,27 +186,27 @@ import { buildErrorAnnotations } from './ios-build-errors.mjs';
 import { bootTestPhone, matchingRuntime, selectSimulator, simulatorPhoneType } from './release-ios.mjs';
 
 const runtime = (version, isAvailable = true) => ({ identifier: `com.apple.CoreSimulator.SimRuntime.iOS-${version.replaceAll('.', '-')}`, version, isAvailable });
-const runtimes = [runtime('27.2'), runtime('26.0.2'), runtime('26.0.1'), runtime('26.2', false)];
-assert.equal(matchingRuntime(runtimes, '26.0.1').version, '26.0.1');
-assert.equal(matchingRuntime(runtimes, '26.0').version, '26.0.2');
+const runtimes = [runtime('27.2'), runtime('18.6'), runtime('18.5'), runtime('18.7', false)];
+assert.equal(matchingRuntime(runtimes, '18.5').version, '18.5');
+assert.equal(matchingRuntime(runtimes, '18.0').version, '18.6');
 assert.equal(matchingRuntime(runtimes, '27.0').version, '27.2');
-assert.equal(matchingRuntime(runtimes, '18.5'), undefined);
+assert.equal(matchingRuntime(runtimes, '26.0'), undefined);
 assert.equal(matchingRuntime([{ identifier: 'com.apple.CoreSimulator.SimRuntime.tvOS-26-0', version: '26.0', isAvailable: true }], '26.0'), undefined);
 
 const phone = 'aaaaaaaa-0000-0000-0000-000000000001', other = 'bbbbbbbb-0000-0000-0000-000000000002';
-const ios26 = 'com.apple.CoreSimulator.SimRuntime.iOS-26-0';
+const ios18 = 'com.apple.CoreSimulator.SimRuntime.iOS-18-5';
 const ios27 = 'com.apple.CoreSimulator.SimRuntime.iOS-27-2';
 const sim = {
-  [ios26]: [{ name: 'iPhone 16', udid: phone, isAvailable: true, state: 'Shutdown' }],
+  [ios18]: [{ name: 'iPhone 16', udid: phone, isAvailable: true, state: 'Shutdown' }],
   [ios27]: [{ name: 'iPhone 15', udid: other, isAvailable: true, state: 'Booted' }],
 };
-const dest26 = `{ platform:iOS Simulator, id:${phone}, name:iPhone 16 }`;
+const dest18 = `{ platform:iOS Simulator, id:${phone}, name:iPhone 16 }`;
 const dest27 = `{ platform:iOS Simulator, id:${other}, name:iPhone 15 }`;
-const destinations = `Available destinations for the "OpenWar3" scheme:\n${dest26}\n${dest27}`;
-assert.deepEqual(selectSimulator(sim, destinations, '26.0', 'iPhone 16'), { id: phone, runtime: ios26 });
+const destinations = `Available destinations for the "OpenWar3" scheme:\n${dest18}\n${dest27}`;
+assert.deepEqual(selectSimulator(sim, destinations, '18.5', 'iPhone 16'), { id: phone, runtime: ios18 });
 assert.deepEqual(selectSimulator(sim, destinations, '27.2', 'iPhone 15'), { id: other, runtime: ios27 });
-assert.throws(() => selectSimulator(sim, destinations, '26.0', 'iPhone 15'), /no eligible iPhone Simulator/);
-assert.throws(() => selectSimulator(sim, `${dest26}\nIneligible destinations:\n${dest27}`, '27.2', 'iPhone 15'), /no eligible iPhone Simulator/);
+assert.throws(() => selectSimulator(sim, destinations, '18.5', 'iPhone 15'), /no eligible iPhone Simulator/);
+assert.throws(() => selectSimulator(sim, `${dest18}\nIneligible destinations:\n${dest27}`, '27.2', 'iPhone 15'), /no eligible iPhone Simulator/);
 
 const model15 = { name: 'iPhone 15', identifier: 'phone15' };
 const model16 = { name: 'iPhone 16', identifier: 'phone16' };
