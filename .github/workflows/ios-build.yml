@@ -23,7 +23,7 @@ jobs:
         include:
           - ios: '18'
             phone: iPhone 16
-            runner: macos-15-intel
+            runner: macos-15
             xcode: Xcode_16.4.app
           - ios: '27'
             phone: iPhone 15
