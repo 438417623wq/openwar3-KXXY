@@ -50,15 +50,15 @@ jobs:
       - name: Test the install contract, the launcher, the sound and the controls without game files
         run: |
           pnpm exec tsc -p tools/tsconfig.casc.json
-          node tools/ios-install-bridge-test.cjs
-          node tools/ios-gate-test.cjs
-          node tools/ios-touch-controls-test.cjs
-          node tools/map-refresh-test.mjs
-          node tools/ios-ipa-test.mjs
+          node tools/tests/ios-install-bridge-test.cjs
+          node tools/tests/ios-gate-test.cjs
+          node tools/tests/ios-touch-controls-test.cjs
+          node tools/tests/map-refresh-test.mjs
+          node tools/tests/ios-ipa-test.mjs
           # The KXXY launcher on the APK's page, the defaults generated from the APK's control sources, the sound path.
-          node tools/ios-launcher-test.cjs
-          node tools/kxxy-ios-defaults-test.mjs
-          node tools/ios-audio-test.cjs
+          node tools/tests/ios-launcher-test.cjs
+          node tools/tests/kxxy-ios-defaults-test.mjs
+          node tools/tests/ios-audio-test.cjs
       - name: Build the game for WebKit
         run: |
           set -o pipefail

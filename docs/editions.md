@@ -83,7 +83,7 @@ damage table those classes are read against changes with them. A Footman is Medi
 Chaos and Heavy on the expansion; a Raider is Light/0 against Medium/1; a Wind Rider goes the
 other way, Heavy against Light; a Knight hits for 19+2d5 against 28+2d5. Read the wrong set and
 nothing breaks — every fight is just quietly balanced for the other game.
-`tools/sim-edition-data-test.cjs` pins the whole chain against the install: the overlay itself
+`tools/tests/sim-edition-data-test.cjs` pins the whole chain against the install: the overlay itself
 (including the twin of `UI\FrameDef\InfoPanelStrings.fdf`, which is filed under a DIFFERENT
 spelling of the folder — `Melee_V0\UI\Framedef\` — so the lookup has to fold case), the rows
 `loadUnitRegistry` builds out of it, and the `damageMultiplier` those rows are graded by.
@@ -246,12 +246,12 @@ reads as the expansion.
 ### 7. The melee AIs
 
 The classic computer plays EACH edition's own scripts: on Reign of Chaos a seat runs
-`Melee_V0\Scripts\*.ai`, ported function for function in `src/ai/roc/` (picked by `isRoc()` in
-`MeleeAi.add`), and on The Frozen Throne the expansion's `Scripts\*.ai` (`src/ai/*.ts`). The two
+`Melee_V0\Scripts\*.ai`, which the overlay serves at the live path, and on The Frozen Throne the
+expansion's `Scripts\*.ai`. Both are run out of the install (`src/ai/scriptAi.ts`). The two
 are different strategies on the SAME common.ai — the install has no `Melee_V0\Scripts\common.ai`
 — so they share the captain and the build loop; docs/melee-ai.md "Reign of Chaos" lists how they
 differ. Both still drop any build row whose id the loaded tech tree does not make
-(`AiPlayer.makeable`) and draw their heroes from three (`pickMeleeHero`, common.ai's own
+(`AiPlayer.makeable`) and draw their heroes from three (`PickMeleeHero`, common.ai's own
 `VersionCompatible` branch). Computer+ has no RoC script to follow: it runs every race table
 through `tableForEdition` (`src/ai/plus/races.ts`), which removes what the tech tree lacks and
 moves units whose RoC `Requires` put them a tier later.

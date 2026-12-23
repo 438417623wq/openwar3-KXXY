@@ -7,8 +7,8 @@ import type { PlusRaceTable, PlusStrategy, PowerSpike } from "./races";
 
 // Computer+ — the build plan (issue #124).
 //
-// ONE routine for all four races. Where the classic AI has four transcribed Blizzard scripts
-// (src/ai/human.ts and siblings), Computer+ has this and four tables (plus/races.ts), because
+// ONE routine for all four races. Where the classic AI has four Blizzard scripts
+// (`Scripts\human.ai` and siblings), Computer+ has this and four tables (plus/races.ts), because
 // a melee opening is the same game in four vocabularies: keep the workers coming, stay ahead
 // of your food, get a hero out, get an army out, tech, upgrade, expand.
 //
@@ -167,7 +167,7 @@ function tierUpOverdue(c: PlusCtx): boolean {
  *
  * It holds at `TIER2_ARMY` and not at nothing, because those two numbers are one number said
  * twice: the army the plan insists on HAVING before it techs is exactly the army it is content
- * to hold WHILE it techs. Measured over ten headless minutes (tools/ai-plus-ladder-test.cjs),
+ * to hold WHILE it techs. Measured over ten headless minutes (tools/tests/ai-plus-ladder-test.cjs),
  * every race reached its second tier sooner and none of them fielded a smaller army at ten
  * minutes for it — the Keep landing earlier pays the soldiers back with interest:
  *
@@ -309,7 +309,7 @@ const TOWER_CLOCK = 480;
  * building trains one thing at a time (`AiPlayer.trainUnits`), so a single Barracks turns into
  * at most a Grunt every thirty seconds however rich the player is; "get a big army, then buy a
  * second Barracks" therefore says "buy a second Barracks once you no longer need one".
- * Measured headless (tools/ai-plus-ladder-test.cjs): a Normal computer of every race reached
+ * Measured headless (tools/tests/ai-plus-ladder-test.cjs): a Normal computer of every race reached
  * ten minutes with FIVE TO SEVEN THOUSAND unspent gold and six food of soldiers, which is the
  * developer's "stuck not building an initial army" exactly.
  *
@@ -513,7 +513,7 @@ export function buildPlan(c: PlusCtx): void {
   // fifteen and blocks everything under it while the AI saves"). It was stated there and
   // implemented one screen lower, inside `techBuildings`, which sits below `tierUpDue` — so from
   // `TIER2_CLOCK` onward the smith was in fact bought AFTER the hall. Measured on the razed-base
-  // fixture (tools/ai-plus-ladder-test.cjs), where the two orders are told apart: a razed
+  // fixture (tools/tests/ai-plus-ladder-test.cjs), where the two orders are told apart: a razed
   // Graveyard — the building the undead's fiends, its Gargoyles and every one of its armour and
   // attack upgrades come out of — was queued behind a Tomb of Relics and a Halls of the Dead and
   // took over five minutes to come back.
@@ -845,7 +845,7 @@ function extraHeroes(c: PlusCtx): void {
     // a 425-gold reservation that could never be spent, taken off every row beneath it — the
     // whole army among them — for as long as the hall was not up. A build that holds its tier-up
     // back on purpose (`PlusStrategy.tier2Clock`, the Head Hunter rush) held its army flat for
-    // the minute before its Stronghold for exactly that (tools/ai-plus-ladder-test.cjs).
+    // the minute before its Stronghold for exactly that (tools/tests/ai-plus-ladder-test.cjs).
     if (c.tier < 2 && profile.heroes >= 2 && armyFood >= HERO2_ARMY && (ai.heroLegal?.(ai.heroId2) ?? true)) {
       ai.setBuildUnit(1, ai.heroId2);
     }
@@ -879,7 +879,7 @@ function extraHeroes(c: PlusCtx): void {
  * WHERE it sits is the whole of whether it happens. Above the expansion measured as no change
  * at all, and above the Castle, the tech and the upgrades still left it a minute or two behind
  * the Keep — and three INSANE builds never asked for it inside ten minutes
- * (tools/ai-plus-ladder-test.cjs, `hero2@`). A row does not have to be UNREACHED to be
+ * (tools/tests/ai-plus-ladder-test.cjs, `hero2@`). A row does not have to be UNREACHED to be
  * unaffordable: the loop spends a RUNNING budget, so every row above it took the gold — and,
  * for the undead, the hundred LUMBER — before the hero row was read. The Arcane Sanctum
  * (`supportBuildings`) and the unit-ability research (`abilityUpgrades`) were those rows. So it
@@ -2258,7 +2258,7 @@ function expand(c: PlusCtx, early = false): void {
   // WHAT AN EXPANSION *IS* is not the same building for all four races, and `undead.ai` says so
   // in as many words: every one of its four expansion sites reads
   // `ai.basicExpansion(mines < N, UNDEAD_MINE)` — the Haunted Gold Mine, never the Necropolis
-  // (undead.ai 179/215/302/322, ported in src/ai/undead.ts). It is the right reading of the
+  // (undead.ai 179/215/302/322). It is the right reading of the
   // race too: an Acolyte kneels in a ring that only the haunt creates, so a Necropolis founded
   // beside a bare rock is a second base with no income at all (docs/undead.md). Founding the
   // town with the mine also settles the ORDER for free — `nextExpansion` registers the town at

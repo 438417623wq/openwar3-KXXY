@@ -2,13 +2,13 @@ import { AI_SCRIPT_RACES } from "../ai";
 import type { PlayableRace } from "../data/races";
 
 // WHICH AI a computer seat gets — the decision `RtsController.startMeleeAIFor` acts on, kept here
-// as two pure functions so it can be pinned headlessly (tools/ai-seating-test.cjs) without the
+// as two pure functions so it can be pinned headlessly (tools/tests/ai-seating-test.cjs) without the
 // controller, which needs a renderer to construct.
 //
 // Three AIs can sit behind a computer (docs/melee-ai.md, docs/computer-plus.md):
 //   • a SCRIPT — any file that is not one of the four race files: a map's own `.ai`
 //     ((4)Monolith's creeps) or a campaign chapter's (`h02_red.ai`), RUN by src/ai/scriptAi.ts;
-//   • Blizzard's MELEE AI — the four race files, ported (src/ai/);
+//   • Blizzard's MELEE AI — the four race files, run out of the install by the same scriptAi.ts;
 //   • COMPUTER+ — ours, a melee player end to end, chosen per seat in the lobby's Advanced Options.
 //
 // Computer+ is refused in two places, and each refusal hands the seat Blizzard's own AI: on a

@@ -278,10 +278,31 @@ export function blankItemDef(id: string): ItemDef {
     id, name: id, description: "", summary: "", icon: LATER_ITEM_ART[id] ?? "", tip: "", hotkey: "", buttonX: 0, buttonY: 0,
     model: itemModel(""), scale: 1, gold: 0, lumber: 0, level: 0, classType: "Miscellaneous", abilities: [],
     charges: 0, cooldownGroup: "", ignoreCooldown: false, usable: false, perishable: false, powerup: false,
-    droppable: true, dropOnDeath: false, sellable: false, pawnable: false, pickRandom: false, maxHp: 75, stockMax: 0,
-    stockRegen: 0, stockStart: 0, stackMax: 0,
+    droppable: true, dropOnDeath: false, sellable: false, pawnable: false, pickRandom: false, maxHp: 75,
+    ...(LATER_ITEM_STOCK[id] ?? { stockMax: 0, stockRegen: 0, stockStart: 0 }), stackMax: 0,
   };
 }
+
+/**
+ * The SHELF of every item 1.31–2.0.4 added — `Units\ItemData.slk` `stockMax` / `stockRegen` /
+ * `stockStart` as 2.0.4's table files them (the community copy patch-checkpoints.mjs pins; 3.0.1's
+ * agrees), the three numbers a map that stocks one almost never restates. The blank row read them
+ * as 0, and a `stockRegen` of 0 is a ware that is back the instant it is taken (`ShopStock.
+ * unlimited`): Test of Balance stocks its Acorn (`sxpl`, 1 of 1, 120 s like the Cheese) and it
+ * sold for ever while the Cheese beside it went out of stock (the developer, 2026-12-16).
+ */
+export const LATER_ITEM_STOCK: Readonly<Record<string, { stockMax: number; stockRegen: number; stockStart: number }>> = {
+  war2: { stockMax: 1, stockRegen: 120, stockStart: 0 },
+  fgbd: { stockMax: 1, stockRegen: 120, stockStart: 0 },
+  engr: { stockMax: 1, stockRegen: 120, stockStart: 0 },
+  iotw: { stockMax: 1, stockRegen: 120, stockStart: 0 },
+  pdi2: { stockMax: 1, stockRegen: 120, stockStart: 440 },
+  scav: { stockMax: 1, stockRegen: 120, stockStart: 0 },
+  ritd: { stockMax: 1, stockRegen: 75, stockStart: 0 },
+  sxpl: { stockMax: 1, stockRegen: 120, stockStart: 0 },
+  vpur: { stockMax: 1, stockRegen: 120, stockStart: 0 },
+  ofr2: { stockMax: 1, stockRegen: 120, stockStart: 0 },
+};
 
 /**
  * The icon of every item 1.31–2.0.4 ADDED, by id — `Units\ItemFunc.txt` `Art` as the chain's
@@ -290,7 +311,7 @@ export function blankItemDef(id: string): ItemDef {
  * restates, so the blank row above drew an empty slot for it (Test of Balance's Acorn, `sxpl`).
  * Nine of the ten name art 1.30.4 ALREADY SHIPS — the later game reused its own icons — and the
  * tenth, the Ritual Dagger's, is our own drawn one (src/patches/art/), served on every map.
- * tools/sim-map-tables-test.cjs holds every path to a file this install can open.
+ * tools/tests/sim-map-tables-test.cjs holds every path to a file this install can open.
  */
 export const LATER_ITEM_ART: Readonly<Record<string, string>> = {
   war2: "ReplaceableTextures\\CommandButtons\\BTNDrum.blp",

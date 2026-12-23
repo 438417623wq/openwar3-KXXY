@@ -38,7 +38,23 @@ export interface TargetKind {
   resistant?: boolean;
   /** UnitBalance `type` "Sapper" — refused by a `nonsapper` row (issue #362). */
   sapper?: boolean;
+  /** A DESTRUCTIBLE's own `targType` (`debris`, `wall`, …; SimUnit.targetKey) — "" on a unit. */
+  targetKey?: string;
 }
+
+/** What an order aimed at a thing of this target KIND (`targetKeyOf`) says when no
+ *  weapon or ability may strike that kind — `Units\CommandStrings.txt` [Errors], one line per kind. */
+export const ATTACK_KIND_ERRORS: Readonly<Record<string, string>> = {
+  air: "Noair", // "Unable to target air units."
+  ground: "Noground", // "Unable to target ground units."
+  structure: "Nostructure", // "Unable to target buildings."
+  ward: "Noward", // "Unable to target wards."
+  debris: "Nodebris", // "Unable to target debris."
+  wall: "Nowall", // "Unable to target walls."
+  bridge: "Nobridge", // "Unable to target bridges."
+  tree: "Notree", // "Unable to target trees."
+  item: "Noitem", // "Unable to target items."
+};
 
 /**
  * WHY this ability may not strike this KIND of unit — a `commandstrings.txt` [Errors] key
@@ -61,7 +77,13 @@ export function targsKindError(target: TargetKind, flags: readonly string[] = []
   if (!bothHero && F.has("hero") && !heroLike) return "Targethero";
   // "organic" is the absence of the two inorganic kinds — WC3 has no organic flag on the
   // unit, it has `mechanical` in UnitData and buildings, and everything else is flesh.
-  if (F.has("organic") && (target.mechanical || target.building)) return "Notmechanical"; // "Must target organic units."
+  //
+  // `organic,mechanical` is a PAIR like `hero,nonhero` — "flesh and machines" — and then it
+  // restricts nothing; the structure question below still decides a building. Warcraft: the
+  // Beginning's brazier puzzle aims its Freezing Bolt (`A63G`, `allies,enemy,ground,mechanical,
+  // neutral,organic,structure`) at three braziers the map made BUILDINGS (`ubdg`), and read as a
+  // bare `organic` every bolt was refused with "Must target organic units."
+  if (F.has("organic") && !F.has("mechanical") && (target.mechanical || target.building)) return "Notmechanical"; // "Must target organic units."
   // What the target IS — the same air/structure/ground classification weaponVs() applies to
   // Targets Allowed, and for the same reason: a building is NOT "ground" (see the
   // Chimaera/Mortar Team note there). Spells read the identical flags, so the rule is
@@ -92,6 +114,11 @@ export function targsKindError(target: TargetKind, flags: readonly string[] = []
   // [targetList] 14 = nonsapper, and 18 = `sapper` its pair, which restricts nothing with it.)
   if (F.has("nonsapper") && !F.has("sapper") && target.sapper) return "Notsapper";
   if (F.has("air") || F.has("ground") || F.has("structure")) {
+    // A DESTRUCTIBLE is its own class and never a "structure", though its sim body is a building
+    // (rts.ts addDestructible). The rows that break crates and gates SAY so — Stampede, Flame
+    // Strike, Earthquake, Bladestorm and Inferno all list `debris` beside `structure` — and
+    // Starfall (`air,ground,structure,enemy,neutral`) and Death and Decay do not.
+    if (target.targetKey) return F.has(target.targetKey) ? null : ATTACK_KIND_ERRORS[target.targetKey] ?? "Nostructure";
     const kind = target.building ? "structure" : target.flying ? "air" : "ground";
     if (!F.has(kind)) return kind === "air" ? "Noair" : kind === "structure" ? "Nostructure" : "Noground";
   }

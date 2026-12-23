@@ -28,7 +28,7 @@ public final class MainActivity extends Activity {
     private InstallStore store;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private volatile boolean busy, ready, scanning;
-    private volatile String progress = "", error = "", stateJson = "{}";
+    private volatile String progress = "", error = "", stateJson = "{}", pendingPickMode = "saf";
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -126,14 +126,22 @@ public final class MainActivity extends Activity {
                     .put("browserRunning", BrowserGameService.running).put("progress", progress).put("error", error).toString(); }
             catch (JSONException e) { return "{}"; }
         }
-        @JavascriptInterface public void pickFolder() { runOnUiThread(() -> {
+        @JavascriptInterface public void pickFolder() { pickFolderMode("saf"); }
+        @JavascriptInterface public void pickFolderMode(String mode) { runOnUiThread(() -> {
             if (busy || BrowserGameService.running) return;
+            pendingPickMode = "copy".equals(mode) ? "copy" : "saf";
             error = "";
             startActivityForResult(InstallStore.picker(), 11);
         }); }
+        @JavascriptInterface public void useSaf() { runOnUiThread(() -> {
+            if (busy || BrowserGameService.running) return;
+            error = "";
+            io.execute(() -> { if (store.useSaf()) refresh(); else { error = "已授权目录不可用，请重新选择目录挂载。"; refresh(); } });
+        }); }
         @JavascriptInterface public void useManaged() { runOnUiThread(() -> {
             if (busy || BrowserGameService.running) return;
-            io.execute(() -> { if (ManagedInstall.valid(store.managed())) { store.remember(null); refresh(); } });
+            error = "";
+            io.execute(() -> { if (store.useManaged()) refresh(); else { error = "未找到可用的本地 MPQ 副本。"; refresh(); } });
         }); }
         @JavascriptInterface public void importMaps() { runOnUiThread(() -> {
             if (busy || BrowserGameService.running || !ready) return;
@@ -146,9 +154,10 @@ public final class MainActivity extends Activity {
         try {
             store.rescan();
             ready = store.ready();
-            JSONObject s = store.manifest();
-            stateJson = s.put("ready", ready).put("folder", store.description()).put("saf", store.tree() != null)
-                .put("canUseManaged", store.tree() != null && ManagedInstall.valid(store.managed())).toString();
+            JSONObject s = ready ? store.manifest() : new JSONObject();
+            stateJson = s.put("ready", ready).put("folder", ready ? store.description() : "").put("saf", store.tree() != null)
+                .put("canUseSaf", store.hasSafTree()).put("safFolder", store.safDescription())
+                .put("canUseManaged", store.hasManaged()).toString();
         } catch (Exception e) { ready = false; stateJson = "{}"; error = e.getMessage(); }
         finally { scanning = false; }
     }
@@ -157,15 +166,19 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (result != RESULT_OK || data == null || busy || BrowserGameService.running) return;
         if (request == 11 && data.getData() != null) {
+            final String mode = pendingPickMode;
             busy = true; error = ""; progress = "正在检查目录…";
             io.execute(() -> {
                 try {
                     Uri tree = data.getData();
-                    // MPQs win even beside a .build.info (Battle.net Legacy). Preserve the old
-                    // offline import. A supported CASC store is multi-GB and is read IN PLACE.
-                    if (store.isMpqTree(tree)) importTree(tree);
-                    else if (store.looksLikeInstall(tree)) store.keepTree(tree, data.getFlags());
-                    else throw new IOException("请选择经典版 Warcraft III 根目录（含 War3.mpq 和 War3x.mpq，或支持的 1.30.1、1.30.4、1.31.1 数据目录）。");
+                    if ("copy".equals(mode)) {
+                        if (store.isMpqTree(tree)) importTree(tree);
+                        else if (store.looksLikeInstall(tree)) throw new IOException("该目录为 CASC 数据版本，体积较大不支持复制导入，请切换到「直接挂载」模式选择。");
+                        else throw new IOException("请选择包含 War3.mpq 和 War3x.mpq 的经典版 Warcraft III 根目录。");
+                    } else {
+                        if (store.looksLikeInstall(tree)) store.keepTree(tree, data.getFlags());
+                        else throw new IOException("请选择经典版 Warcraft III 根目录（含 War3.mpq 和 War3x.mpq，或支持的 1.30.1、1.30.4、1.31.1 数据目录）。");
+                    }
                     refresh();
                 } catch (Exception e) { error = e.getMessage(); } finally { busy = false; }
             });

@@ -189,7 +189,7 @@ place the sim writes one) and only ever answers the negative; `auraCells` bucket
 where they stand and the exact distance test still runs on whatever comes back; the patrons are
 listed once a step, in the units' own order. Toggled live in one match, interleaved:
 **5.07 → 4.00 ms a step (−21%)** for the first two, the shop pass on top of that.
-`tools/sim-scan-shortcuts-test.cjs` runs one raid across 36 camps with the short cuts on and off
+`tools/tests/sim-scan-shortcuts-test.cjs` runs one raid across 36 camps with the short cuts on and off
 and demands the same world on every step; `CampFighters.enabled` / `AuraCells.enabled` are the
 switches. What was LEFT in that step was `recomputeStats` — every unit's stats rebuilt every
 step, a third of it — and that one is not a scan. It is NOT skipped for a unit whose inputs have
@@ -306,7 +306,7 @@ pair order — and it follows the nudges as they land, re-filing a nudged body a
 re-gathering the partners of the body whose turn it is when that body is the one that moved. That
 is the whole argument for exactness: nothing else moves a body during its turn, so a partner the
 grid did not offer is provably clear at the moment the old loop would have reached it.
-`tools/sim-collision-grid-test.cjs` holds it to that, position and facing, step for step, over
+`tools/tests/sim-collision-grid-test.cjs` holds it to that, position and facing, step for step, over
 crossing crowds and a single dense pile, against `CollisionGrid.enabled = false`. The pass alone,
 headless: 450 bodies 0.61 → 0.12 ms, 1,000 bodies 2.53 → 0.31, 1,600 bodies 5.63 → 0.58 — the
 all-pairs cost quadruples as the army doubles, the grid's roughly doubles. **Look for this
@@ -385,6 +385,25 @@ of position/radius/moving, written back after each nudge; the pathfinder's clear
 template-string key per cell (`PathingGrid.clearanceReady`/`labelsReady`) and called a closure n²
 times per cell (`footprintHeldOutside`); `tickBuffs` rebuilt every buffed unit's array every step
 though an aura keeps re-applying itself; the renderer's aura pass made a Set per unit per frame.
+
+**THE PARTICLE PASS WAS GL CALLS, NOT PARTICLES** (Test of Balance, 2026-12-16). On a discrete
+GPU (a GTX 1650 driving a 1080p screen) the frame is MAIN-THREAD bound, and half of the main
+thread was `renderTranslucent` — inside it the emitters, at ~90 emitter groups and ~145 live
+emitters for fewer than 800 particles, almost all of them the coast's foam models. Every one of
+them set the particle program up from nothing: ~20 uniforms, eight attribute pointers, seventeen
+divisors (eight of them put back to 0 at the end), a texture bind and a blend function — the same
+values, back to back. The viewer patch now keeps a RUN (`viewer.ow3EmRun`, `mdx/emittergroup.js`):
+set up once while the particle program stays current, every uniform cached per program
+(`ow3U1f`/`ow3U1i`/`ow3Ufv`, `geometryemitterfuncs.js`), the texture and blend set only when they
+change, the attribute pointers left in place after the first emitter (only `bufferSubData` per
+emitter), and a group with nothing alive skipped before any of it. A run ends when another program
+is taken (`WebGL.useShader` → `ow3OnLeave`) or when the scene's translucent pass ends, which is
+where our overlays that call `gl.useProgram` themselves begin. Same match, interleaved 4 s
+windows: **4.17 → 3.73 ms and 4.66 → 4.19 ms a frame** (−10 %), the translucent pass from ~50 %
+of main-thread time to 24 %, and frames stock vs runs differ no more than stock vs stock.
+`viewer.ow3EmitterRuns = false` is the stock path, for taking that measurement again. Beside it
+the HUD stopped rewriting what had not changed every frame (the hero bar's art, bars and counts),
+and `iconFile` asks the map archive once per path per map rather than per icon per frame.
 
 ## A counter that is not a cost
 

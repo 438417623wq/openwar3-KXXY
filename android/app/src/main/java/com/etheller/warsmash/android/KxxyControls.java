@@ -18,11 +18,12 @@ public final class KxxyControls {
     private final RtsOverlay overlay;
     private final TouchInputRouter router;
     private final WebView web;
+    private final RtsOverlaySettings settings;
     private boolean visible;
     public KxxyControls(Activity activity, WebView web, FrameLayout root) {
         this.web = web;
         GameOptions.get().load(activity);
-        RtsOverlaySettings settings = new RtsOverlaySettings(activity);
+        settings = new RtsOverlaySettings(activity);
         settings.loadInto(RtsOverlayState.get());
         RtsOverlayState.get().setRightButton(false);
         router = new TouchInputRouter(new TouchInputRouter.Sink() {
@@ -101,6 +102,19 @@ public final class KxxyControls {
         return out;
     }
     public void publish() { if (router != null) send(snapshot()); }
+    /** Persist the small set of preferences changed by the browser RPG HUD itself. */
+    public void updateBrowserSettings(String json) {
+        try {
+            JSONObject update = new JSONObject(json);
+            RtsOverlayState state = RtsOverlayState.get();
+            if (update.has("viewZoom")) state.setViewZoom((float) update.getDouble("viewZoom"));
+            if (update.has("rpgQuickCast")) state.setRpgQuickCast(update.getBoolean("rpgQuickCast"));
+            if (update.has("rpgInventoryCollapsed")) state.setRpgInventoryCollapsed(update.getBoolean("rpgInventoryCollapsed"));
+            if (update.has("rpgSkillsHidden")) state.setRpgSkillsHidden(update.getBoolean("rpgSkillsHidden"));
+            if (update.has("rpgMultiboardHidden")) state.setRpgMultiboardHidden(update.getBoolean("rpgMultiboardHidden"));
+            settings.saveFrom(state);
+        } catch (Exception e) { throw new IllegalArgumentException("Invalid RPG control settings", e); }
+    }
     /** Browser uses the actual source book/catalog, not a second hand-written preset. */
     public String browserSnapshot() {
         return browserSnapshot(snapshot(), RtsOverlayState.get(), router.scheme());

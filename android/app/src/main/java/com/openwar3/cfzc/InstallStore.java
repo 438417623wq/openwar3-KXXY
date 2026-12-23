@@ -34,6 +34,9 @@ import org.json.JSONObject;
 final class InstallStore {
     static final String PREFIX = "/_ow3install";
     private static final String KEY_TREE = "installTree";
+    private static final String KEY_MODE = "installMode";
+    private static final String MODE_SAF = "saf";
+    private static final String MODE_MANAGED = "managed";
     // Must agree with electron/install.mjs REQUIRED_VERSION / NORMALIZED_STORES. Archives win.
     private static final List<String> PLAYABLE_STORES = Arrays.asList("1.30.4", "1.30.1", "1.31.1");
     private static final Pattern MPQ = Pattern.compile("(?i).*\\.mpq$");
@@ -53,7 +56,8 @@ final class InstallStore {
     private final Context context;
     private final ContentResolver resolver;
     private final SharedPreferences prefs;
-    private Uri tree;
+    private Uri savedTree;
+    private boolean safMode;
     private File managed;
     private record Node(Uri tree, String docId, String name, String rel, boolean dir, long size, long mtime) {}
     private String lastImportPath;
@@ -73,7 +77,9 @@ final class InstallStore {
     private InstallStore(Context c) {
         context = c; resolver = c.getContentResolver(); prefs = c.getSharedPreferences("openwar3", Context.MODE_PRIVATE);
         String saved = prefs.getString(KEY_TREE, null);
-        tree = saved == null ? null : Uri.parse(saved);
+        savedTree = saved == null ? null : Uri.parse(saved);
+        String mode = prefs.getString(KEY_MODE, null);
+        safMode = mode == null ? savedTree != null : MODE_SAF.equals(mode);
         managed = ManagedInstall.current(c);
     }
     static boolean isRoute(String p) { return p != null && (p.startsWith(PREFIX + "/") || p.startsWith("/install/")); }
@@ -82,35 +88,65 @@ final class InstallStore {
         return new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION |
             Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
     }
-    synchronized Uri tree() { return tree; }
+    synchronized Uri tree() { return safMode ? savedTree : null; }
     synchronized File managed() { return managed; }
-    synchronized String description() { return tree == null ? managed.getName() : describe(tree); }
-    synchronized boolean ready() { return tree == null ? ManagedInstall.valid(managed) : granted() && looksLikeInstall(tree); }
+    synchronized String description() { return tree() == null ? managed.getName() : describe(tree()); }
+    synchronized String safDescription() { return savedTree == null ? "" : describe(savedTree); }
+    synchronized boolean hasManaged() { return ManagedInstall.valid(managed); }
+    synchronized boolean hasSafTree() { return savedTree != null && granted(savedTree) && looksLikeInstall(savedTree); }
+    synchronized boolean ready() { return tree() == null ? hasManaged() : granted(tree()) && looksLikeInstall(tree()); }
     synchronized void keepTree(Uri uri, int flags) {
         resolver.takePersistableUriPermission(uri, flags & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
-        remember(uri);
-    }
-    synchronized void selectManaged(File dir) throws IOException {
-        ManagedInstall.remember(context, dir); managed = dir; remember(null);
-    }
-    synchronized void remember(Uri uri) {
-        Uri previous = tree;
-        tree = uri;
+        Uri previous = savedTree;
+        savedTree = uri;
+        safMode = true;
         lastImportPath = null;
         lastImportToken = null;
-        if (uri == null) prefs.edit().remove(KEY_TREE).apply(); else prefs.edit().putString(KEY_TREE, uri.toString()).apply();
+        prefs.edit().putString(KEY_TREE, uri.toString()).putString(KEY_MODE, MODE_SAF).apply();
         clearIndex();
-        if (previous != null && !previous.equals(uri)) for (UriPermission p : resolver.getPersistedUriPermissions()) {
-            if (previous.equals(p.getUri())) try {
-                resolver.releasePersistableUriPermission(previous, (p.isReadPermission() ? Intent.FLAG_GRANT_READ_URI_PERMISSION : 0) |
+        if (previous != null && !previous.equals(uri)) releasePermission(previous);
+    }
+    synchronized void selectManaged(File dir) throws IOException {
+        ManagedInstall.remember(context, dir);
+        managed = dir;
+        safMode = false;
+        lastImportPath = null;
+        lastImportToken = null;
+        prefs.edit().putString(KEY_MODE, MODE_MANAGED).apply();
+        clearIndex();
+    }
+    synchronized boolean useSaf() {
+        if (!hasSafTree()) return false;
+        safMode = true;
+        lastImportPath = null;
+        lastImportToken = null;
+        prefs.edit().putString(KEY_MODE, MODE_SAF).apply();
+        clearIndex();
+        return true;
+    }
+    synchronized boolean useManaged() {
+        if (!hasManaged()) return false;
+        safMode = false;
+        lastImportPath = null;
+        lastImportToken = null;
+        prefs.edit().putString(KEY_MODE, MODE_MANAGED).apply();
+        clearIndex();
+        return true;
+    }
+    private void releasePermission(Uri uri) {
+        for (UriPermission p : resolver.getPersistedUriPermissions()) {
+            if (uri.equals(p.getUri())) try {
+                resolver.releasePersistableUriPermission(uri, (p.isReadPermission() ? Intent.FLAG_GRANT_READ_URI_PERMISSION : 0) |
                     (p.isWritePermission() ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : 0));
             } catch (SecurityException ignored) {}
         }
     }
     private void clearIndex() { index.clear(); for (Open o : open.values()) o.close(); open.clear(); }
     synchronized void rescan() { managed = ManagedInstall.current(context); clearIndex(); }
-    synchronized boolean granted() {
-        for (UriPermission p : resolver.getPersistedUriPermissions()) if (p.getUri().equals(tree) && p.isReadPermission()) return true;
+    synchronized boolean granted() { return granted(tree()); }
+    private boolean granted(Uri target) {
+        if (target == null) return false;
+        for (UriPermission p : resolver.getPersistedUriPermissions()) if (p.getUri().equals(target) && p.isReadPermission()) return true;
         return false;
     }
     private static String describe(Uri uri) {
@@ -139,7 +175,7 @@ final class InstallStore {
                 if (!safePart(name)) continue;
                 Node n = new Node(t, c.getString(0), name, join(rel, name), DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2)), c.isNull(3) ? -1 : c.getLong(3), c.isNull(4) ? 0 : c.getLong(4));
                 out.add(n);
-                if (t.equals(tree)) index.put(key(n.rel), n);
+                if (t.equals(tree())) index.put(key(n.rel), n);
             }
         } catch (RuntimeException e) { if (strictListing) throw e; /* Probe only: unreadable folder is absent. */ }
         return out;
@@ -160,26 +196,27 @@ final class InstallStore {
         if (!readablePath(rel)) return null;
         Node hit = index.get(key(rel));
         if (hit != null) return hit;
-        if (tree == null) {
+        Uri activeTree = tree();
+        if (activeTree == null) {
             File f = ManagedInstall.resolve(managed, rel);
             if (!f.isFile()) return null;
             Node n = new Node(null, f.getAbsolutePath(), f.getName(), rel, false, f.length(), f.lastModified());
             index.put(key(rel), n); return n;
         }
-        String docId = DocumentsContract.getTreeDocumentId(tree), at = "";
+        String docId = DocumentsContract.getTreeDocumentId(activeTree), at = "";
         Node node = null;
         for (String part : rel.split("[\\\\/]")) {
             node = index.get(key(join(at, part)));
-            if (node == null) node = find(children(tree, docId, at), part);
+            if (node == null) node = find(children(activeTree, docId, at), part);
             if (node == null) return null;
             at = node.rel; docId = node.docId;
         }
         return node;
     }
-    private void collectMaps(Node dir, JSONArray maps, JSONObject mapMeta, int depth) throws JSONException {
+    private void collectMaps(Uri activeTree, Node dir, JSONArray maps, JSONObject mapMeta, int depth) throws JSONException {
         if (depth > 16) return;
-        for (Node n : children(tree, dir.docId, dir.rel)) {
-            if (n.dir) collectMaps(n, maps, mapMeta, depth + 1);
+        for (Node n : children(activeTree, dir.docId, dir.rel)) {
+            if (n.dir) collectMaps(activeTree, n, maps, mapMeta, depth + 1);
             else if (MAP.matcher(n.name).matches()) addMap(n, maps, mapMeta);
         }
     }
@@ -187,9 +224,9 @@ final class InstallStore {
         maps.put(n.rel);
         meta.put(n.rel, new JSONObject().put("size", n.size).put("mtime", n.mtime));
     }
-    private void walkCasc(Node dir, int depth, JSONArray config, JSONArray idx, JSONObject data) throws JSONException {
-        for (Node n : children(tree, dir.docId, dir.rel)) {
-            if (n.dir) { if (depth < 3) walkCasc(n, depth + 1, config, idx, data); }
+    private void walkCasc(Uri activeTree, Node dir, int depth, JSONArray config, JSONArray idx, JSONObject data) throws JSONException {
+        for (Node n : children(activeTree, dir.docId, dir.rel)) {
+            if (n.dir) { if (depth < 3) walkCasc(activeTree, n, depth + 1, config, idx, data); }
             else if (IDX.matcher(n.name).matches()) idx.put(n.rel);
             else {
                 Matcher m = DATA_FILE.matcher(n.name);
@@ -204,28 +241,29 @@ final class InstallStore {
         index.clear();
         strictListing = true;
         try {
-            JSONObject result = buildManifest(mapsOnly);
-            result.put("sourceId", tree == null ? "managed:" + managed.getAbsolutePath() : "saf:" + tree);
+            Uri activeTree = tree();
+            JSONObject result = buildManifest(activeTree, mapsOnly);
+            result.put("sourceId", activeTree == null ? "managed:" + managed.getAbsolutePath() : "saf:" + activeTree);
             result.put("lastImport", lastImportPath == null ? JSONObject.NULL : new JSONObject().put("path", lastImportPath).put("token", lastImportToken));
             return result;
         } finally { strictListing = false; }
     }
-    private JSONObject buildManifest(boolean mapsOnly) throws JSONException, IOException {
-        if (tree == null) return ManagedInstall.manifest(managed);
-        List<Node> top = top(tree);
+    private JSONObject buildManifest(Uri activeTree, boolean mapsOnly) throws JSONException, IOException {
+        if (activeTree == null) return ManagedInstall.manifest(managed);
+        List<Node> top = top(activeTree);
         JSONArray archives = new JSONArray(), maps = new JSONArray();
         JSONObject sizes = new JSONObject(), mapMeta = new JSONObject();
         for (Node n : top) if (!n.dir && MPQ.matcher(n.name).matches()) { archives.put(n.name); sizes.put(n.name, size(n)); }
         Node mapsDir = find(top, "Maps"), campaigns = find(top, "Campaigns");
-        if (mapsDir != null && mapsDir.dir) collectMaps(mapsDir, maps, mapMeta, 0);
-        if (campaigns != null && campaigns.dir) for (Node n : children(tree, campaigns.docId, campaigns.rel)) {
+        if (mapsDir != null && mapsDir.dir) collectMaps(activeTree, mapsDir, maps, mapMeta, 0);
+        if (campaigns != null && campaigns.dir) for (Node n : children(activeTree, campaigns.docId, campaigns.rel)) {
             if (!n.dir && CAMPAIGN.matcher(n.name).matches()) addMap(n, maps, mapMeta);
         }
         Object casc = JSONObject.NULL;
         Node info = find(top, ".build.info"), dataDir = find(top, "Data"), keys = find(top, "CustomKeys.txt");
         if (!mapsOnly && regular(info) && dataDir != null && dataDir.dir && !mpqPair(top)) {
             JSONArray config = new JSONArray(), idx = new JSONArray(); JSONObject data = new JSONObject();
-            walkCasc(dataDir, 0, config, idx, data);
+            walkCasc(activeTree, dataDir, 0, config, idx, data);
             casc = new JSONObject().put("buildInfo", info.rel).put("config", config).put("idx", idx).put("data", data);
         }
         return new JSONObject().put("archives", archives).put("sizes", sizes).put("maps", maps).put("mapMeta", mapMeta).put("casc", casc)
@@ -270,14 +308,14 @@ final class InstallStore {
     }
 
     // --- the only writes: hotkeys, Maps/Download and player-supplied Campaigns ------------
-    private Node folder(Node parent, String name) throws IOException {
-        String id = parent == null ? DocumentsContract.getTreeDocumentId(tree) : parent.docId;
+    private Node folder(Uri activeTree, Node parent, String name) throws IOException {
+        String id = parent == null ? DocumentsContract.getTreeDocumentId(activeTree) : parent.docId;
         String rel = parent == null ? "" : parent.rel;
-        Node found = find(children(tree, id, rel), name);
+        Node found = find(children(activeTree, id, rel), name);
         if (found != null && found.dir) return found;
-        Uri made = DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, id), DocumentsContract.Document.MIME_TYPE_DIR, name);
+        Uri made = DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(activeTree, id), DocumentsContract.Document.MIME_TYPE_DIR, name);
         if (made == null) throw new IOException("Could not create " + name);
-        return new Node(tree, DocumentsContract.getDocumentId(made), name, join(rel, name), true, 0, 0);
+        return new Node(activeTree, DocumentsContract.getDocumentId(made), name, join(rel, name), true, 0, 0);
     }
     private static void copy(InputStream in, OutputStream out) throws IOException {
         byte[] buf = new byte[128 * 1024]; int n;
@@ -285,18 +323,19 @@ final class InstallStore {
     }
     private synchronized String write(String dir, String name, InputStream in, boolean overwrite, boolean exactName) throws IOException {
         if (!safePart(name) || name.startsWith(".") || name.matches(".*[\\\\/:*?\"<>|\\x00-\\x1f].*")) throw new IOException("无效文件名");
+        Uri activeTree = tree();
         List<Node> here = Collections.emptyList(); Node parent = null; String parentId = null;
-        if (tree != null) {
-            if (!dir.isEmpty()) for (String part : dir.split("\\\\")) parent = folder(parent, part);
-            parentId = parent == null ? DocumentsContract.getTreeDocumentId(tree) : parent.docId;
-            here = children(tree, parentId, dir);
+        if (activeTree != null) {
+            if (!dir.isEmpty()) for (String part : dir.split("\\\\")) parent = folder(activeTree, parent, part);
+            parentId = parent == null ? DocumentsContract.getTreeDocumentId(activeTree) : parent.docId;
+            here = children(activeTree, parentId, dir);
         } else if (!ManagedInstall.valid(managed)) throw new IOException("没有可读取的游戏资源");
         for (int i = 1; i <= 99; i++) {
             int dot = name.lastIndexOf('.');
             String written = i == 1 ? name : name.substring(0, dot) + " (" + i + ")" + name.substring(dot);
             String rel = join(dir, written);
-            Node existing = tree == null ? null : find(here, written);
-            File file = tree == null ? ManagedInstall.resolve(managed, rel) : null;
+            Node existing = activeTree == null ? null : find(here, written);
+            File file = activeTree == null ? ManagedInstall.resolve(managed, rel) : null;
             if (!overwrite && (existing != null || (file != null && file.exists()))) {
                 if (exactName) throw new IOException("已存在同名文件：" + written);
                 continue;
@@ -311,8 +350,8 @@ final class InstallStore {
                     else Files.move(temp.toPath(), file.toPath());
                 } finally { temp.delete(); }
             } else {
-                Uri target = existing != null ? DocumentsContract.buildDocumentUriUsingTree(tree, existing.docId) :
-                    DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, parentId), "application/octet-stream", written);
+                Uri target = existing != null ? DocumentsContract.buildDocumentUriUsingTree(activeTree, existing.docId) :
+                    DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(activeTree, parentId), "application/octet-stream", written);
                 if (target == null) throw new IOException("无法创建 " + written);
                 try (OutputStream out = resolver.openOutputStream(target, "wt")) {
                     if (out == null) throw new IOException("无法写入 " + written);
@@ -355,15 +394,16 @@ final class InstallStore {
 
     /** Walk to a folder node, including directories `resolve` refuses as files. */
     private synchronized Node resolveFolder(String rel) throws IOException {
-        if (tree == null) return null;
+        Uri activeTree = tree();
+        if (activeTree == null) return null;
         String[] parts = rel.replace('/', '\\').split("\\\\");
-        String docId = DocumentsContract.getTreeDocumentId(tree), at = "";
+        String docId = DocumentsContract.getTreeDocumentId(activeTree), at = "";
         Node node = null;
         for (String part : parts) {
             if (part.isEmpty()) continue;
             if (!safePart(part)) return null;
             node = index.get(key(join(at, part)));
-            if (node == null) node = find(children(tree, docId, at), part);
+            if (node == null) node = find(children(activeTree, docId, at), part);
             if (node == null || !node.dir) return null;
             at = node.rel; docId = node.docId;
         }
@@ -373,13 +413,14 @@ final class InstallStore {
     /** The folder a map is in, as a document Android's Files app can open, or null. */
     synchronized Uri mapFolder(String rel) {
         Node map = mapNode(rel);
-        if (map == null || tree == null) return null;
+        Uri activeTree = tree();
+        if (map == null || activeTree == null) return null;
         String path = map.rel;
         int cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
         try {
             Node dir = resolveFolder(cut <= 0 ? "" : path.substring(0, cut));
             // The plain document, not the one inside our tree: the Files app opens it by its own right.
-            return dir == null ? null : DocumentsContract.buildDocumentUri(tree.getAuthority(), dir.docId);
+            return dir == null ? null : DocumentsContract.buildDocumentUri(activeTree.getAuthority(), dir.docId);
         } catch (IOException e) { return null; }
     }
 

@@ -65,13 +65,18 @@ export function hiddenFor(vp: Viewpoint, u: SimUnit): boolean {
  *
  * What that clause must NOT survive is `isOffField` — and it used to (Phase E item 3c). The
  * clause looks like it is about fog, but `Viewpoint.fogHides` already returns false for your own
- * team before it consults the grid, so fog was never what it overrode. The only thing it could
+ * team on explored ground before it consults the grid, so fog was never what it overrode. The only thing it could
  * override was the viewpoint-independent half of `hiddenFor`, which meant a peasant inside a
  * gold mine and a peon inside a burrow each painted a dot at the spot they walked in from.
  * **Measured in the real client: they get no dot.** So the off-field test is applied
  * first, on its own, and the own-team clause is left doing only the fog job it reads like.
  *
  * A unit that asks for no dot (SimUnit.hideOnMinimap) gets none, its owner's screen included.
+ *
+ * …and nor does one of yours standing on UNEXPLORED ground. Only a 0-sight unit can (anything
+ * with sight lifts the black mask under itself), and the real 1.30.4 client draws such a unit
+ * neither on the map nor on the minimap (probed 2026-12-19; VisionMap.reveal) — With Courage
+ * to Battle's alchemy table, shut in a dungeon the player has not yet opened.
  *
  * Neutral-passive units — critters, shops, the neutral buildings — never get a dot. They are
  * furniture, and `minimapIcons` paints the ones that get an icon instead.
@@ -84,7 +89,7 @@ export function minimapDots(world: MinimapWorld, vp: Viewpoint): MinimapDot[] {
     // the client's copy arrives already named Neutral Passive and is caught by the line above).
     if (u.critterGuise && !vp.seesFor(u.owner)) continue;
     if (isOffField(u) || u.hideOnMinimap) continue;
-    if (!hiddenFor(vp, u) || u.owner === vp.player) out.push({ x: u.x, y: u.y, owner: u.owner, hero: !!u.isHero });
+    if (!hiddenFor(vp, u) || (u.owner === vp.player && vp.hasExplored(u))) out.push({ x: u.x, y: u.y, owner: u.owner, hero: !!u.isHero });
   }
   return out;
 }
@@ -194,9 +199,10 @@ export function minimapIcons(
   return out;
 }
 
-/** World units — `MiscGame` CreepCallForHelp, the same "acts as one camp" radius the guard AI
- *  uses (see world.ts `sameCamp`). Two creeps whose GUARD POSTS are within this of each other
- *  belong to one camp. */
+/** World units — `MiscGame` CreepCallForHelp. Two creeps whose GUARD POSTS are within this of each
+ *  other are one MARKER. Not the camp a fight pulls in (world.ts `sameCamp`, 26 pathing cells =
+ *  832): on Test Area.w3x the real client marks a Forest Troll camp and a Gnoll camp 826 apart
+ *  as TWO camps here, yet a blow on the trolls brings the Gnolls (docs/creeps.md). */
 const CAMP_LINK = 600;
 
 /** One creep as the clustering sees it: its id, its guard post and its level. */

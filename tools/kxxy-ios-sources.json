@@ -1,5 +1,5 @@
 {
-  "note": "Written by tools/kxxy-ios-defaults.mjs. The APK files this build copies or derives from, by SHA-256: public/launcher/index.html and launcher.css are the APK's page byte for byte, worn by src/ui/iosLauncher.ts; launcher.js (AndroidHost calls) is not shipped. tools/kxxy-ios-defaults-test.mjs fails when a file here drifts from what is shipped.",
+  "note": "Written by tools/kxxy-ios-defaults.mjs. The APK files this build copies or derives from, by SHA-256: public/launcher/index.html and launcher.css are the APK's page byte for byte, worn by src/ui/iosLauncher.ts; launcher.js (AndroidHost calls) is not shipped. tools/tests/kxxy-ios-defaults-test.mjs fails when a file here drifts from what is shipped.",
   "launcher": {
     "index.html": {
       "file": "public/launcher/index.html",

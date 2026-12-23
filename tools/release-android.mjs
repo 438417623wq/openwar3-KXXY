@@ -29,7 +29,7 @@ if (!env.ANDROID_HOME && !env.ANDROID_SDK_ROOT && !existsSync(join(android, 'loc
 env.PATH = dirname(process.execPath) + (win ? ';' : ':') + (env.PATH ?? env.Path ?? '');
 function run(cmd, argv, cwd = root) { execFileSync(cmd, argv, { cwd, env, stdio: 'inherit' }); }
 function node(script, ...argv) { run(process.execPath, [resolve(root, script), ...argv]); }
-node('tools/import-cycle-test.mjs');
+node('tools/tests/import-cycle-test.mjs');
 node('node_modules/typescript/bin/tsc', '--noEmit');
 node('node_modules/typescript/bin/tsc', '-p', 'tsconfig.node.json');
 node('node_modules/vite/bin/vite.js', 'build');

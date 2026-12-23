@@ -1,6 +1,8 @@
 // First of all on Android: the native bridge (`window.ow3native`) every later module reads.
 import "./platform/android";
 import "./render/frameCap"; // first: the desktop app's 300 fps cap patches requestAnimationFrame
+// …or, in a HEADLESS instance (a hidden window of the test tool), a timer replaces it outright.
+import "./headless/pump";
 // The shared UI kit (packages/ui) first, so the game's own sheet can lay its pieces out.
 import "@openwar3/ui/fonts.css";
 import "@openwar3/ui/ui.css";
@@ -24,6 +26,8 @@ import { movieAvailable, playMovie } from "./ui/moviePlayer";
 import { mountCustomCampaignScreen } from "./ui/fdfCustomCampaign";
 import { mountViewReplayScreen, replayMapPath } from "./ui/fdfViewReplay";
 import { replayBoot, replayBridge } from "./replayBoot";
+import { headlessBoot } from "./headlessBoot";
+import { headlessBridge } from "./headless/bridge";
 import { patchLevel, setPatchLevel } from "./patches";
 import { decodeReplay, fnv64, type Replay, type ReplayView } from "./game/replay";
 import { replaySink } from "./game/replaySink";
@@ -191,6 +195,10 @@ let menuDebug: { dispose(): void } | null = null;
 // The page's audio. Built once the archives are mounted (every sound is read out of them)
 // and handed on to the match, so the menu and the game share one AudioContext.
 let sounds: SoundBoard | null = null;
+/** A HEADLESS instance (src/headlessBoot.ts): one match, nothing drawn, nothing heard, no menus. */
+const HEADLESS = headlessBridge() !== null;
+/** …and what it is told when its match leaves by itself (the map's EndGame). */
+let headlessExit: (() => void) | null = null;
 /** A tap anywhere asks a board that cannot sound to run again (audio/session.ts). On the iPhone a
  *  context that is not running at mount — or was interrupted by a call — stays that way until the
  *  next user activation, and the next tap is it; `needsUnlock` keeps this to one compare while
@@ -262,10 +270,11 @@ async function enterMap(bytes: Uint8Array, name: string): Promise<string> {
   if (vfs) {
     show("map");
     if (!mapScene) mapScene = await MapViewerScene.create(mapCanvas, vfs, sounds);
+    if (HEADLESS) mapScene.setHeadless(true); // before `start` (MapViewerScene.headless)
     // F10 → End Game, or a Quit button — with the score table when the game it leaves is OVER.
     // …except in a REPLAY WINDOW (src/replayBoot.ts), which has no menu to go back to: leaving
     // the replay closes the window.
-    mapScene.onExit = (scores) => (replayBridge() ? replayBridge()!.exit() : exitToMenu(scores));
+    mapScene.onExit = (scores) => (HEADLESS ? headlessExit?.() : replayBridge() ? replayBridge()!.exit() : exitToMenu(scores));
     // A campaign chapter is completed when its script declares the local player the winner —
     // that, and only that, opens the next one.
     mapScene.onLocalVictory = () => {
@@ -733,6 +742,12 @@ async function openInstallCampaign(vfs: DataSource, path: string): Promise<Custo
   }
 }
 
+/** A custom campaign's archive for the Campaign screen's backdrop (MenuScene.showBackdrop). */
+function campaignArchive(key: string): { source: DataSource; key: string } | undefined {
+  const c = customFor(key);
+  return c ? { source: c.archive, key } : undefined;
+}
+
 /** The open custom campaign, if `key` is it. */
 const customFor = (key: string | undefined): CustomCampaign | null =>
   key && customOpen?.campaign.key === key ? customOpen : null;
@@ -842,7 +857,7 @@ function campaignScreen(vfs: DataSource): GlueScreenDef {
     // hides the screen edges here entirely. `chrome` is unread while `backdrop` is set.
     chrome: "SinglePlayer",
     backdrop: state.campaign.background
-      ? { path: state.campaign.background, fog: state.campaign.fog }
+      ? { path: state.campaign.background, fog: state.campaign.fog, archive: campaignArchive(state.campaign.key) }
       : undefined,
     // The campaign's own racial cursor, put on under the black once the backdrop is up — not
     // while the player is still looking at the screen they are leaving (see onArrived).
@@ -953,9 +968,16 @@ async function changeLevel(mapPath: string): Promise<void> {
     // chapter two's list, not on the one the session happened to start from.
     campaignState = { campaign: found.campaign, chapters: true, difficulty };
     pendingCampaign = { key: found.campaign.key, index: found.index };
-  } else {
+  } else if (!pendingCampaign || !customFor(pendingCampaign.key)?.archive.exists(mapPath)) {
     pendingCampaign = null;
   }
+  // …and a map the CAMPAIGN holds but does not list as a chapter stays inside it: a SUB-MAP. The
+  // w3f keeps two lists, the chapters the screen shows and every map the campaign carries, and a
+  // side map a chapter walks into (`SaveAndChangeLevelBJ("Ch3Main.w3z", "Ch3Sub1.w3x")` in
+  // "TROLL CAMPAIGN", whose Chapter 3 is three maps) is only in the second. Dropping the campaign
+  // there took its object data and its imports with it — the heroes restored into the side map
+  // are the campaign's own units. It stays the chapter that led there, so a victory declared in it
+  // credits that chapter.
   const title = found?.entry.name ?? mapPath.replace(/^.*[\\/]/, "").replace(/\.w3[mx]$/i, "");
   const info = parseMapInfo(bytes, title);
   await startGame(bytes, info, campaignConfig(info, difficulty, title), undefined, undefined, mapPath);
@@ -1181,6 +1203,19 @@ async function startChapter(name: string, difficulty: string): Promise<void> {
     await startCampaignMission(vfs, c, index, difficulty as Difficulty);
     return;
   }
+  // …then the install's CUSTOM campaigns (`Campaigns\*.w3n`), matched on the chapter's file
+  // inside its archive, so a reported custom-campaign chapter can be booted the same way.
+  for (const path of installCampaigns.keys()) {
+    const custom = await openInstallCampaign(vfs, path);
+    if (!custom) continue;
+    const c = custom.campaign;
+    const index = c.missions.findIndex((m) => m.playable && m.file.toLowerCase().includes(name.toLowerCase()));
+    if (index < 0) continue;
+    customOpen = custom;
+    campaignState ??= { campaign: c, chapters: true, difficulty: difficulty as Difficulty };
+    await startCampaignMission(vfs, c, index, difficulty as Difficulty);
+    return;
+  }
   throw new Error(`no campaign chapter matching "${name}"`);
 }
 
@@ -1207,8 +1242,15 @@ function campaignConfig(info: MapInfo, difficulty: Difficulty, title: string): M
   // The map's neutral/rescuable players ride along at the end, keeping the controller the map
   // gave them — they are nobody's AI and nobody's seat, but they own units and the mission
   // names them ("Prisoners", "Night Elf Villagers"). See MapInfo.neutralPlayers.
+  // A SECOND user slot is nobody's: a chapter is played alone, so the seat no person took is
+  // EMPTY (`GetPlayerSlotState` ≠ PLAYING) — never a computer. None of Blizzard's 37 chapters
+  // declares one, but a co-op campaign does, and reads the answer: DwarfCampaign-v7's Chapter 3
+  // hands player 1's units and gold to player 0 when slot 1 is not PLAYING, and otherwise adds
+  // it to the force whose every member must vote on the difficulty — a vote no computer casts,
+  // which left the chapter on a black screen for ever. Its preplaced units still exist (every
+  // owner's are adopted, seated or not), exactly as the map's else-branch expects.
   const slots: SlotConfig[] = [
-    ...info.slots.map(seat),
+    ...info.slots.map(seat).filter((_, i) => i === local || info.slots[i].controller !== "user"),
     ...info.neutralPlayers.map((s) => seat(s, -1)),
   ];
   return {
@@ -1424,7 +1466,8 @@ async function loadGame(
   attempt.at("read");
   const mapBytes = map instanceof Uint8Array ? map : new Uint8Array(await map.arrayBuffer());
   attempt.at("screen");
-  const loading = await showLoadingScreen(info, config, mapBytes);
+  // A HEADLESS instance shows no screen and so waits on none (src/headlessBoot.ts).
+  const loading = HEADLESS ? null : await showLoadingScreen(info, config, mapBytes);
   if (gate && loading) {
     gate.onReady = (peer) => loading.setPeerReady(peer);
     // …including anyone who reported while the screen was still being built.
@@ -1567,15 +1610,24 @@ async function loadGame(
     // …except a REPLAY, which is watched rather than played, and is played again from its start
     // every time the watcher goes back in time.
     attempt.at("ready");
-    if (!link && loading && !config.replay) await loading.waitForKey();
-    else await wait(Math.max(MIN_FULL_BAR_MS, START_HOLD_MS - (performance.now() - tailStart)));
+    if (HEADLESS) {
+      // Nobody is looking: the match begins the moment it is standing.
+    } else {
+      if (!link && loading && !config.replay) await loading.waitForKey();
+      else await wait(Math.max(MIN_FULL_BAR_MS, START_HOLD_MS - (performance.now() - tailStart)));
+      // Taken away only once the match has actually DRAWN a frame behind it, so the first thing the
+      // player sees is the map and never the black canvas it was on a moment ago.
+      await nextFrame();
+      await nextFrame();
+    }
     // Only a successful world load may release the simulation (docs/replays.md).
-    await nextFrame();
-    await nextFrame();
     completed = true;
   } finally {
     loading?.dispose();
     loadingCanvas.hidden = true;
+    // …and its drawing buffer goes with it (the next loading screen sizes it again).
+    loadingCanvas.width = 1;
+    loadingCanvas.height = 1;
     if (completed) {
       mapScene?.holdAtStart(false);
       mapScene?.setLoadingScreen(false);
@@ -1957,6 +2009,8 @@ function mountInstall(load: GateLoad): void {
   // Audio: every sound comes out of the archives, so this is the first moment it can exist.
   // The gate button the player just pressed is also the gesture that opens the browser's
   // autoplay gate, so the theme can start with the menu.
+  // …except in a HEADLESS instance, which is heard by nobody: no board, so no sound is decoded.
+  if (HEADLESS) return;
   sounds = new SoundBoard(load.vfs);
   // Honour the volumes/toggles the player saved last time (issue #81) from the very first
   // sound — before the menu theme starts below, so it comes up at the chosen music volume.
@@ -2029,6 +2083,14 @@ const mountLoadGate = isAndroidKxxyHost() && !isIOSApp() ? mountAndroidGate : mo
 const webgl = probeWebgl();
 if (!webgl.ok) {
   mountNoWebgl(ui, webgl);
+} else if (headlessBridge()) {
+  // A HEADLESS INSTANCE: one match off the test tool's job, nothing drawn (src/headlessBoot.ts).
+  void headlessBoot(headlessBridge()!, {
+    mountInstall,
+    startGame: (map, info, config, mapPath) => startGame(map, info, config, undefined, undefined, mapPath),
+    scene: () => mapScene,
+    onExit: (fn) => (headlessExit = fn),
+  });
 } else if (replayBridge()) {
   // A REPLAY WINDOW: another version's replay, opened by a later desktop app in this version's
   // own page (src/replayBoot.ts). It watches the one replay it is handed and nothing else.

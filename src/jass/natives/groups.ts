@@ -21,11 +21,11 @@
 // threads on group enumeration), and consistent with blizzard.j, which always enums into
 // a freshly created or explicitly cleared group.
 //
-// Sim difference worth knowing: our sim drops a unit from `SimWorld.units` the moment it
-// dies (it becomes a corpse), so an enum only ever sees LIVING units. WC3 also enumerates
-// dead-but-not-decayed bodies — which is why so much GUI code filters on
-// `IsUnitAliveBJ(GetFilterUnit())`. That filter still works here (a dead unit's
-// GetUnitState reads 0), it just has nothing to reject.
+// An enumeration also lists the DEAD whose bodies have not decayed, after the living (Hive
+// "Game & Editor — Facts Megathread" fact 31, in the 108-fact numbering of 2026-12-19, measured
+// on Reforged 3.0.1) — which is why so much GUI code filters on `IsUnitAliveBJ(GetFilterUnit())`.
+// Our sim drops a unit from `SimWorld.units` the moment it dies, so the bodies come from its
+// corpses (jassHooks.ts `corpseSnapshots`), each under the handle the unit had alive.
 
 import { orderIdToString, orderStringToId } from "../orders";
 import { evalBoolExpr, type BoolExpr, type JassPlayer, type JassUnit, type NativeCtx, type RectObj, type Runtime, type UnitSnapshot } from "../runtime";
@@ -202,12 +202,18 @@ export function registerGroupNatives(rt: Runtime): void {
     enumInto(c, group(c, a[0]), a[2], Infinity, (u) => u.owner === p);
     return JNULL;
   });
-  // GroupEnumUnitsOfType matches the unit type's NAME ("Footman"), not its rawcode —
-  // hence the objectName lookup. (Blizzard's own GetUnitsOfTypeIdAll avoids it, going
-  // through GroupEnumUnitsOfPlayer + a GetUnitTypeId filter instead.)
+  // GroupEnumUnitsOfType matches the unit type's INTERNAL name — the string UnitId2String
+  // answers ("footman", and `custom_H008` for a map's own type), so the pair round-trips — not
+  // its rawcode. The display name ("Footman") is still accepted after it, as it always was here.
+  // (Blizzard's own GetUnitsOfTypeIdAll avoids the question, going through
+  // GroupEnumUnitsOfPlayer + a GetUnitTypeId filter instead.)
   const nameMatches = (c: NativeCtx, u: UnitSnapshot, want: string): boolean => {
+    const w = want.toLowerCase();
+    if (!w) return false;
+    const internal = c.rt.hooks?.unitTypeName?.(u.typeId);
+    if (internal && internal.toLowerCase() === w) return true;
     const name = c.rt.hooks?.objectName?.(u.typeId);
-    return !!name && name.toLowerCase() === want.toLowerCase();
+    return !!name && name.toLowerCase() === w;
   };
   def(rt, "GroupEnumUnitsOfType", (c, a) => {
     const want = asStr(a[1]);
@@ -316,13 +322,14 @@ export function registerGroupNatives(rt: Runtime): void {
   def(rt, "GroupImmediateOrderById", (c, a) => byId(c, a[0], a[1], "immediate", 0, 0, JNULL));
   def(rt, "GroupPointOrder", (c, a) => byName(c, a[0], a[1], "point", asNum(a[2]), asNum(a[3]), JNULL));
   def(rt, "GroupPointOrderById", (c, a) => byId(c, a[0], a[1], "point", asNum(a[2]), asNum(a[3]), JNULL));
+  // …and none at a null or removed location (see IssuePointOrderLoc).
   def(rt, "GroupPointOrderLoc", (c, a) => {
     const l = c.rt.data<{ x: number; y: number }>(a[2]);
-    return byName(c, a[0], a[1], "point", l?.x ?? 0, l?.y ?? 0, JNULL);
+    return l ? byName(c, a[0], a[1], "point", l.x, l.y, JNULL) : jBool(false);
   });
   def(rt, "GroupPointOrderByIdLoc", (c, a) => {
     const l = c.rt.data<{ x: number; y: number }>(a[2]);
-    return byId(c, a[0], a[1], "point", l?.x ?? 0, l?.y ?? 0, JNULL);
+    return l ? byId(c, a[0], a[1], "point", l.x, l.y, JNULL) : jBool(false);
   });
   def(rt, "GroupTargetOrder", (c, a) => byName(c, a[0], a[1], "target", 0, 0, a[2]));
   def(rt, "GroupTargetOrderById", (c, a) => byId(c, a[0], a[1], "target", 0, 0, a[2]));

@@ -16,7 +16,7 @@
 //
 // **Every one of the 236 unit-usable codes is accounted for**, and that is enforced rather
 // than hoped for: `UNIT_FIELD_NOTES` below names, with a reason, each code this file does not
-// write, and tools/unit-fields-test.cjs walks UnitMetaData.slk and fails if a code is in
+// write, and tools/tests/unit-fields-test.cjs walks UnitMetaData.slk and fails if a code is in
 // neither table. A silently-dropped field is exactly the bug this closes — Azure Tower
 // Defense's Azure Wisp is an ORIGINAL-table override of the Acolyte (`uaco`) that renames it,
 // gives it the Wisp model and sets `usnd` = "Wisp", and it kept the Acolyte's voice because
@@ -54,8 +54,16 @@ const n = (v: Val): number => (typeof v === "number" ? v : parseFloat(v) || 0);
  * `seedModellessPlaced`) — so the cinematic played with nobody's fog lifted.
  */
 function normModel(v: string): string {
-  const p = v.trim().replace(/\//g, "\\").replace(/\.(mdl|mdx)$/i, "");
+  const p = classicPath(v.trim()).replace(/\.(mdl|mdx)$/i, "");
   return p ? `${p}.mdx` : "";
+}
+
+/** A path in object data, slashes as the archives have them, and without `war3.w3mod:` in front —
+ *  the prefix by which a Reforged map asks for the CLASSIC asset in either graphics mode (Hive
+ *  "Game & Editor — Facts Megathread" fact 107, in the 108-fact numbering of 2026-12-19, measured
+ *  on Reforged 3.0.1). The classic asset is the only one there is here. */
+function classicPath(v: string): string {
+  return v.replace(/\//g, "\\").replace(/^war3\.w3mod:\\?/i, "");
 }
 
 /** Icon field → the `.blp` the MPQ ships. Same shape as `normModel`, and for the same
@@ -64,7 +72,7 @@ function normModel(v: string): string {
  *  Candy War writes `…\BTNproudmoore` and `…\BTNAvengingAssassin` bare, and a bare path
  *  resolves to nothing, so those two custom units came up with an empty command-card button. */
 function normIcon(v: string): string {
-  return v.replace(/\//g, "\\").replace(/\.(blp|tga|dds)$/i, "") + ".blp";
+  return classicPath(v).replace(/\.(blp|tga|dds)$/i, "") + ".blp";
 }
 
 /** The hero primary-attribute value that a hero's base attack damage adds in. */
@@ -367,8 +375,8 @@ export const UNIT_SETTERS: Record<string, (d: UnitDef, v: Val) => void> = {
   uhrt: (d, v) => { d.regenType = toRegenType(s(v)); },
   umpi: (d, v) => { d.manaStart = n(v); }, // the mana a caster is BORN with, not its maximum
   umpr: (d, v) => { d.manaRegen = n(v); }, // mana/sec of the type (a hero adds its Intelligence regen)
-  usid: (d, v) => { d.sightDay = n(v); },
-  usin: (d, v) => { d.sightNight = n(v); },
+  usid: (d, v) => { d.sightDay = n(v); d.sightDaySet = true; }, // a 0 here is meant (bornSight)
+  usin: (d, v) => { d.sightNight = n(v); d.sightNightSet = true; },
   // "Stats - Death Time (seconds)". Gameplay, not just art: it is how long a dying unit goes
   // on seeing (SimWorld.kill) and how long a hero's body takes to start dissipating.
   udtm: (d, v) => { d.deathTime = n(v); },
@@ -444,7 +452,7 @@ export const UNIT_SETTERS: Record<string, (d: UnitDef, v: Val) => void> = {
 
 /**
  * Unit field codes this file does NOT write, and why. Kept as data rather than as prose so
- * tools/unit-fields-test.cjs can assert that `UNIT_SETTERS` ∪ these ∪ the text/vitals codes cover
+ * tools/tests/unit-fields-test.cjs can assert that `UNIT_SETTERS` ∪ these ∪ the text/vitals codes cover
  * every unit-usable row of UnitMetaData.slk — an override that goes missing again fails a
  * test instead of quietly reverting a unit to its base type.
  *
@@ -739,7 +747,11 @@ export interface ObjectLayer {
   /** A CUSTOM CAMPAIGN's chapter (data/customCampaigns.ts): the map's object data lies OVER the
    *  campaign's `war3campaign.w3*`, so a stock type the chapter retunes starts from the row the
    *  campaign already made (Demo03's `nmsc` changes its abilities and keeps the campaign's Murloc
-   *  model) instead of from the install's. Custom ids already chain through `registry.get`. */
+   *  model) instead of from the install's. A CUSTOM id the campaign already made is the same:
+   *  the chapter's entry is laid over the campaign's row, never rebuilt from its install base.
+   *  "WarCraft: The Beginning"'s Act I Chapter One declares its Khadgar (`H602`, on `Hjai`) in
+   *  its own war3map.w3u with no field changed at all; rebuilt from Jaina, the hero wore her
+   *  model, portrait, name and spells instead of the campaign's young Khadgar. */
   over?: boolean;
 }
 
@@ -752,7 +764,7 @@ export function applyMapUnitData(registry: UnitRegistry, w3uBytes: Uint8Array, w
 
   // Custom table: NEW unit ids, each based on (oldId) an existing type.
   for (const obj of w3u.customTable.objects) {
-    const base = (layer.skin ? registry.get(obj.newId) : undefined) ?? registry.base(obj.oldId) ?? registry.get(obj.oldId);
+    const base = (layer.skin || layer.over ? registry.get(obj.newId) : undefined) ?? registry.base(obj.oldId) ?? registry.get(obj.oldId);
     if (!base) continue; // base type unknown (chained custom / non-unit) — skip, don't crash
     const def = cloneDef(base, obj.newId);
     // …and remembers what it was made from (UnitDef.baseId) — a skin layer's row is already the
@@ -977,10 +989,12 @@ function applyAbilityMods(def: AbilityDef, mods: AbilMod[], meta: MappedData, tr
       case "specialattach": def.specialAttach = list(m.value, true); break;
       case "lightningeffect": def.lightning = list(m.value, false).map((x) => x.toUpperCase()); break;
       case "animnames": def.animNames = list(m.value, true); break;
-      case "order": def.order = s(m.value).trim().toLowerCase(); break;
-      case "orderon": def.orderOn = s(m.value).trim().toLowerCase(); break;
-      case "orderoff": def.orderOff = s(m.value).trim().toLowerCase(); break;
-      case "unorder": def.unOrder = s(m.value).trim().toLowerCase(); break;
+      // `Order` / `Orderon` / `Orderoff` / `Unorder` are NOT the map's to change: "a copied ability is
+      // ordered by its base's order, the copy's Order String field is ignored: a Heal copy with
+      // "mend" takes "heal" and refuses "mend"" (Hive "Game & Editor — Facts Megathread" fact 49,
+      // in the 108-fact numbering of 2026-12-19, measured on Reforged 3.0.1). Channel's own order is
+      // a DATA field (`Ncl6`, data/abilities.ts) and is read.
+      case "order": case "orderon": case "orderoff": case "unorder": break;
       // `targs` is per level in the file and one list on the def; the World Editor writes the
       // LONG vocabulary (`enemies`), folded here to the one the engine reads.
       case "targs": def.targetFlags = normalizeTargetFlags(s(m.value)); break;
@@ -1035,7 +1049,7 @@ export function applyMapAbilityData(registry: AbilityRegistry, w3aBytes: Uint8Ar
   let count = 0;
 
   for (const obj of w3a.customTable.objects) {
-    const base = (layer.skin ? registry.get(obj.newId) : undefined) ?? registry.base(obj.oldId) ?? registry.get(obj.oldId);
+    const base = (layer.skin || layer.over ? registry.get(obj.newId) : undefined) ?? registry.base(obj.oldId) ?? registry.get(obj.oldId);
     if (!base) continue; // base ability unknown — skip (the clone would have no `code`)
     const def = cloneAbility(base, obj.newId);
     applyAbilityMods(def, obj.modifications as AbilMod[], meta, trigStr, registry);
@@ -1103,7 +1117,7 @@ export function applyMapBuffData(registry: AbilityRegistry, w3hBytes: Uint8Array
     changed.add(id.toLowerCase());
   };
   for (const obj of w3h.customTable.objects) {
-    const base = (layer.skin ? registry.buffSource(obj.newId) : undefined) ?? registry.baseBuffSource(obj.oldId);
+    const base = (layer.skin || layer.over ? registry.buffSource(obj.newId) : undefined) ?? registry.baseBuffSource(obj.oldId);
     install(obj.newId, base, obj.modifications as AbilMod[]);
   }
   for (const obj of w3h.originalTable.objects) {
@@ -1234,7 +1248,7 @@ export function applyMapUpgradeData(registry: UpgradeRegistry, w3qBytes: Uint8Ar
   let count = 0;
 
   for (const obj of w3q.customTable.objects) {
-    const base = (layer.skin ? registry.get(obj.newId) : undefined) ?? registry.base(obj.oldId) ?? registry.get(obj.oldId);
+    const base = (layer.skin || layer.over ? registry.get(obj.newId) : undefined) ?? registry.base(obj.oldId) ?? registry.get(obj.oldId);
     if (!base) continue;
     const def = cloneUpgrade(base, obj.newId);
     applyUpgradeMods(def, obj.modifications as AbilMod[], meta, trigStr);
@@ -1361,7 +1375,7 @@ export function applyMapItemData(registry: ItemRegistry, w3tBytes: Uint8Array, w
   const unknownItem = (id: string, mods: Array<{ id: string }>): ItemDef | undefined =>
     mods.some((m) => m.id.startsWith("i") && m.id !== "ides") ? blankItemDef(id) : undefined;
   for (const obj of w3t.customTable.objects) {
-    const base = (layer.skin ? registry.get(obj.newId) : undefined) ?? registry.base(obj.oldId) ?? registry.get(obj.oldId)
+    const base = (layer.skin || layer.over ? registry.get(obj.newId) : undefined) ?? registry.base(obj.oldId) ?? registry.get(obj.oldId)
       ?? unknownItem(obj.oldId, obj.modifications as AbilMod[]);
     if (!base) continue;
     const def = cloneItem(base, obj.newId);
@@ -1533,6 +1547,7 @@ export function applyMapTechData(
   tech: TechRegistry,
   files: { w3u?: Uint8Array; w3t?: Uint8Array; w3a?: Uint8Array; w3q?: Uint8Array },
   wtsBytes?: Uint8Array,
+  layer: ObjectLayer = {},
 ): number {
   const trigStr = makeTrigStr(wtsBytes);
   let count = 0;
@@ -1543,7 +1558,12 @@ export function applyMapTechData(
     // rawcode as "this is an override of oldId".
     const id = newId && newId !== "\0\0\0\0" ? newId : oldId;
     const isClone = id !== oldId;
-    const base = tech.get(oldId); // overlay-aware, so a chained custom inherits its parent
+    // Overlay-aware, so a chained custom inherits its parent. Over a custom campaign's data
+    // (ObjectLayer.over) a custom id the CAMPAIGN already declared starts from the campaign's
+    // node, never its stock base: a chapter re-listing the campaign's barracks with no field
+    // changed would otherwise hand it the stock building's Trains and Requires.
+    const prior = layer.over && isClone ? tech.overlay(id) : undefined;
+    const base = prior ?? tech.get(oldId);
     const def = cloneTech(base, id);
     if (!base.id) def.name = id; // no base row at all (a Farm has no tech node) — start blank
     const touched = applyTechMods(def, mods, trigStr);

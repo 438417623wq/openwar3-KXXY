@@ -36,7 +36,7 @@ reference for the iPhone launcher's wording and behaviour. It is outside Android
 app assets and is not shipped. The APK page and stylesheet remain unchanged in
 `../public/launcher/index.html` and `../public/launcher/launcher.css`, used by
 `../src/ui/iosLauncher.ts`. The same manifest records all three launcher hashes,
-and `../tools/kxxy-ios-defaults-test.mjs` checks the files against it.
+and `../tools/tests/kxxy-ios-defaults-test.mjs` checks the files against it.
 
 ## 0.5.921 modes update (floating ball, RPG / LOL, Auto L/R)
 
@@ -127,17 +127,51 @@ picking visible world targets and order predicates.
   per-mode ModeProfile toggles (血条/伤害飘字/血条颜色), RPG/LOL layout editing on the
   current layout, LOL eight-key hint and layout transfer, ball marks from generated
   defaults, `clearRpgCombatZone`.
-- `src/ui/kxxy/mobile.ts`: RPG pages seven active skill slots (4 + 3 extra arc) with
-  learning orb/badge/bar and active item-skill orbs; LOL shows eight fixed cells bound
-  to command-card rows 2/1, a 3-column expanded backpack and no paging/hide toggles;
-  recall orb, loot drawer/rows, NPC interaction, new backpack tabs/footer/quick cast.
+- `src/ui/kxxy/rpgController.ts`: MeleeUIRpg's RPG/LOL gesture state machine on the
+  `AndroidMatchHost` bridge (`src/ui/androidMatch.ts`, implemented in
+  `src/render/mapViewer.ts`; `RtsController.rpgCast` / `playerStartLocation` in
+  `src/game/rts.ts`): skill drag-aim/cancel, quick-cast vs two-click arming, hold 450 ms
+  skill/item card vs autocast toggle, attack hold-180 ms swing, minion/gate attack kinds,
+  precise lock + auto attack 0.1 s scan + auto chase (900 leash/6 s/0.8 s retry/350 ms
+  pace), joystick 110/320 ms reorder + 1.5 s busy override, recall (2 s teleport,
+  multiplayer hg, long-press per-map settings), learning bar LearningState (autoOpen,
+  no command-card page switch), bag/warehouse/transfer, loot drawer + pickup + pet,
+  carried-item swap/give/drop, shop/waygate interact, camera lock follow, page menu
+  return-to-root, LOL fixed 8-cell grid and root-card sync, hidesConsole gate.
+- Classic console handoff: `MeleeUIRpg.hidesConsole()` drives `KxxyMobile` (body
+  `kxxy-console-replaced` hides `.hud-console`/`.hud-console-background`/`.hud-herobar`/
+  `.hud-stock-sys`; `AndroidMatchHost.rpgConsoleHidden` -> `MapViewerScene.setRpgConsoleHidden`
+  calls `ConsoleUi.setArtVisible` on top of the map's own `consoleTop/consoleBottom` hides) and
+  moves `.hud-minimap` between the classic console slot and the RPG minimap slot; the `!fullHud`
+  branch restores the classic top/bottom bars and keeps only hero/warehouse portraits + joystick;
+  live=false (menus/dialogs/editor) and dispose always restore the classic console; Quests/Allies
+  buttons call `driver.openConsolePanel('quests'/'allies')` before falling back to F9/F11.
+- Classic console handoff: `MeleeUIRpg.hidesConsole()` drives `KxxyMobile` (body
+  `kxxy-console-replaced` hides `.hud-console`/`.hud-console-background`/`.hud-herobar`/
+  `.hud-stock-sys`; `AndroidMatchHost.rpgConsoleHidden` -> `MapViewerScene.setRpgConsoleHidden`
+  calls `ConsoleUi.setArtVisible` on top of the map's own `consoleTop/consoleBottom` hides) and
+  moves `.hud-minimap` between the classic console slot and the RPG minimap slot; the `!fullHud`
+  branch restores the classic top/bottom bars and keeps only hero/warehouse portraits + joystick;
+  live=false (menus/dialogs/editor) and dispose always restore the classic console; Quests/Allies
+  buttons call `driver.openConsolePanel('quests'/'allies')` before falling back to F9/F11.
+- `src/ui/kxxy/mobile.ts`: pure DOM view driven by `RpgController` — builds the 0.5.921
+  layout (RPG seven skill slots paged, LOL eight fixed cells bound to command-card rows
+  2/1, learning orb/badge/bar, item-skill orbs, recall orb, loot drawer/rows, NPC
+  interaction, backpack tabs/footer/quick cast, passive strip), forwards pointer events
+  to the controller, paints the SVG world overlay (range/aim/AoE/lock/pickup markers)
+  and hides the RPG widgets (classic console stays) when `hidesConsole()` is false.
 - `tools/kxxy-ios-defaults.mjs`: reads 14 Java sources (adding `RpgHealthBarPalette` and
   `LolCommandGrid`) and emits `IOS_BALL_MARKS`, `IOS_BROWSER_SNAPSHOT` (including
   `profiles`, `rpgLayout`, `customRpgLayout`, `customSkillKeys`, `rpgZoomPresets`,
   `minimapCreeps`, health-bar colours) and `IOS_CONTROL_ICONS`.
-- Tests: `tools/kxxy-ios-defaults-test.mjs`, `tools/android-auto-lr-test.mjs` (six
+- Tests: `tools/tests/kxxy-ios-defaults-test.mjs`, `tools/tests/android-auto-lr-test.mjs` (six
   cards, v2 30-module layouts, LOL geometry, old `Moba` store migration),
-  `tools/ios-touch-controls-test.cjs`, `tools/android-touch-ownership-test.mjs`.
+  `tools/tests/kxxy-rpg-control-test.mjs` (controller state machine against a stand-in host),
+  `tools/tests/kxxy-console-hud-test.mjs` (hidesConsole art switch, classic fallback, minimap handoff,
+  top-bar console panels),
+  `tools/tests/kxxy-console-hud-test.mjs` (hidesConsole art switch, classic fallback, minimap handoff,
+  top-bar console panels),
+  `tools/tests/ios-touch-controls-test.cjs`, `tools/tests/android-touch-ownership-test.mjs`.
 
 The launcher files retained for the iPhone are described above; no donor combat AI,
 engine runtime, or game assets are part of this port. OpenWar3's own simulation still

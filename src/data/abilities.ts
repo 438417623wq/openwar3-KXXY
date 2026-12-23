@@ -1053,10 +1053,12 @@ export const KNOWN_ABILITIES: Record<string, { target: TargetType; autocast?: bo
   // Passive indicators whose EFFECT is the upgrade itself, not an ability: the button is a
   // "you have this now" badge (their art is PASBTN*, the passive button family). Bombs is the
   // `renw` weapon slot, Storm Hammers the `rasd` line spill, Barrage the `rtma` unit swap —
-  // all three already land in the sim, so the badge and the behaviour agree.
+  // all three already land in the sim, so the badge and the behaviour agree. Barrage is also
+  // read off the list: its row rides the rocket slot and spreads each volley over every flyer
+  // in reach (World.fireBarrage).
   Agyb: { target: "passive" }, // Flying Machine Bombs (`Rhgb`)
   Asth: { target: "passive" }, // Storm Hammers (`Rhhb`)
-  Aroc: { target: "passive" }, // Barrage (`Rhrt`)
+  Aroc: { target: "passive" }, // Barrage (`Rhrt`) — World.fireBarrage
   // === Passives the SIM reads off the ability list ===
   // These cast nothing, but recomputeStats DERIVES a unit property from them, and a unit only
   // carries an ability that survives buildInitialAbilities — which keeps exactly what is
@@ -2192,10 +2194,24 @@ function parseButtonPos(v: string): [number, number] {
  * `GetSpellTargetUnit` reads. Called again after a map's w3a edits (objectData), which may
  * rewrite any of these.
  */
+/** Ability CLASSES the engine never draws a button for, whatever their row says. Keyed on the
+ *  base `code`, so a map's copy of one is buttonless too.
+ *
+ *  `Apxf` Phoenix Fire: its 1.30.4 row has an `Art` (BTNMarkOfFire), `Buttonpos=0,2`, a Tip and
+ *  an Ubertip, and the real 1.30.4 client still shows nothing in that cell or anywhere else on
+ *  the Phoenix's card (only Spell Immunity 2,2 and Resistant Skin 3,2 — the developer's
+ *  screenshot). Blizzard's own later data agrees: 1.32 gave the Phoenix a separate passive
+ *  ICON, `Ahpe` "Phoenix" (EditorSuffix "(Icon)"), on that same 0,2 cell, with an Ubertip that
+ *  describes Phoenix Fire. A badge on the fire's cell that explains the fire only makes sense if
+ *  the fire itself never had a button. Drawing it put two buttons on 0,2, and the second one got
+ *  pushed to 1,2. */
+const ENGINE_BUTTONLESS: ReadonlySet<string> = new Set(["Apxf"]);
+
 /** The row-shaped codes — Channel and the Spellbook — read their own columns into the def. Run
  *  by the loader and again after a map's w3a edits, which may rewrite any of them. */
 export function shapeRow(def: AbilityDef): void {
   if (def.code === "ANcl") shapeChannel(def);
+  else if (ENGINE_BUTTONLESS.has(def.code)) def.buttonHidden = true;
   else if (def.code === "Aspb") {
     // `spb1` "Spell List" — a comma list of ability ids, kept verbatim in dataStr.
     def.bookSpells = (def.levelData[0]?.dataStr[0] ?? "").split(",").map((s) => s.trim()).filter((s) => s.length === 4);
