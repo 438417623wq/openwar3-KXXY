@@ -36,7 +36,7 @@ reference for the iPhone launcher's wording and behaviour. It is outside Android
 app assets and is not shipped. The APK page and stylesheet remain unchanged in
 `../public/launcher/index.html` and `../public/launcher/launcher.css`, used by
 `../src/ui/iosLauncher.ts`. The same manifest records all three launcher hashes,
-and `../tools/kxxy-ios-defaults-test.mjs` checks the files against it.
+and `../tools/tests/kxxy-ios-defaults-test.mjs` checks the files against it.
 
 ## 0.5.921 modes update (floating ball, RPG / LOL, Auto L/R)
 
@@ -164,14 +164,14 @@ picking visible world targets and order predicates.
   `LolCommandGrid`) and emits `IOS_BALL_MARKS`, `IOS_BROWSER_SNAPSHOT` (including
   `profiles`, `rpgLayout`, `customRpgLayout`, `customSkillKeys`, `rpgZoomPresets`,
   `minimapCreeps`, health-bar colours) and `IOS_CONTROL_ICONS`.
-- Tests: `tools/kxxy-ios-defaults-test.mjs`, `tools/android-auto-lr-test.mjs` (six
+- Tests: `tools/tests/kxxy-ios-defaults-test.mjs`, `tools/tests/android-auto-lr-test.mjs` (six
   cards, v2 30-module layouts, LOL geometry, old `Moba` store migration),
-  `tools/kxxy-rpg-control-test.mjs` (controller state machine against a stand-in host),
-  `tools/kxxy-console-hud-test.mjs` (hidesConsole art switch, classic fallback, minimap handoff,
+  `tools/tests/kxxy-rpg-control-test.mjs` (controller state machine against a stand-in host),
+  `tools/tests/kxxy-console-hud-test.mjs` (hidesConsole art switch, classic fallback, minimap handoff,
   top-bar console panels),
-  `tools/kxxy-console-hud-test.mjs` (hidesConsole art switch, classic fallback, minimap handoff,
+  `tools/tests/kxxy-console-hud-test.mjs` (hidesConsole art switch, classic fallback, minimap handoff,
   top-bar console panels),
-  `tools/ios-touch-controls-test.cjs`, `tools/android-touch-ownership-test.mjs`.
+  `tools/tests/ios-touch-controls-test.cjs`, `tools/tests/android-touch-ownership-test.mjs`.
 
 The launcher files retained for the iPhone are described above; no donor combat AI,
 engine runtime, or game assets are part of this port. OpenWar3's own simulation still

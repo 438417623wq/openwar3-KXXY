@@ -18,8 +18,7 @@ import type { TargetSkill } from "./targeting";
 //     how fast they notice, how much they build, how far they tech, whether they micro.
 //
 // **None of these numbers are Warcraft III's.** Nothing in the install describes an improved
-// AI, so unlike `src/ai/human.ts` and its three siblings — where a number is Blizzard's unless
-// a comment says otherwise — every value here is OURS, chosen to hit the brief in issue #124
+// AI, so unlike `Scripts\human.ai` and its three siblings, every value here is OURS, chosen to hit the brief in issue #124
 // and stated with the reasoning beside it. Treat them as tuning, not as reference data.
 
 /** One difficulty, in full. Everything the Computer+ brain reads about "how well do I play". */
@@ -171,7 +170,7 @@ export interface PlusProfile {
    * soldier standing outside those rows is on top of it: the opening Footmen a tier-2 mix no
    * longer names, the siege (`siegeLine`), the undead's Obsidian Statues (`always`) and the
    * anti-air (`antiAir`) — every one of which asks for its bodies with no reference to the
-   * ceiling. Measured over thirty headless minutes (tools/ai-plus-ladder-test.cjs) a Normal
+   * ceiling. Measured over thirty headless minutes (tools/tests/ai-plus-ladder-test.cjs) a Normal
    * computer with a 17-food ceiling stood on up to 31 food of soldiers, the most at the end of the
    * game, where each new tier had added its rows beside the last one's survivors (issue #210:
    * "build smaller armies even on late game"). With this on, those bodies are priced out of the

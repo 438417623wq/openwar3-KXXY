@@ -14,14 +14,17 @@ export const REVALIDATE = 300;
 
 export type Platform = "linux" | "windows" | "macos" | "android";
 
-/** `build` names the default build where a platform has others (VARIANTS): it heads the list under
+/** In the order the download buttons stand (components/OsFirst.tsx puts the visitor's own first).
+ *  `build` names the default build where a platform has others (VARIANTS): it heads the list under
  *  the button's chevron, as the same file the button itself downloads. */
 export const PLATFORMS: ReadonlyArray<{ id: Platform; label: string; format: string; ships: boolean; build?: string }> = [
   { id: "linux", label: "Linux", format: "AppImage", ships: true, build: "64-bit (x86-64)" },
   // ONE installer for 32- and 64-bit Windows: electron-builder packs both builds and the
   // installer picks the one the machine runs (root package.json `build.win`).
   { id: "windows", label: "Windows", format: "Installer", ships: true },
-  { id: "macos", label: "macOS", format: "DMG", ships: false },
+  // ONE universal DMG for Apple Silicon and Intel, uploaded by the macOS release workflow
+  // (../docs/macos.md). As for Android, `ships` only decides the button while GitHub is down.
+  { id: "macos", label: "macOS", format: "DMG", ships: true },
   // A sideloaded APK that updates itself from the release (../docs/android.md). `ships` only
   // decides what the button does while GitHub is unreachable; with GitHub up, the button is live
   // the day a release carries `OpenWar3-<version>-android.apk` — v0.4.30 was the first.

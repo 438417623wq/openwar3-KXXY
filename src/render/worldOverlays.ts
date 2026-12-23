@@ -2,6 +2,8 @@ import { worldLayer } from "../ui/stage";
 import { wc3ToHtml } from "../ui/wc3Text";
 import type { Options } from "../data/options";
 import { cooldownSweep } from "../ui/cooldownSweep";
+import { BarGl } from "./barGl";
+import { perfFlag } from "./mobilePerf";
 
 // The floating world overlays: a status bar above every visible unit, and the hover
 // slab under the cursor. Both are DOM, both live in the world layer (ui/stage.ts),
@@ -33,7 +35,7 @@ export interface HoverLine {
  */
 export interface BarAbility {
   icon: string | null; // decoded icon URL (the live art — never the greyed twin)
-  level: number; // current rank — the pips (or, past three, the printed number)
+  level: number; // current rank — the pips (three at most)
   cooldownLeft: number; // seconds remaining (0 = ready) — the number printed in the sweep
   cooldownFrac: number; // remaining fraction 0..1 — how much of the wedge is still dark
   noMana: boolean; // its caster cannot pay this rank's cost — the blue wash
@@ -46,13 +48,23 @@ export interface BarSpec {
   x: number;
   y: number;
   z: number; // the unit's drawn base — for air units, their altitude
-  selRadius: number; // world-space selection radius; sets the bar's width and float height
+  /** How far above `z` the bar floats, in world units: the top of the model's extents for the
+   *  Stand sequence, one height whatever it plays (render/modelExtents.ts). 0 → unknown, and the bar is lifted off the
+   *  selection radius instead. */
+  top?: number;
+  selRadius: number; // world-space selection radius; the fallback float height
+  /** UnitUI `scale` (Selection Scale) — sets the bar's LENGTH (see syncBars). */
+  selScale?: number;
   hpFrac: number; // 0..1
-  /** false → the HEALTH bar is left out and whatever else the bar carries (its mana, a hero's
-   *  badge) stands alone: "Bars Visibility: Only damaged or missing mana" over a body at full
-   *  health that has spent mana (issue #401). */
+  /** false → the HEALTH bar is not drawn: "Bars Visibility: Only damaged or missing mana" over
+   *  a body at full health that has spent mana (issue #401). Its PLACE is kept (it is made
+   *  invisible, not removed), so the mana bar under it never moves: when the body is then hurt
+   *  the health bar appears ABOVE the mana bar rather than pushing it down. */
   hpShown: boolean;
-  manaFrac: number | null; // null → no mana bar (unit has no mana pool, or it is not shown)
+  manaFrac: number | null; // null → no mana bar (the unit has no mana pool)
+  /** false → the mana bar is not drawn but keeps its place, exactly as `hpShown` (a body that
+   *  has lost health but not spent mana, under "Only damaged or missing mana"). */
+  manaShown: boolean;
   level: number | null; // null → no hero level badge
   isHero: boolean; // heroes get a wider bar
   /** Occupancy of a building/transport that holds units — the segmented bar WC3 floats under
@@ -116,6 +128,8 @@ export interface VoiceLabelSpec {
   y: number;
   z: number;
   selRadius: number; // as a bar's: the tag rides just above where the unit's bar floats
+  /** As `BarSpec.top`. */
+  top?: number;
   name: string;
   /** The label number, or null when it is the only one of its kind. */
   n: number | null;
@@ -129,6 +143,8 @@ export interface HoverTip {
   y: number;
   z: number;
   radius: number;
+  /** As `BarSpec.top`: where the unit's bar floats, which the slab sits just above. */
+  top?: number;
   lines: HoverLine[];
 }
 
@@ -139,6 +155,8 @@ export interface OverlayHost {
     worldToScreen(out: Float32Array, v: Float32Array, viewport: Float32Array): Float32Array;
   };
   viewport(): Float32Array;
+  /** The point the camera looks at (MapViewerScene.target) — where the bars' scale is measured. */
+  focus?(): ArrayLike<number> | null;
   /** One player-colour SLOT as a CSS colour — `render/teamColor.ts`'s `teamColorCss`, which
    *  reads the install's own `TeamColorNN.blp`. Handed in rather than reached for, because a
    *  swatch is a VFS read and neither this module nor the controller opens the archives; null
@@ -164,8 +182,8 @@ export interface OverlayHost {
 //                              So ALT is not a second switch — it INVERTS the row for as long
 //                              as it is held (RtsController). The third value, `damaged`, is
 //                              ours: a health bar only over a body that has lost health and a
-//                              mana bar only over one that has spent mana, each on its own.
-//                              It is a SOFTER `off`, so ALT shows every bar in full under it.
+//                              mana bar only over one that has spent mana, each on its own
+//                              (a hero's whole panel when either). ALT hides every bar under it.
 //   "Healthbars:"              Default, or Team Colored (a row of ours — see the option table).
 //
 // Read live, per frame, so a change on the screen is on the field the moment it is made.
@@ -178,6 +196,7 @@ export type BarsVisibility = "off" | "always" | "damaged";
 
 let barsVisibility: BarsVisibility = "always";
 let barStyle: HealthBarStyle = "default";
+let heroPanels = true;
 
 /** Push the Gameplay panel's health-bar rows onto the overlays. Called at boot with the
  *  committed options and again by the Options screen on every change, exactly as
@@ -186,6 +205,18 @@ export function applyHealthBarOptions(opts: Options): void {
   const v = opts.barsVisibility;
   barsVisibility = v === "off" || v === "damaged" ? v : "always";
   barStyle = opts.healthBarStyle === "team" ? "team" : "default";
+  heroPanels = opts.heroStatusBars !== false;
+  // The DOM half of the plain look (the stacked tracks, style.css) is one class on the root
+  // rather than a per-bar write, so a change on the Options screen lands on every bar at once.
+  if (typeof document !== "undefined") document.documentElement.classList.toggle("plain-statbars", !heroPanels);
+}
+
+/** "Use special hero status bars" (PR #488). ON: a hero floats the framed panel — level square,
+ *  gold frame, fuller tracks — and an ordinary caster's mana bar sits a small gap under its
+ *  health. OFF: every unit, heroes included, wears the same plain bar with its tracks stacked
+ *  flush, and "Only damaged or missing mana" answers bar by bar for heroes too. */
+export function heroStatusBars(): boolean {
+  return heroPanels;
 }
 
 /** "Bars Visibility:" — which bodies are to carry a bar. (ALT inverts it; the controller owns
@@ -216,19 +247,44 @@ const CREEP_BAR_COLOR = "#974b58";
 const PASSIVE_BAR_COLOR = "#656b0c";
 
 const MIN_RING_PX = 12; // don't let rings vanish when zoomed far out
+const HOVER_OVER_BAR = 14; // px from a bar's middle to the hover slab's foot (half a hero panel and a gap)
+const PPU_PROBE = 100; // world units — the step `project` measures a screen scale over
+/** The GL bars' fill tints — ui/hud.ts STATBAR_TINT, the colours the DOM slabs are baked in. */
+const GREEN_RGB: [number, number, number] = [0, 1, 0];
+const YELLOW_RGB: [number, number, number] = [1, 1, 0];
+const RED_RGB: [number, number, number] = [1, 0, 0];
+/** …and the mana fill's measured rows, top to bottom (ui/hud.ts MANA_ROWS.mana), 0..1. */
+const MANA_ROWS_RGB: ReadonlyArray<[number, number, number]> = [
+  [49 / 255, 157 / 255, 205 / 255], [0, 137 / 255, 210 / 255], [0, 139 / 255, 202 / 255], [25 / 255, 130 / 255, 174 / 255],
+];
 /** How far up a gold mine's body its worker count sits, in the mine's own foreshortened
  *  radii: a little above the centre of the pit, where the game prints it (syncCrewLabels). */
 const CREW_LABEL_LIFT = 0.45;
 
-// The bar's shape, measured off the real client (Warcraft III/Screenshots, 1424×720).
+// The bar's shape, measured off the real client.
 //
-// Its HEIGHT is fixed: a peasant's bar and a Town Hall's are both ~7px of frame there, only
-// four times apart in width. Its WIDTH grows with how big the thing is on screen — 64px of
-// fill for a peasant, 298px for a Town Hall — with the peasant's as the floor.
+// Its HEIGHT is fixed on screen: ~7px of frame at 720 lines (Warcraft III/Screenshots,
+// 1424×720), and 11 rows — 7 of fill — at 1080 in the developer's own screenshots
+// (2026-12-16), at the default camera and fully zoomed in alike. A Peon's bar and a Great
+// Hall's are the same thickness.
+//
+// Its LENGTH is the unit's Selection Scale (UnitUI `scale` — "Higher selection scale = longer
+// health bar", Hive Workshop; Warsmash sizes it off the same field), times the ZOOM. In those
+// 1080-line screenshots the fill is ~45px per unit of scale wherever the unit stands — Peon (1)
+// 44 at the bottom of the picture, Great Hall (6.6) 298 at the top, Troll Burrow (2.75) 123,
+// Altar of Storms (4.5) 202, Tauren Chieftain (2) 90 in the middle — so it is NOT a length in
+// the world, which the perspective would draw a third bigger at the bottom than at the top.
+// What it does follow is the camera's distance: fully zoomed in, every bar is ×1.43 (the Great
+// Hall 426, a Grunt 63), exactly as much as the world under the screen's centre grew. So the
+// bar is a world length measured at the camera's FOCUS (`focusPpu`) and drawn at that one
+// scale everywhere on the screen: STATBAR_FILL_PER_SCALE world units per unit of scale, which
+// puts 45px on a scale-1 unit where our picture matches the screenshot's (our default 2400).
 const STATBAR_H_FRAC = 7 / 720; // outer height, as a fraction of the viewport's
 const STATBAR_MIN_H = 7; // …never below the client's own 5 rows of fill plus its frame
-const STATBAR_W_FRAC = 64 / 1424; // the smallest bar's fill, as a fraction of the viewport's width
-const STATBAR_MAX_W = 5; // × that, so a Town Hall's bar can reach the width the game gives it
+const STATBAR_FILL_PER_SCALE = 57; // world units of FILL per unit of Selection Scale, at the focus
+const STATBAR_DEFAULT_PPU = 0.79; // px per world unit at the focus, 1080 lines, our default camera — the fallback
+const STATBAR_MIN_FILL = 12; // px — a critter's bar far off still reads as a bar
+const STATBAR_FRAME_W = 4; // the track's 2px black ends (.unit-hpbar-track), outside the fill
 
 // The two bars a unit WITH MANA wears, matched by eye to footage of the original (the 1.30
 // client draws them; no file describes them): health over a thinner mana bar, a small gap
@@ -236,7 +292,8 @@ const STATBAR_MAX_W = 5; // × that, so a Town Hall's bar can reach the width th
 // the right, all of it in a gold frame — with both bars a touch fuller than a unit's. Every
 // size is a share of the frame-constant bar height, so it scales with the viewport like the
 // bar itself; the colours are ours (the gold is the HUD's `--gold`), not the clip's, which
-// was a compressed video. See .unit-hpbar.is-hero in style.css.
+// was a compressed video. See .unit-hpbar.is-hero in style.css. With "Use special hero status
+// bars" off (heroStatusBars) there is no panel at all and the two tracks touch.
 const MANABAR_SCALE = 0.65; // a unit's mana bar, × the health bar's height
 const MANABAR_GAP_SCALE = 1 / 5.5; // the gap above it, never under 2px (1px vanishes over a unit)
 const HERO_HP_SCALE = 1.1; // a hero's health bar, × an ordinary one
@@ -245,6 +302,12 @@ const HERO_FRAME_SCALE = 1 / 5.5; // the gold frame and its dividers (2px at 108
 const HERO_LEVEL_W_SCALE = 2.7; // the level square's width
 const HERO_LEVEL_FONT_SCALE = 1.7; // the level number's size
 
+// The occupancy bar of a hold, measured off the original (a Zeppelin full of eight, 59px wide):
+// one black frame holding the seats, ~2px of it between two of them, tucked right under the
+// health bar with a single line of black between the two fills. The CSS says the same.
+const SEAT_GAP = 2;
+const GARRISON_GAP = -1;
+
 // The ally-hero spell row. Small and quiet on purpose: it is something you read out of the
 // corner of your eye while looking at the fight, not a second command card. Sized off the bar
 // it hangs over (which is itself sized off the viewport), so it tracks zoom with everything
@@ -252,10 +315,9 @@ const HERO_LEVEL_FONT_SCALE = 1.7; // the level number's size
 const ABIL_ICON_SCALE = 2.2; // × the bar's own height
 const ABIL_ICON_MIN = 12;
 const ABIL_ICON_MAX = 22;
-// Past this rank the pips stop being readable at this size and the number is drawn instead.
-// Three is the melee ceiling for an ordinary hero spell (an ultimate has one rank), so on a
-// melee map nothing ever reaches the fallback — it is there for the custom maps that raise
-// `levels` past what the learn page was drawn for.
+// The most pips a rank draws. Three is the melee ceiling for an ordinary hero spell (an ultimate has
+// one rank); a custom map that raises `levels` past it still shows three — a printed number there
+// was taller than the pips and pushed the icon up off the row (the developer, 2026-12-16).
 const ABIL_MAX_PIPS = 3;
 
 // A floating status bar drawn above a unit: a hero level badge (left), an HP bar,
@@ -287,6 +349,7 @@ interface HpBar {
   last: {
     hpFrac: number;
     hpShown: boolean;
+    manaShown: boolean;
     state: string;
     manaFrac: number | null;
     level: number | null;
@@ -351,7 +414,7 @@ function makeHpBar(layer: HTMLElement): HpBar {
     root, bars, level, hpTrack, hp, manaTrack, mana, garrisonRow, abilRow,
     // NaN/undefined-ish seeds so the first sync writes everything; `hidden` matches the
     // element's actual initial state.
-    last: { hpFrac: NaN, hpShown: true, state: "", teamColor: "\0", manaFrac: NaN, level: NaN, garrison: "\0", abilities: "\0", barW: NaN, barH: NaN, left: NaN, top: NaN, hidden: true },
+    last: { hpFrac: NaN, hpShown: true, manaShown: true, state: "", teamColor: "\0", manaFrac: NaN, level: NaN, garrison: "\0", abilities: "\0", barW: NaN, barH: NaN, left: NaN, top: NaN, hidden: true },
   };
 }
 
@@ -421,6 +484,120 @@ export class WorldOverlays {
   private screen2 = new Float32Array(2);
 
   constructor(private host: OverlayHost) {}
+
+  /** A phone's bars drawn into the world's own frame (render/barGl.ts), or null for DOM bars. */
+  private glBars: BarGl | null = null;
+
+  /** Draw the bars with WebGL from now on (a phone: render/mobilePerf.ts). */
+  useGl(gl: WebGLRenderingContext): void {
+    if (this.glBars) return;
+    try {
+      this.glBars = new BarGl(gl);
+    } catch (err) {
+      console.warn("[bars] WebGL bars unavailable, keeping DOM bars:", err);
+    }
+  }
+
+  /** The GL bars this frame collected, into the frame being drawn (after the world). */
+  renderGl(): void {
+    this.glBars?.render();
+  }
+
+  /** A CSS colour (`#rrggbb` or `rgb(r, g, b)`) as 0..1 channels, cached. */
+  private rgbCache = new Map<string, [number, number, number]>();
+  private rgbOf(css: string): [number, number, number] {
+    let c = this.rgbCache.get(css);
+    if (c) return c;
+    const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(css);
+    const fn = /rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)/i.exec(css);
+    c = hex ? [parseInt(hex[1], 16) / 255, parseInt(hex[2], 16) / 255, parseInt(hex[3], 16) / 255]
+      : fn ? [+fn[1] / 255, +fn[2] / 255, +fn[3] / 255] : [0, 1, 0];
+    this.rgbCache.set(css, c);
+    return c;
+  }
+
+  /**
+   * One bar into the GL batch, laid out exactly as the DOM bar's box model lays it out (style.css
+   * `.unit-hpbar*`): in CSS pixels around the centre (`cx`, `cy`), scaled by `dpr` into the
+   * drawing buffer. Tracks are content `h` plus a 1px black frame above and below and 2px at
+   * each end; a hero's panel is the level square and the bars in a gold frame `F` wide.
+   */
+  private glBar(gb: BarGl, s: BarSpec, cx: number, cy: number, barW: number, barH: number, team: string | null, dpr: number): void {
+    const hero = s.level !== null;
+    const F = hero ? Math.max(1, Math.round(barH * HERO_FRAME_SCALE)) : 0;
+    const hpH = hero ? Math.round(barH * HERO_HP_SCALE) : barH;
+    const manaH = hero ? Math.round(barH * HERO_MANA_SCALE) : Math.max(3, Math.round(barH * MANABAR_SCALE));
+    // Plain bars (heroStatusBars() off) stack their tracks flush — html.plain-statbars in style.css.
+    const flush = !heroPanels;
+    const manaGap = hero ? F : flush ? 0 : Math.max(2, Math.round(barH * MANABAR_GAP_SCALE));
+    const colGap = hero ? F : flush ? 0 : 1;
+    // The column: which tracks, each its outer height.
+    // An undrawn health or mana bar keeps its room (syncBars: `visibility`, not `hidden`).
+    const rows: Array<{ kind: "hp" | "mana" | "garrison"; h: number }> = [{ kind: "hp", h: hpH + 2 }];
+    if (s.manaFrac !== null) rows.push({ kind: "mana", h: manaH + 2 });
+    if (s.garrison) rows.push({ kind: "garrison", h: barH + 2 });
+    if (!hero && !s.hpShown && (s.manaFrac === null || !s.manaShown) && !s.garrison) return;
+    let colH = 0;
+    const gapOver = (kind: "hp" | "mana" | "garrison"): number => (kind === "mana" ? manaGap : kind === "garrison" ? GARRISON_GAP : colGap);
+    rows.forEach((r, i) => (colH += r.h + (i === 0 ? 0 : gapOver(r.kind))));
+    const levelW = hero ? Math.round(barH * HERO_LEVEL_W_SCALE) : 0;
+    const totalW = hero ? F + levelW + F + barW + F : barW;
+    const totalH = hero ? F + colH + F : colH;
+    const x0 = cx - totalW / 2;
+    const y0 = cy - totalH / 2;
+    const X = (v: number): number => Math.round(v * dpr);
+    const R = (x: number, y: number, w: number, h: number, r: number, g: number, b: number, r2 = r, g2 = g, b2 = b): void =>
+      gb.rect(X(x), X(y), X(x + w) - X(x), X(y + h) - X(y), r, g, b, 1, r2, g2, b2);
+    let bx = x0;
+    let by = y0;
+    if (hero) {
+      // The 1px black outline (its box-shadow), the gold panel, the level square and number.
+      R(x0 - 1, y0 - 1, totalW + 2, totalH + 2, 0, 0, 0);
+      R(x0, y0, totalW, totalH * 0.3, 0xf3 / 255, 0xdc / 255, 0x9a / 255, 0xd8 / 255, 0xb4 / 255, 0x5a / 255);
+      R(x0, y0 + totalH * 0.3, totalW, totalH * 0.45, 0xd8 / 255, 0xb4 / 255, 0x5a / 255, 0xa8 / 255, 0x84 / 255, 0x3e / 255);
+      R(x0, y0 + totalH * 0.75, totalW, totalH * 0.25, 0xa8 / 255, 0x84 / 255, 0x3e / 255, 0x7a / 255, 0x5c / 255, 0x28 / 255);
+      R(x0 + F, y0 + F, levelW, colH, 0x2a / 255, 0x26 / 255, 0x22 / 255);
+      gb.number(String(s.level), X(x0 + F + levelW / 2), X(y0 + F + colH / 2), X(Math.round(barH * HERO_LEVEL_FONT_SCALE)));
+      bx = x0 + F + levelW + F;
+      by = y0 + F;
+    }
+    rows.forEach((r, i) => {
+      if (i > 0) by += gapOver(r.kind);
+      if (r.kind === "garrison" && s.garrison) {
+        const slots = Math.max(1, Math.round(s.garrison.slots));
+        // One track under all of them, a line of it showing between two seats (.unit-hpbar-garrison).
+        R(bx, by, barW, r.h, 0, 0, 0);
+        const cw = (barW - 4 - (slots - 1) * SEAT_GAP) / slots;
+        for (let k = 0; k < slots && k < s.garrison.filled; k++) {
+          const sx = bx + 2 + k * (cw + SEAT_GAP);
+          gb.fill(X(sx), X(by + 1), X(sx + cw) - X(sx), X(by + r.h - 1) - X(by + 1), 1, 1, 1, 0);
+        }
+      } else if (r.kind === "mana") {
+        if (s.manaShown) {
+          // Flat measured rows, not a tinted slab (ui/hud.ts MANA_ROWS), cut to the fraction.
+          R(bx, by, barW, r.h, 0, 0, 0);
+          const fx = X(bx + 2);
+          const fw = Math.round((X(bx + barW - 2) - fx) * Math.max(0, Math.min(1, s.manaFrac ?? 0)));
+          const y0 = X(by + 1);
+          const y1 = X(by + r.h - 1);
+          const n = MANA_ROWS_RGB.length;
+          if (fw > 0) {
+            for (let k = 0; k < n; k++) {
+              const ya = y0 + Math.round(((y1 - y0) * k) / n);
+              const yb = y0 + Math.round(((y1 - y0) * (k + 1)) / n);
+              const c = MANA_ROWS_RGB[k];
+              if (yb > ya) gb.rect(fx, ya, fw, yb - ya, c[0], c[1], c[2]);
+            }
+          }
+        }
+      } else if (s.hpShown) {
+        R(bx, by, barW, r.h, 0, 0, 0);
+        const c = team ? this.rgbOf(team) : s.hpFrac > 0.6 ? GREEN_RGB : s.hpFrac > 0.3 ? YELLOW_RGB : RED_RGB;
+        gb.fill(X(bx + 2), X(by + 1), X(bx + barW - 2) - X(bx + 2), X(by + r.h - 1) - X(by + 1), s.hpFrac, c[0], c[1], c[2]);
+      }
+      by += r.h;
+    });
+  }
 
   /**
    * The canvas geometry every projection this frame shares.
@@ -517,6 +694,30 @@ export class WorldOverlays {
     return true;
   }
 
+  /**
+   * CSS pixels per world unit at the camera's FOCUS — the one scale every bar this frame is
+   * drawn at (see STATBAR_FILL_PER_SCALE: the game sizes a bar off the zoom, not off how deep
+   * in the picture the unit stands). Measured across the screen: along world X, and along Y
+   * for a camera turned side-on, the longer of the two. 0 when the host has no focus to give.
+   */
+  private focusPpu(): number {
+    const focus = this.host.focus?.();
+    if (!focus) return 0;
+    const g = this.frameGeom;
+    this.world[0] = focus[0];
+    this.world[1] = focus[1];
+    this.world[2] = focus[2];
+    this.host.camera.worldToScreen(this.screen, this.world, g.viewport);
+    let best = 0;
+    for (let axis = 0; axis < 2; axis++) {
+      this.world2.set(this.world);
+      this.world2[axis] += PPU_PROBE;
+      this.host.camera.worldToScreen(this.screen2, this.world2, g.viewport);
+      best = Math.max(best, Math.abs(this.screen2[0] - this.screen[0]));
+    }
+    return best / PPU_PROBE / g.dpr;
+  }
+
   /** slot → the CSS colour a Team Colored bar wears, or null when there is no swatch to read
    *  (no install mounted) and the bar keeps the ordinary green→red art. Cached: the swatches
    *  never change (render/teamColor.ts), and this is asked once per bar per frame. */
@@ -546,23 +747,44 @@ export class WorldOverlays {
     const g = this.frameGeom;
     // Frame-constant, not unit-constant: the bar's floor width and its fixed height come from
     // the viewport, which cannot change while this loop runs.
-    const minW = g.clientW * STATBAR_W_FRAC;
-    const maxW = minW * STATBAR_MAX_W;
     const barH = Math.max(STATBAR_MIN_H, Math.round(g.clientH * STATBAR_H_FRAC));
     const teamStyle = healthBarStyle() === "team"; // frame-constant: one read, not one per bar
     const abilPx = Math.max(ABIL_ICON_MIN, Math.min(ABIL_ICON_MAX, Math.round(barH * ABIL_ICON_SCALE)));
+    // Frame-constant too: the zoom's scale, which every bar's LENGTH is drawn at. With no focus
+    // to measure (a host without one), the 1080-line default camera's.
+    const ppu = this.focusPpu() || (STATBAR_DEFAULT_PPU * g.clientH) / 1080;
 
+    const gb = this.glBars && !perfFlag("dombars") ? this.glBars : null; // `dombars`: A/B
+    this.glBars?.begin(g.w, g.h);
     let n = 0;
     for (const s of specs) {
-      if (!this.project(s.x, s.y, s.z, s.selRadius)) continue;
+      // Floats at the top of the model's extents (BarSpec.top) — a point in the WORLD, so the
+      // bar stays over the unit's head however the camera is tilted — or, with no extents to
+      // go on, one foreshortened selection radius over its base as before.
+      const lift = s.top ?? 0;
+      if (!this.project(s.x, s.y, s.z + lift, s.selRadius)) continue;
       const p = this.proj;
+      // A phone's bar is drawn into the frame (render/barGl.ts) — all but an ally hero's with its
+      // spell row, which stays DOM: icons, sweeps and pips are a page's work, and there are few.
+      if (gb && !s.abilities?.length) {
+        const w = Math.round(Math.max(STATBAR_MIN_FILL, (s.selScale ?? s.selRadius / 36) * STATBAR_FILL_PER_SCALE * ppu)) + STATBAR_FRAME_W;
+        const team = teamStyle ? this.barColor(s.colorSlot) : null;
+        this.glBar(gb, s, Math.round(p.sx / g.dpr), Math.round((g.h - p.sy) / g.dpr - (lift ? 0 : p.ry + 24)), w, barH, team, g.dpr);
+        continue;
+      }
       const bar = this.hpBars[n] ?? (this.hpBars[n] = makeHpBar(worldLayer()));
       n++;
       const last = bar.last;
 
       if (last.hpShown !== s.hpShown) {
         last.hpShown = s.hpShown;
-        bar.hpTrack.hidden = !s.hpShown;
+        // `visibility`, never `hidden`: the track keeps its room, so the bar's box — and with it
+        // the mana bar's place — is the same whether or not the health bar is drawn (no snap).
+        bar.hpTrack.style.visibility = s.hpShown ? "" : "hidden";
+      }
+      if (last.manaShown !== s.manaShown) {
+        last.manaShown = s.manaShown;
+        bar.manaTrack.style.visibility = s.manaShown ? "" : "hidden"; // as the health track
       }
       if (last.hpFrac !== s.hpFrac) {
         last.hpFrac = s.hpFrac;
@@ -617,7 +839,7 @@ export class WorldOverlays {
             bar.garrisonRow.replaceChildren();
             for (let i = 0; i < slots; i++) {
               const cell = document.createElement("div");
-              cell.className = "unit-hpbar-track unit-hpbar-slot";
+              cell.className = "unit-hpbar-slot";
               const fill = document.createElement("div");
               fill.className = "unit-hpbar-fill";
               // A taken slot is GOLD, never the health bar's green: the two bars sit one above
@@ -683,26 +905,14 @@ export class WorldOverlays {
             // way — `!!c.icon` in refreshCommandCard).
             art.classList.toggle("no-mana", a.noMana && !!a.icon);
             const rank = cell.lastElementChild as HTMLDivElement;
-            // Rank: dots up to three, the number itself past that. The dots are elements
-            // rather than text because they have to stay legible over any icon, which is a
-            // white disc with a dark halo — not a glyph.
-            if (a.level > ABIL_MAX_PIPS) {
-              rank.dataset.kind = "number";
-              rank.textContent = String(a.level);
-            } else {
-              // `textContent` only when coming BACK from a printed number — setting it wipes
-              // the pips, and then the two loops below would rebuild every dot every time.
-              if (rank.dataset.kind !== "pips") {
-                rank.dataset.kind = "pips";
-                rank.textContent = "";
-              }
-              const pips = Math.max(1, a.level);
-              while (rank.childElementCount > pips) rank.lastElementChild!.remove();
-              while (rank.childElementCount < pips) {
-                const pip = document.createElement("i");
-                pip.className = "unit-hpbar-abil-pip";
-                rank.appendChild(pip);
-              }
+            // Rank: dots, three at most. Elements rather than text because they have to stay
+            // legible over any icon, which is a white disc with a dark halo — not a glyph.
+            const pips = Math.min(ABIL_MAX_PIPS, Math.max(1, a.level));
+            while (rank.childElementCount > pips) rank.lastElementChild!.remove();
+            while (rank.childElementCount < pips) {
+              const pip = document.createElement("i");
+              pip.className = "unit-hpbar-abil-pip";
+              rank.appendChild(pip);
             }
           }
           bar.abilRow.hidden = false;
@@ -759,9 +969,7 @@ export class WorldOverlays {
       // Bar width tracks the unit/building on-screen size (≈ its footprint), floored at the
       // width the game gives its smallest units. Heroes get a wider one so their HP + mana
       // stand out (no file sizes it, so the share is ours).
-      const barW = s.isHero
-        ? Math.max(minW * 1.25, Math.min(maxW, p.ry * 3))
-        : Math.max(minW, Math.min(maxW, p.ry * 2.4));
+      const barW = Math.round(Math.max(STATBAR_MIN_FILL, (s.selScale ?? s.selRadius / 36) * STATBAR_FILL_PER_SCALE * ppu)) + STATBAR_FRAME_W;
       if (last.barW !== barW || last.barH !== barH) {
         last.barW = barW;
         last.barH = barH;
@@ -794,7 +1002,7 @@ export class WorldOverlays {
       // that used to live in the stylesheet: a single transform cannot be written from both
       // ends, so it comes along here (see .unit-hpbar in style.css).
       const left = Math.round(p.sx / g.dpr);
-      const top = Math.round((g.h - p.sy) / g.dpr - (p.ry + 24));
+      const top = Math.round((g.h - p.sy) / g.dpr - (lift ? 0 : p.ry + 24));
       if (last.left !== left || last.top !== top) {
         last.left = left;
         last.top = top;
@@ -880,7 +1088,8 @@ export class WorldOverlays {
     const g = this.frameGeom;
     let n = 0;
     for (const s of specs) {
-      if (!this.project(s.x, s.y, s.z, s.selRadius)) continue;
+      const lift = s.top ?? 0;
+      if (!this.project(s.x, s.y, s.z + lift, s.selRadius)) continue;
       const p = this.proj;
       const tag = this.voiceTags[n] ?? (this.voiceTags[n] = makeVoiceTag(worldLayer()));
       n++;
@@ -903,7 +1112,7 @@ export class WorldOverlays {
         tag.root.hidden = false;
       }
       const left = Math.round(p.sx / g.dpr);
-      const top = Math.round((g.h - p.sy) / g.dpr - (p.ry + 24) - VOICE_TAG_LIFT);
+      const top = Math.round((g.h - p.sy) / g.dpr - (lift ? HOVER_OVER_BAR : p.ry + 24) - VOICE_TAG_LIFT);
       if (last.left !== left || last.top !== top) {
         last.left = left;
         last.top = top;
@@ -949,7 +1158,8 @@ export class WorldOverlays {
     // as the status bars do — so the slab floats at the same zoom-tracked height.
     // One slab, so this samples the canvas geometry for itself rather than riding syncBars'.
     this.sampleGeom();
-    if (!this.project(tip.x, tip.y, tip.z, tip.radius)) {
+    const lift = tip.top ?? 0;
+    if (!this.project(tip.x, tip.y, tip.z + lift, tip.radius)) {
       root.hidden = true;
       return;
     }
@@ -958,7 +1168,9 @@ export class WorldOverlays {
     // Same as the bars: positioned by transform, carrying the centring the stylesheet used to
     // hold. One element rather than two hundred, so this is for consistency rather than cost.
     const x = p.sx / g.dpr;
-    const y = (g.h - p.sy) / g.dpr - (p.ry + 34); // just above the HP bar (ry + 24), which sits above the unit
+    // Just above the HP bar: over the bar's middle by HOVER_OVER_BAR, or, with no extents to go
+    // on, above where the fallback puts it (ry + 24).
+    const y = (g.h - p.sy) / g.dpr - (lift ? HOVER_OVER_BAR : p.ry + 34);
     root.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%)`;
     root.hidden = false;
   }

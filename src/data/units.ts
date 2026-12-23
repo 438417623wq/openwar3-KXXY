@@ -395,6 +395,10 @@ export interface UnitDef {
   // same night penalty as everyone until that research lands. See recomputeStats.
   sightDay: number;
   sightNight: number;
+  /** A MAP wrote this type's day / night sight (w3u `usid` / `usin`) — so a 0 there is a 0, not
+   *  an empty column for `bornSight` to fill. */
+  sightDaySet?: boolean;
+  sightNightSet?: boolean;
   /**
    * UnitData.slk `death` — "Death Time (seconds)", the length of this type's death animation
    * (Footman 3.04, Paladin 1.5, Phoenix 0.7). The World Editor calls it "Stats - Death Time"
@@ -600,8 +604,14 @@ export function heroUnitId(id: string): boolean {
  *  function — they keep a map's object with an empty sight column from scouting nothing — and
  *  they live HERE, at the door, so that a 0 the live unit holds later (a script blinding it)
  *  means 0 (sim/vision.ts sightNow). */
-export function bornSight(def: Pick<UnitDef, "sightDay" | "sightNight"> | undefined): { day: number; night: number } {
-  return { day: def?.sightDay || 1400, night: def?.sightNight || def?.sightDay || 800 };
+export function bornSight(def: Pick<UnitDef, "sightDay" | "sightNight" | "sightDaySet" | "sightNightSet"> | undefined): { day: number; night: number } {
+  // …and never where a MAP wrote the number. A 0 it wrote is "sees nothing": Warcraft: the
+  // Beginning's Alchemy Recipes (`n61O`, `usid=0 usin=0`) is the player's own unit, standing
+  // inside the sealed dungeon of its second chapter, and read as an empty column it lit 1400
+  // units of the dungeon from the first second.
+  const day = def?.sightDaySet ? def.sightDay : def?.sightDay || 1400;
+  const night = def?.sightNightSet ? def.sightNight : def?.sightNight || def?.sightDay || 800;
+  return { day, night };
 }
 
 export function autoArmed(def: { autoAbility: string }, id: string, code: string): boolean {
@@ -1077,7 +1087,7 @@ function rawTip(v: string): string {
  *  and 32 of those carry no SND "K" event either, so reading the slot alone would silence
  *  THEM. So: the slot's own sound, and UnitUI only when the slot names none. (All 60 + 36
  *  pair with their target's material to name a real UnitCombatSounds row — checked against
- *  the install by tools/sim-weapon-sound-test.cjs.) */
+ *  the install by tools/tests/sim-weapon-sound-test.cjs.) */
 function weaponSlots(w: Row | undefined, fn: Row | undefined, primaryVal: number, ui: Row | undefined): WeaponSlotDef[] {
   if (!w) return [];
   const mask = num(w, "weapsOn", 0);

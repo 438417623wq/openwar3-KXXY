@@ -88,16 +88,29 @@ const NEVER = new Set<string>([
   // exclusion. Post 44 has the reason: a morph is a different unit type, and the AI "would
   // think he lost a unit". Everything with an alternate form is therefore out.
   "AEme", // Metamorphosis
+  // …and the two the thread NAMES, which were missing: Bear Form (Druid of the Claw) and Crow
+  // Form (Druid of the Talon's Storm Crow Form, `Arav`; Medivh's Raven Form `Amrf`). Reported
+  // 2026-12-16 on Test of Balance: the monsters' Druids of the Claw shifted into bears and back
+  // again, over and over, instead of fighting.
+  "Abrf", "Arav", "Amrf",
   "ANrg", // Robo-Goblin
   "ANcr", // Chemical Rage
   "ANef", // Storm, Earth and Fire — one Brewmaster becomes three units
   "Abur", // Burrow
+  // …and Submerge, Burrow's row shape on the Naga (`Asb1`/`Asb2`/`Asb3`). Reported 2026-12-16 on
+  // Test of Balance: the monsters' Myrmidons pressed it in the middle of a fight on dry land.
+  "ANsu",
   "Aroo", // Root / Uproot
   "Acpf", // Corporeal / Ethereal Form
   "Amil", "Amic", // Call to Arms / back to work
   // Named by the thread with a flat "never":
   "AOfs", // "~Farsight - Unused"
   "AUdp", // "~Death Pact - Never"
+  // SENTRY WARD, the developer's call: a Witch Doctor of the default AI's or a creep's plants
+  // Healing Wards and Stasis Traps, never this. With no rule of its own it fell through to the
+  // summon default below (`[Aeye]` names its ward in `UnitID`), so it went down in every fight,
+  // and FIRST, being first on the card (UnitAbilities.slk `[odoc]` "Aeye,Ahwd,Asta").
+  "Aeye",
   // Economy and errands, which are not casts the AI decides — they belong to the parts of
   // src/ai/ that own the economy (AiPlayer.entangleMines) or to the worker's own job.
   "Aent", // Entangle Gold Mine — AiPlayer.entangleMines issues this one
@@ -117,6 +130,12 @@ const NEVER = new Set<string>([
   "AHmt", // Mass Teleport
   "AEbl", // Blink
   "ANpr", "ANsa", // Staff of Preservation / Sanctuary
+  // MOUNT / DISMOUNT (the Hippogryph Rider): the same "transform" exclusion as the rest — two units
+  // become one and back (SimWorld.couple / decouple), a different unit type each way. Reported
+  // on Test of Balance: a monster Hippogryph Rider pressed its Dismount and Mount over and over,
+  // never fighting. `Acoa`/`Aco2` Mount Hippogryph, `Acoh`/`Aco3` Pick up Archer, `Acoi` the
+  // instant pair, `Adec` Dismount (AbilityData.slk; NightElfAbilityStrings.txt names).
+  "Acoa", "Aco2", "Acoh", "Aco3", "Acoi", "Adec",
 ]);
 
 /** Autocasts the AI must NOT simply switch on. Everything else with an `Orderon`/`Orderoff`

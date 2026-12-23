@@ -246,7 +246,7 @@ Damned" would name what the screen is keeping. The two lists the screen is built
 `openCampaigns` and `openRows` (`src/data/campaignProgress.ts`); **a row index is therefore a
 place on the SCREEN, not a place in `campaigns` or in `campaignRows`**, so each row carries what
 it stands for (`CampaignRow.mission`, −1 for a cinematic) rather than being counted back out of
-the list. `tools/campaign-progress-test.cjs` pins both, the unlock chain and the growing chapter
+the list. `tools/tests/campaign-progress-test.cjs` pins both, the unlock chain and the growing chapter
 list, against a stub profile store.
 
 The campaign's own cinematics are not chapters and are not gated like them: the Intro and Open
@@ -271,7 +271,7 @@ dropped frame that still takes its tick) and reads the SRT; `src/ui/moviePlayer.
 to the browser's own VP9 decoder (WebCodecs `VideoDecoder`), draws each on a canvas when the
 SOUNDTRACK's clock reaches it (the mp3 is the master clock, as a film's sound is), and puts the
 captions in the game's own `UI\FrameDef\Glue\MovieScreen.fdf` "Caption" frame. Nothing is shipped.
-`tools/video-avi-test.cjs` pins the container and captions against the install's IntroX.
+`tools/tests/video-avi-test.cjs` pins the container and captions against the install's IntroX.
 
 - **Software decoding, asked for.** Chrome's default path handed the film to the GPU's VP9 decoder,
   which gave up ~25 frames in ("EncodingError: Decoding error.") on a machine where libvpx plays it
@@ -406,7 +406,7 @@ Two traps, both found by doing it:
    orderable but un-*clickable*, because picking walks the Entry list and an Entry is exactly
    what a body buys. It is retried per frame, the same late-attach a script-spawned unit gets.
 
-`pnpm sim:test` pins the rules (`tools/sim-destructible-test.cjs`).
+`pnpm sim:test` pins the rules (`tools/tests/sim-destructible-test.cjs`).
 
 ## A chapter is not a skirmish
 
@@ -587,7 +587,7 @@ sitting inside a building's footprint.
 `EVENT_UNIT_LOADED` (88, and its player twin 51) is raised by the sim, matched on the PASSENGER —
 that is what the map's own registration settles, since it registers on Illidan and not on the
 boat — and answers `GetLoadedUnit` / `GetTransportUnit`. `pnpm sim:test` pins the whole path
-(`tools/sim-transport-test.cjs`).
+(`tools/tests/sim-transport-test.cjs`).
 
 ## A creep with no "Attack" was swinging its War Stomp
 
@@ -769,7 +769,7 @@ and two that deliberately do not:
 `RestoreUnit` is a **create** with that state put on top of it, through the ordinary door
 (`RtsController.restoreScriptUnit` → `createScriptUnit`), so a restored Arthas is an ordinary
 unit of his type the moment he exists and nothing downstream has to know where he came from.
-`tools/sim-game-cache-test.cjs` pins every row of the table above.
+`tools/tests/sim-game-cache-test.cjs` pins every row of the table above.
 
 ## Losing: Restart, and the difficulty that comes back up
 
@@ -845,13 +845,46 @@ Horde"); 1.30.4 no longer has the folder. What is inside, read off that file:
   campaign's rather than over the install's (`ObjectLayer.over`): Demo03's `war3map.w3u` retunes
   `nmsc`'s abilities and nothing else, and applied from the stock row it threw the campaign's
   "Murloc Seacultist" away and drew the install's Mur'gul Shadowcaster.
+- **The campaign screen reads through the campaign too.** Its backdrop may be a model the `.w3n`
+  ships ("TROLL CAMPAIGN"'s `Campaign Screen 16.mdx`, WCtB's `war3campImported\MainMenu3d.mdx`),
+  and a stock backdrop may wear the campaign's textures (DwarfCampaign's `Banner_orc2.blp` over
+  the main menu's scene), so `MenuScene.showBackdrop` takes the archive (`campaignArchive` in
+  `main.ts`) and keys the model by archive AND path. Read from the install alone, both screens
+  were black.
+- **A campaign can hold more maps than chapters.** The w3f keeps two lists — the chapters its
+  screen shows and every map it carries — and a SUB-MAP is only in the second: "TROLL CAMPAIGN"'s
+  Chapter 3 walks into `Ch3Sub1.w3x` with `SaveAndChangeLevelBJ("Ch3Main.w3z", "Ch3Sub1.w3x")`
+  and comes back with `SaveAndLoadGameBJ("Ch3Sub1.w3z", "Ch3Main.w3z")`. Three things make that
+  round trip work, and each one alone left the chapter stuck: `changeLevel` keeps the campaign
+  (and the chapter that led there) for a map the `.w3n` holds and the chapter list does not name;
+  a `ChangeLevel` right behind a `SaveGame` waits until the save is CAPTURED
+  (`pendingScriptLevel`), or the match is gone before it is written; and a loaded game has
+  `MAP_RELOADED` set (`applySave`), which is what the main map's `EVENT_GAME_LOADED` trigger tests
+  before it restores the heroes the side map stored in the game cache.
+- **A campaign re-voices stock units by importing files at STOCK paths** (TROLL CAMPAIGN imports
+  135 clips under `Units\…`, WCtB 429). The sound board reads through the map, and through it
+  the campaign, first — and its decoded clips are cached by path, so `SoundBoard.mountMap` drops
+  every cached clip either the outgoing or the incoming map holds. Without it the voice decoded
+  in an earlier match answered in the campaign, and the campaign's in the next melee game.
+- **A second user slot is EMPTY, never a computer.** A chapter is played alone, so a user slot
+  nobody sits in answers `GetPlayerSlotState` with EMPTY (`campaignConfig` leaves it out of the
+  seats; its preplaced units are adopted anyway, like every unseated owner's). None of
+  Blizzard's 37 chapters has one, but a co-op campaign does and branches on it: DwarfCampaign-v7's
+  Chapter 3 hands slot 1's units and gold to player 0 when it is not PLAYING, and otherwise makes
+  every member of `udg_PlayersInGame` vote on the difficulty. Seated as a computer, slot 1 never
+  voted and the chapter sat on a black screen.
+- **A cinematic cast can belong to players the w3i never lists.** TROLL CAMPAIGN's opening
+  cinematic seats only player 0 and builds its whole cast for players 12, 20, 22 and 23; the
+  24-player table is chosen off the script's `CreateUnitsForPlayerN` and any literal
+  `Player(16…23)` too (`scriptOwners`, src/compat/mapFormat.ts), or those units wear the
+  neutrals' black.
 
 The screen is `ui/fdfCustomCampaign.ts` (the list by file name, the w3f's details and minimap,
 Play Campaign) and Play opens the chapter list on the ordinary Campaign screen, on the backdrop the
 campaign chose; Back goes to the Custom Campaign screen again, and so does a chapter that calls
 `ForceCampaignSelectScreen`. A save made in a custom chapter reopens its `.w3n` by the campaign
 key (`w3n:<file name>`). The install doors list `Campaigns\*.w3n` in the same map list under that
-prefix, and `mountInstall` splits them off. `tools/campaign-custom-test.cjs` pins the reader
+prefix, and `mountInstall` splits them off. `tools/tests/campaign-custom-test.cjs` pins the reader
 against a hand-written w3f, and against the real `DemoCampaign.w3n` when `OPENWAR3_W3N` (or the
 1.29.2 version archive) is there.
 

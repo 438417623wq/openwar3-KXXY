@@ -1,6 +1,6 @@
 import { RECOMMENDED_INSTALL, SUPPORTED_BUILDS } from '../vfs/version';
 
-// The iPhone launcher's language (tools/ios-launcher-test.cjs keeps it honest).
+// The iPhone launcher's language (tools/tests/ios-launcher-test.cjs keeps it honest).
 //
 // The engine says what happened to a folder, and what it is doing with one, in the desktop's own
 // sentences (vfs/version.ts; the `onProgress` lines in vfs/loader.ts, mpqEra.ts and casc.ts). Those
@@ -70,7 +70,7 @@ export function localizeLoadStage(message: string): string {
 // What the iPhone shell and the install door hand the page as a failure (GameBridge.swift's reply
 // and picker errors, assets/nativeInstall.ts, and the range readers under assets/). They are the
 // shell's own diagnostics in English; here each is said in Chinese with nothing of the detail
-// lost. tools/ios-launcher-test.cjs reads every one of them out of its source and asks for it.
+// lost. tools/tests/ios-launcher-test.cjs reads every one of them out of its source and asks for it.
 const SHELL: ReadonlyArray<readonly [RegExp, (...parts: string[]) => string]> = [
   [/^A folder selection is already in progress\.$/, () => '已有一次目录选择正在进行，请先完成或取消它。'],
   [/^Close the current panel, then choose the folder again\.$/, () => '请先关闭当前面板，再重新选择目录。'],

@@ -547,13 +547,35 @@ in `saveOptions`), because the OK button, the weak-GPU prompt and Low Performanc
 of different complexity. An SD MDX carries one mesh (a geoset's `lod` field is a Reforged
 addition), and nothing in the install ships a low-detail twin. So the levels are MADE, once per
 model as the match's world viewer loads it, by meshoptimizer's simplifier (MIT). It collapses
-edges under a hard error bound, measured against the whole model's bind-pose diagonal, and returns
+edges under a hard error bound, measured against the model BODY's bind-pose diagonal, and returns
 a shorter INDEX list into the same vertices. The viewer patch appends those lists to the model's
 element buffer (setupgeosets.js), and a geoset draws one when asked (geoset.js). The SD batch picks
 the level from the instance's DEPTH, the distance the scene already computed to sort by
 (batchgroup.js `ow3LodLevel`). Because the vertex buffer is untouched, skinning, UVs, team colour
 and the shared-skeleton path are the authored ones at every level. Each level is simplified from
 the one before it, so a farther model never keeps more of its shape than a nearer one.
+
+Two guards keep a level from breaking a model in motion. Both were found on a custom campaign's
+Khadgar (Warcraft: the Beginning), whose cape went hollow and whose feet came and went as he walked:
+
+- **Binding seams are locked.** The bound is measured in the BIND POSE, but a unit is drawn
+  animated. An edge between two vertices on different bones is short in the bind pose and any
+  length once the bones part, so collapsing it is a tear that the bound never priced. Every vertex
+  whose triangles reach another binding (its matrix group, or an HD model's bones and weights) is
+  handed to the simplifier as LOCKED (`bindingSeams`). Only the inside of one rigid piece is
+  simplified, and that piece moves as one, so the bind-pose error holds in every pose.
+- **The size is the body, not the glow.** A hero's team glow is a flat plane several times its
+  width: 311 units under Khadgar against a 209-unit body, and 475 against the Archmage's 287.
+  Boxing it in loosened every hero's tolerance 1.5–2.2×. The size leaves out the geosets flagged
+  Unselectable (selection flag 4), which is what those planes are. `model.ow3Aabb`, the box the
+  occlusion test reads, still holds everything.
+- **The size is the body as it STANDS.** A model also carries geosets that one clip alone shows:
+  a building's construction scaffolding, a card or a debris mesh faded in by a Birth or a Death.
+  They widen the bind-pose box too. The Orc Watch Tower's box is 741 units against the 375 of its
+  Stand clip, so its far level could move a vertex 15 units, and its legs (about that thick)
+  collapsed: a roof floating over the ground in the orc prologue. The first Stand clip's own
+  extent (`Sequence.ow3Diagonal`) therefore CAPS the size; it never widens it.
+  `tools/tests/render-model-lod-test.cjs` pins the tower's legs at the far level.
 
 | Level | Aim | Error bound | Where |
 |---|---|---|---|
@@ -774,7 +796,7 @@ black is behind it, and it has to be the canvas's because its `hidden` is what s
 
 ## Verifying a change
 
-`tools/sim-options-test.cjs` (run by `pnpm sim:test`) pins the applier: every rung's number,
+`tools/tests/sim-options-test.cjs` (run by `pnpm sim:test`) pins the applier: every rung's number,
 including that an unknown value from an older or hand-edited store falls back to the default
 rather than putting a junk string into a ladder — and, for the lowest-settings preset, that it
 sets every row in its table, lowers but never raises the resolution, leaves gamma alone, names

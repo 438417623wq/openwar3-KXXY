@@ -477,7 +477,7 @@ html body.loading-screen * { cursor: none !important; }
 }
 .unit-hpbar-fill[data-state="yellow"] { background-color: #c8c800; }
 .unit-hpbar-fill[data-state="red"] { background-color: #c80000; }
-.unit-hpbar-mana { background-color: #2a6cf0; }
+.unit-hpbar-mana { background-color: #008ace; }
 /* A unit's mana bar is thinner than its health, in a frame of its own a small gap below it
    (as the original draws a caster's pair). The gap is the column's 1px plus this margin, so
    it widens with the viewport like everything else (`--manabar-gap`, never under 2px). */
@@ -485,39 +485,49 @@ html body.loading-screen * { cursor: none !important; }
   height: var(--manabar-h, 5px);
   margin-top: calc(var(--manabar-gap, 1px) - 1px);
 }
-/* "Bars Visibility: Only damaged or missing mana" (issue #401) can leave the mana bar standing
-   ALONE — the health bar above it is hidden — and then there is nothing for the gap to part it
-   from. */
-.unit-hpbar-track[hidden] + .unit-hpbar-manatrack { margin-top: 0; }
+/* "Use special hero status bars" OFF (render/worldOverlays.ts heroStatusBars, PR #488): no hero
+   panel, and every unit's tracks — health, mana, a garrison's slots — stacked with no gap. */
+html.plain-statbars .unit-hpbar-bars { gap: 0; }
+html.plain-statbars .unit-hpbar-manatrack { margin-top: 0; }
+/* "Bars Visibility: Only damaged or missing mana" (issue #401) can leave either bar undrawn —
+   but it is made INVISIBLE, never removed (render/worldOverlays.ts syncBars), so the pair keeps
+   one box and neither bar moves when the other appears. */
 /* "Healthbars: Team Colored" (issue #141) — a flat player colour that does NOT slide towards
    red as the bar drains. There is no rule for the colour itself: it is written INLINE by
    render/worldOverlays.ts, one owner at a time, and inline beats every rule here (including
    the green/yellow/red ones above, which is why this state exists rather than a class beside
    them). The placeholder's own vertical shading stays on top of it. */
 
-/* Occupancy bar — the row of slots WC3 floats under the health bar of a garrisoned building
-   (an Orc Burrow's peons, an Entangled Gold Mine's wisps). One track per slot, laid across
-   exactly the width of the health bar above it, so five wisps read as five full divisions and
-   the sixth slot's emptiness is visible as the frame showing through. The slots share the
-   health bar's frame (.unit-hpbar-track) and its fill art, which is why an empty one needs
-   nothing of its own: it is the same black frame with nothing inside it.
+/* Occupancy bar — the row of seats WC3 floats under the health bar of a hold with somebody in it
+   (a Zeppelin's passengers, an Orc Burrow's peons, an Entangled Gold Mine's wisps). ONE black
+   frame, exactly the health bar's (.unit-hpbar-track), with a cell per seat inside it and 2px of
+   that black between two cells, tucked under the health bar with one line of black between the two
+   fills — measured off the original. A frame round every seat left nothing of eight of them but
+   slivers with the world showing through between. An empty seat is the frame showing.
 
    A taken slot is drawn GOLD in the original, not green — the two bars are stacked and the
    colour is what tells them apart at a glance. The fills carry data-state="yellow"
    (worldOverlays.ts), so both the game's own slab and the no-install placebo below follow the
    health bar's yellow rather than needing a colour invented here. */
-.unit-hpbar-garrison { display: flex; gap: 1px; }
+.unit-hpbar-garrison {
+  display: flex;
+  gap: 2px;
+  height: var(--statbar-h, 7px);
+  margin-top: -2px; /* the column's 1px gap, and one frame line shared (GARRISON_GAP) */
+  background: #000;
+  border: solid #000;
+  border-width: 1px 2px;
+}
+html.plain-statbars .unit-hpbar-garrison { margin-top: -1px; } /* …which has no gap to take back */
 /* …and an EMPTY hold shows no row at all. `hidden` alone cannot say that here: the rule above
    is an author `display`, which outranks the UA sheet's `[hidden] { display: none }`, so a
    hidden row went on being drawn — and since the pool hands a slot to whichever unit lands in
    it, an empty burrow inherited the last occupant's full divisions. */
 .unit-hpbar-garrison[hidden] { display: none; }
 .unit-hpbar-slot {
+  position: relative; /* its fill is absolutely positioned */
   flex: 1 1 0;
   min-width: 0;
-  /* The same height as the health bar above it: WC3 draws the two as one stack of equal rows,
-     and a shorter one read as a lesser thing rather than a second reading. */
-  height: var(--statbar-h, 7px);
 }
 /* A slot is its own little bar, so the game's slab is stretched to the SLOT rather than to the
    whole row (the base rule sizes it to the health bar's width, which would run off the end of
@@ -782,6 +792,10 @@ body.in-game .menu-panel { display: none; }
   /* left / bottom / width / --msg-font / --msg-chat-font are set in ui/hud.ts */
   pointer-events: none;
   z-index: 4;
+}
+/* ShowInterface(false): everything in the HUD goes but the message column (GameHud.hide). */
+.hud.hud-off > :not(.hud-msgcol) {
+  display: none !important;
 }
 .hud-msglog {
   display: flex;
@@ -1164,6 +1178,21 @@ body:not(.hud-tooltip-skinned) .dev-drawer { outline: 1px solid rgba(200, 160, 5
   border-top: 1px solid rgba(255, 204, 0, 0.25);
 }
 .dev-row { display: flex; align-items: center; gap: 5px; }
+/* The match's seed, under every tab (ui/devTools.ts `buildSeed`). Selectable, since it is there
+   to be copied — by the button, or by hand where the page may not write the clipboard. */
+.dev-seed { flex: none; padding-top: 7px; border-top: 1px solid rgba(255, 204, 0, 0.25); }
+.dev-seed-value {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: #ffcc00;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dev-seed-copy { flex: none; min-width: 5em; }
 /* The Sim Speed cheat's percentage field (ui/devTools.ts `buildSpeed`). */
 .dev-speed { margin-bottom: 4px; }
 .dev-speed-input { width: 7em; padding: 3px 6px; }
@@ -1890,7 +1919,7 @@ body:not(.hud-tooltip-skinned) .obs-panel { outline: 1px solid rgba(200, 160, 50
 }
 .obs-bar-fill[data-state="yellow"] { background-color: #c8c800; }
 .obs-bar-fill[data-state="red"] { background-color: #c80000; }
-.obs-bar-fill.mana { background-color: #2a6cf0; }
+.obs-bar-fill.mana { background-color: #008ace; }
 /* The real slab, stretched across the whole TRACK and clipped by the fill's width, as the hero
    bar's and the floating bars' are — so its shading stays put as the bar drains. */
 body.hud-statbar-skinned .obs-bar-fill { background: var(--statbar-green) 0 0 / var(--track-w) 100% no-repeat; }
@@ -2197,7 +2226,7 @@ body.hud-widget-skinned .obs-sel-bar .obs-bar-fill.progress { background: var(--
 }
 .hud-hero-fill[data-state="yellow"] { background-color: #c8c800; }
 .hud-hero-fill[data-state="red"] { background-color: #c80000; }
-.hud-hero-fill.mana { background-color: #2a6cf0; }
+.hud-hero-fill.mana { background-color: #00659a; }
 /* The real slab, tinted per state by ui/hud.ts applyStatBarSkin — stretched across the
    whole track and clipped by the fill's width, so its shading stays put as the bar drains
    (the same rule the floating bars follow). */
@@ -2206,7 +2235,7 @@ body.hud-statbar-skinned .hud-hero-fill {
 }
 body.hud-statbar-skinned .hud-hero-fill[data-state="yellow"] { background-image: var(--statbar-yellow); }
 body.hud-statbar-skinned .hud-hero-fill[data-state="red"] { background-image: var(--statbar-red); }
-body.hud-statbar-skinned .hud-hero-fill.mana { background-image: var(--statbar-mana); }
+body.hud-statbar-skinned .hud-hero-fill.mana { background-image: var(--statbar-mana-icon); }
 
 /* The dim over a STOPPED match.
    Parked at the bottom of #ui (mapViewer.mountHud prepends it), which is the layer above both
@@ -3040,7 +3069,7 @@ body.hud-widget-skinned .hud-xpbar.summon .hud-xpbar-fill { background-image: va
 }
 .hud-sel-icon-fill[data-state="yellow"] { background-color: #c8c800; }
 .hud-sel-icon-fill[data-state="red"] { background-color: #c80000; }
-.hud-sel-icon-fill.mana { background-color: #2a6cf0; }
+.hud-sel-icon-fill.mana { background-color: #008ace; }
 /* The real thing: the slab ui/hud.ts baked per bar colour (applyStatBarSkin), stretched across
    the whole track. What varies with the pool is the CLIP, set inline — so the shading stays put
    as the bar drains instead of squashing along with it. */
@@ -5356,3 +5385,16 @@ body.in-game .glue-dialog-scrim > .fdf-screen {
 .ctx-row.danger.on { color: #ff8a78; }
 .ctx-row.disabled, .ctx-row.disabled .ctx-key { color: #808080; }
 .ctx-row.disabled .ctx-icon { filter: grayscale(1) brightness(0.6); }
+
+/* The upper bar's four buttons (Quests, Menu, Allies, Chat) take a finger over a bigger
+   area than they draw — the gaps between them closed and the target carried down into the
+   world below the bar. Quests' stops short of the hero icons under it. Only the target grows. */
+html.touch-controls [data-frame^="UpperButtonBar"][data-frame$="Button"]::after {
+  content: "";
+  position: absolute;
+  left: -3px;
+  right: -3px;
+  top: 0;
+  bottom: -100%;
+}
+html.touch-controls [data-frame="UpperButtonBarQuestsButton"]::after { bottom: -55%; }

@@ -12,7 +12,7 @@ export interface RangedInstallFile { mpqReader?: MpqRangeReader }
 
 // Storage only: retain the project's patched MPQ decrypt/Huffman/ADPCM codecs.
 // Sources: mdx-m3-viewer's Archive.load/File.decode; docs/versions.md layering;
-// compare against retail archives with tools/android-mpq-check.cjs.
+// compare against retail archives with tools/tests/android-mpq-check.cjs.
 // Only top-level retail archives use this path; protected maps keep Archive.load.
 export class RangedMpqDataSource implements DataSource {
   private archive = new mpqParser.Archive();

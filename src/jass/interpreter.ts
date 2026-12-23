@@ -313,7 +313,7 @@ const isRect = (o: unknown): o is RectObj =>
 const isRegion = (o: unknown): o is RegionObj => !!o && Array.isArray((o as RegionObj).edits);
 
 /** The region pump's incremental re-test (Interpreter.pumpRegions). On, unless a test turns it
- *  off to compare it against re-testing every unit (tools/jass-region-pump-test.cjs). */
+ *  off to compare it against re-testing every unit (tools/tests/jass-region-pump-test.cjs). */
 export const RegionDiff = { enabled: true };
 
 /** An enter/leave registration's region, resolved for the pump (Interpreter.regionShape): a
@@ -371,6 +371,8 @@ const MAX_CALL_DEPTH = 3000; // deep enough for blizzard.j; a backstop against r
  *  handler) before the next waits for the frame's pump. Ours, not the game's: a backstop, like
  *  MAX_CALL_DEPTH, for a handler that answers every order with another. */
 const ORDER_EVENT_NESTING = 16;
+/** …and for a death event whose handler kills somebody with `UnitDamageTarget`. Ours. */
+const DEATH_EVENT_NESTING = 8;
 /**
  * A thread's op budget. The game runs a thread for a fixed number of bytecode OPERATIONS
  * (300 000 — Hive's op-limit threads, the reason vJass libraries "reset the op limit" through
@@ -535,6 +537,8 @@ export class Interpreter {
   inputTap: ((e: ScriptInput) => void) | null = null;
 
   private depth = 0;
+  /** How deep in one another's death events we are (flushDeathEvents). */
+  private deathNesting = 0;
   /** This VM runs a computer player's `.ai` script (src/ai/scriptAi.ts) rather than a map: it
    *  owns `common.ai`'s `Sleep` and `StartThread` as thread natives (AI_THREAD_NATIVES). */
   aiScript = false;
@@ -567,8 +571,27 @@ export class Interpreter {
         if (events?.length) this.pumpItemEvents(events as ItemEvent[]);
       },
       flushSpellEvents: () => {
+        if (this.aiScript) return; // the map's events, not this VM's (see flushOrderEvents)
         const events = this.rt.hooks?.drainSpellEvents?.();
         if (events?.length) this.pumpSpellEvents(events as SpellEvent[]);
+      },
+      flushDeathEvents: () => {
+        // Not from a computer's `.ai` VM (see flushOrderEvents below), and no deeper than a kill
+        // answered by a kill DEATH_EVENT_NESTING times: the rest wait for the frame's pump.
+        if (this.aiScript || this.deathNesting >= DEATH_EVENT_NESTING) return;
+        const deaths = this.rt.hooks?.drainDeathEvents?.();
+        if (!deaths?.length) return;
+        this.deathNesting++;
+        try {
+          this.pumpUnitDeaths(deaths as DeathEvent[]);
+        } finally {
+          this.deathNesting--;
+        }
+      },
+      flushUnitNews: () => {
+        if (this.aiScript) return;
+        const events = this.rt.hooks?.drainUnitNews?.();
+        if (events?.length) this.pumpUnitNews(events as UnitNewsEvent[]);
       },
       flushOrderEvents: () => {
         // A computer's `.ai` VM shares the map's engine hooks (render/mapViewer.ts
@@ -873,7 +896,7 @@ export class Interpreter {
         }
         r.ph = 1;
       }
-      if ((yield* this.execBlockG(fn.body, frame, ts)) === RETURN_MARK) return coerceTo(fn.returns, this.returned);
+      if ((yield* this.execBlockG(fn.body, frame, ts, true)) === RETURN_MARK) return coerceTo(fn.returns, this.returned);
     } finally {
       ts.recs.pop();
       this.depth--;
@@ -882,12 +905,17 @@ export class Interpreter {
     return defaultForType(fn.returns);
   }
 
-  private *execBlockG(stmts: Stmt[], frame: Frame, ts: Trace): ThreadGen {
+  private *execBlockG(stmts: Stmt[], frame: Frame, ts: Trace, top = false): ThreadGen {
     const r = ts.take("block") ?? { k: "block" as const, i: 0 };
     ts.recs.push(r);
     try {
       for (; r.i < stmts.length; r.i++) {
         const v = yield* this.exec(stmts[r.i], frame, ts);
+        if (v === RETURN_MARK && top) {
+          const guard = this.guardReturn;
+          this.guardReturn = null;
+          if (guard && guard.frame === frame && guard.stmt === stmts[r.i]) this.restAsOthers(stmts, r.i, frame);
+        }
         if (v === RETURN_MARK || v === EXIT_MARK) return v; // …up to the function or the loop it leaves
       }
     } finally {
@@ -1030,6 +1058,10 @@ export class Interpreter {
               }
               left = step.value as JassValue;
             } else if (body) left = yield* this.execBlockG(body, frame, ts);
+            // OUR pass left the function (`if GetLocalPlayer() != GetTriggerPlayer() then return`):
+            // the other machines may not have — see `restAsOthers`, which the function's own body
+            // runs once this return reaches it.
+            if (left === RETURN_MARK && own) this.guardReturn = { stmt: s, frame };
             if (left === RETURN_MARK || left === EXIT_MARK) return left;
             if (this.aiScript) return JNULL;
             // (The HOST's own pass above is the statement exactly as it has always run —
@@ -1202,6 +1234,50 @@ export class Interpreter {
    * on the one copy we keep, and put it back when the pass ends.
    */
   private passUndo: Array<() => void> | null = null;
+
+  /** A who-is-watching `if` whose body sent OUR pass out of the function, while that `if` is
+   *  still on its way up to the function's own body (`execBlockG`'s `top`); null otherwise. */
+  private guardReturn: { stmt: Stmt; frame: Frame } | null = null;
+
+  /**
+   * The rest of a function as every OTHER player's machine runs it, after a guard sent ours home.
+   *
+   * The commonest way a map writes "only the machine of the player who clicked" is a guard at the
+   * top of the handler, not a block round the work:
+   *
+   *     if GetLocalPlayer() != GetTriggerPlayer() then
+   *         return
+   *     endif
+   *     call BlzSendSyncData("tobrui1", I2S(TobRUSequence[p]) + "|" + I2S(i))
+   *
+   * (Test of Balance 1.57's reward picker, `TobRUMouse`.) The `if` fans out like any other, but
+   * ours is the pass that decides where the thread goes, and ours RETURNED — so the lines below the
+   * guard, the whole of what the clicker's machine does, ran on nobody's: a joined player's or a
+   * Computer+ seat's click on the picker sent nothing, and the script waited on their choice for
+   * ever. Here each other player's machine runs the function from the guard on, as them: the guard
+   * again (it may send them home too), then the rest. It is a pass like every other (`asSeat`):
+   * presentation only, their variables put back, and a `BlzSendSyncData` in it sent as them.
+   *
+   * Only a guard in the function's own body is followed (a `return` from inside a loop has no
+   * "rest" that is the same for everybody), and a pass that would WAIT is stopped there: what the
+   * clicker's machine does after a sleep in such a handler is not run anywhere, as before.
+   */
+  private restAsOthers(stmts: Stmt[], at: number, frame: Frame): void {
+    const others = this.rt.viewers().filter((p) => p !== this.rt.localPlayer);
+    if (others.length === 0) return;
+    const rest = stmts.slice(at);
+    const returned = this.returned;
+    try {
+      for (const p of others) {
+        this.asSeat(p, () => {
+          const pass = this.execBlockG(rest, frame, new Trace());
+          if (!pass.next().done) pass.return(JNULL);
+        });
+      }
+    } finally {
+      this.returned = returned;
+    }
+  }
 
   /** Run `fn` as our own pass of a `GetLocalPlayer` block (Runtime.ownPass). */
   private asOwn<T>(fn: () => T): T {
@@ -3304,11 +3380,15 @@ export class Interpreter {
    *     "level"). `GetEventPlayerChatStringMatched` hands back the registered string so the
    *     action can cut it out and keep the parameter.
    *
-   * An EMPTY `chatString` with exactMatchOnly false is in every message, so it catches
-   * everything the player says — the documented idiom for "give me all of this player's chat".
+   * An EMPTY `chatString` catches everything the player says — the documented idiom for "give me
+   * all of this player's chat" — and with exactMatchOnly TRUE as well: "an empty string fires on
+   * every message" (Hive "Game & Editor — Facts Megathread" fact 94, in the 108-fact numbering of
+   * 2026-12-19, measured on Reforged 3.0.1).
    *
-   * The comparison is case-SENSITIVE, as WC3's is: a map registering "-ap" is not answered by
-   * "-AP", and maps that want both register both.
+   * The comparison IGNORES CASE, as WC3's does: Founders of the North registers "-skip" and
+   * "-hunting" and tells its players to type "-Skip" and "-Hunting". What the action reads
+   * back keeps its case — `GetEventPlayerChatString` is the line as typed and
+   * `GetEventPlayerChatStringMatched` the string as registered.
    */
   firePlayerChat(player: number, message: string): void {
     const responses = new Map<string, JassValue>([
@@ -3324,7 +3404,8 @@ export class Interpreter {
       if (who?.k === "handle" && (this.rt.data<JassPlayer>(who)?.index ?? -1) !== player) continue;
       const pattern = reg.params[1]?.k === "string" ? reg.params[1].s : "";
       const exact = reg.params[2]?.k === "bool" && reg.params[2].b;
-      if (exact ? message !== pattern : !message.includes(pattern)) continue;
+      const said = message.toLowerCase(), want = pattern.toLowerCase();
+      if (want && (exact ? said !== want : !said.includes(want))) continue;
       const trig = this.rt.handles.get(reg.trigId) as TriggerObj | undefined;
       if (!trig) continue;
       // The MATCHED string is per-registration, so it is added here rather than above.

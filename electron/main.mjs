@@ -24,6 +24,7 @@ import { installVersion, describeRefusal, looksLikeInstall, mapOnDisk, removeMap
 import { detectInstall } from "./locate.mjs";
 import { startBeacon } from "./beacon.mjs";
 import { startUpdates } from "./updates.mjs";
+import { startMacUpdates } from "./macUpdates.mjs";
 import { PROTOCOL_VERSION } from "../server/rooms.mjs";
 import { readSettings, useSettingsDir, writeSettings } from "./settings.mjs";
 import { createLogStore } from "./logStore.mjs";
@@ -41,6 +42,23 @@ const here = dirname(fileURLToPath(import.meta.url));
  *  own files in `Chromium/` under it (electron/dataDir.mjs). Arranged before ANYTHING asks for a
  *  path, because the engine's half only moves before `ready`. */
 const DATA_DIR = arrangeDataDir(app, { warn: (msg) => console.warn(`[data] ${msg}`) });
+
+/** The HEADLESS TEST TOOL (docs/headless-tests.md, tools/headless-test-tool/): `--test-lab` opens
+ *  its window, `--headless-batch <batch.json>` runs a batch with no window at all. Either way this
+ *  launch is not the game: no game window, no beacon, no updater. It keeps its OWN browser-engine
+ *  folder (`headless-tests/Chromium/`), so it can run beside a game that is already open — two
+ *  processes on one Chromium profile fight over its databases. Read here, before `ready`, because
+ *  that is the only time the engine's folder can still move. */
+const TOOL_MODE = process.argv.includes("--headless-batch") ? "cli" : process.argv.includes("--test-lab") ? "lab" : null;
+if (TOOL_MODE) {
+  // A 32-bit process cannot hold more than one or two instances (docs/headless-tests.md), so the
+  // i386 AppImage and the 32-bit Windows app leave the tool out rather than half-run it.
+  if (process.arch === "ia32") {
+    console.error("openwar3: the headless test tool needs the 64-bit app.");
+    app.exit(2);
+  }
+  app.setPath("userData", join(DATA_DIR, "headless-tests", "Chromium"));
+}
 const DIST = join(here, "..", "dist");
 
 /** The icon the WINDOW wears, for the places Linux asks the running process for one rather than
@@ -49,6 +67,8 @@ const DIST = join(here, "..", "dist");
  *  ignore this. It is read out of `dist/` because that is what electron-builder packages —
  *  `build/` is build INPUT and never ships — and tools/make-icon.mjs writes both. */
 const WINDOW_ICON = join(DIST, "icon-512.png");
+/** …and the headless test tool's (TOOL_MODE below), the same wordmark with a flask on it. */
+const TOOL_ICON = join(DIST, "headless-tests-256.png");
 
 /** The scheme the page reads the player's install through (electron/install.mjs). It is NOT a
  *  server: it lives inside this app's session, so the bytes never touch a socket and no other
@@ -194,6 +214,10 @@ const { RENDERER, EXPERIMENTAL_FAILED } = (() => {
     renderer = "webgl";
     failed = true;
   }
+  // The test tool draws NOTHING (src/headlessBoot.ts), so it takes the CPU rasteriser whatever
+  // the game uses: a dozen hidden WebGL contexts are a dozen GPU contexts for no picture, and the
+  // game's own Experimental trial must not be started — or failed — by a launch that is not it.
+  if (TOOL_MODE) return { RENDERER: "software", EXPERIMENTAL_FAILED: false };
   // `softwareGl: undefined` drops the old key: the store merges, and JSON leaves undefined out.
   const next = { renderer, rendererTrial: renderer === "experimental", softwareGl: undefined };
   if (saved.renderer !== next.renderer || saved.rendererTrial !== next.rendererTrial || "softwareGl" in saved) writeSettings(next);
@@ -334,6 +358,43 @@ async function watchInVersion(mainWin, request) {
     removeSandbox(dir, { warn });
     throw err;
   }
+}
+
+/**
+ * Watch a replay of THIS version in a window of its own (the test tool's Watch replay,
+ * tools/headless-test-tool/shell/tool.mjs): the same replay window `watchInVersion` opens, on
+ * this app's own page rather than a downloaded bundle. In-memory session, the install by its
+ * scheme, the replay bridge and nothing else.
+ */
+function openLocalReplay(pageUrl, bytes, parent) {
+  const partition = `ow3replay-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const ses = session.fromPartition(partition);
+  ses.protocol.handle(INSTALL_SCHEME, (req) => serveInstall(currentInstall().path, req));
+  const win = new BrowserWindow({
+    width: 1600,
+    height: 900,
+    backgroundColor: "#000000",
+    title: "OpenWar3 — Replay",
+    ...(existsSync(WINDOW_ICON) ? { icon: WINDOW_ICON } : {}),
+    show: false,
+    webPreferences: { partition, preload: join(here, "replayPreload.cjs"), nodeIntegration: false, contextIsolation: true },
+  });
+  win.setMenu(null);
+  const id = win.webContents.id;
+  const origin = new URL(pageUrl).origin;
+  replayWindows.set(id, { bytes, options: {}, version: app.getVersion() });
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (e, target) => {
+    if (new URL(target).origin !== origin) e.preventDefault();
+  });
+  win.on("closed", () => {
+    replayWindows.delete(id);
+    void ses.clearStorageData().catch(() => {});
+  });
+  win.once("ready-to-show", () => win.show());
+  parent?.once("closed", () => { if (!win.isDestroyed()) win.close(); });
+  void win.loadURL(pageUrl);
+  return { opened: true };
 }
 
 /** May `target` be handed to the OS's browser? Web and mail links only. */
@@ -477,6 +538,17 @@ function createWindow(url) {
   return win;
 }
 
+/** The macOS menu bar (see `setApplicationMenu` below): Electron's own roles, so the items and
+ *  their shortcuts are the platform's. Quit closes the window first, which holds
+ *  while the page leaves its game, exactly as closing the window does. */
+function macMenu() {
+  return Menu.buildFromTemplate([
+    { role: "appMenu" },
+    { role: "editMenu" },
+    { label: "Window", submenu: [{ role: "minimize" }] },
+  ]);
+}
+
 /** How long a window close waits for the page to say goodbye to its game (ours). The page
  *  answers the moment it is done, so this is only ever reached by a page that is hung — and the
  *  goodbye now includes writing the match's replay (MapViewerScene.closeForShutdown), which on
@@ -531,11 +603,62 @@ app.whenReady().then(async () => {
   // bar, and a lone Alt brought it back over the game — Alt is the WC3 key for showing health
   // bars, so a player pressed it constantly. Removing the menu also removes its accelerators
   // (Ctrl+R reload, Ctrl+W close, Ctrl+± zoom), none of which a game window should answer.
-  Menu.setApplicationMenu(null);
+  //
+  // macOS is the exception: its menu bar is the SCREEN's, not the window's, so there is no Alt
+  // to bring it back, and on a Mac the menu IS where the standard keys live — with none, Cmd+Q,
+  // Cmd+H and Cmd+M do nothing and a text field (chat, the map search, a pasted room address)
+  // takes no Cmd+C/Cmd+V. So the Mac gets the app menu and the Edit menu and nothing else:
+  // still no reload, no Cmd+W and no zoom.
+  Menu.setApplicationMenu(process.platform === "darwin" ? macMenu() : null);
 
   // The install, served to the page over the app's own scheme. The root is read PER REQUEST
   // rather than captured, so choosing a different folder takes effect without a relaunch.
   protocol.handle(INSTALL_SCHEME, (request) => serveInstall(currentInstall().path, request));
+
+  // The replay windows' bridge (electron/replayPreload.cjs) — another version's, or the test
+  // tool's Watch replay in this one.
+  ipcMain.on("ow3replay:boot", (event) => {
+    const s = replayWindows.get(event.sender.id);
+    event.returnValue = s ? { options: s.options, version: s.version, contract: SHELL_CONTRACT, maxFps: MAX_FPS } : null;
+  });
+  ipcMain.handle("ow3replay:replay", (event) => replayWindows.get(event.sender.id)?.bytes ?? null);
+  ipcMain.on("ow3replay:exit", (event) => {
+    if (replayWindows.has(event.sender.id)) BrowserWindow.fromWebContents(event.sender)?.close();
+  });
+
+  if (TOOL_MODE) {
+    // The page is served from this machine only: the tool has nothing to offer the network.
+    if (!existsSync(join(DIST, "index.html")) && !DEV_URL) {
+      console.error("openwar3: no build to serve. Run `pnpm build` first.");
+      app.exit(2);
+      return;
+    }
+    if (!DEV_URL) server = await startServer({ root: DIST, port: 0, host: "127.0.0.1" });
+    const pageUrl = DEV_URL ?? server.url;
+    // Loaded only in this mode, so the game's launch never reads the tool's files at all.
+    const { runTool } = await import("../tools/headless-test-tool/shell/tool.mjs");
+    const code = await runTool(TOOL_MODE, {
+      app, BrowserWindow, session, ipcMain, dialog, shell,
+      scheme: INSTALL_SCHEME,
+      serveInstall: (request) => serveInstall(currentInstall().path, request),
+      url: pageUrl,
+      dataDir: DATA_DIR,
+      // The tool wears its OWN icon (the wordmark with a flask, tools/make-icon.mjs), the one its
+      // launcher exe in the install folder wears, so its windows are told apart from the game's.
+      icon: existsSync(TOOL_ICON) ? TOOL_ICON : WINDOW_ICON,
+      installState: currentInstall,
+      openReplay: (bytes, parent) => openLocalReplay(pageUrl, bytes, parent),
+    }).catch((err) => {
+      console.error(`openwar3: ${err?.stack ?? err}`);
+      return 2;
+    });
+    if (code !== null) {
+      await server?.stop().catch(() => {});
+      server = null;
+      app.exit(code);
+    }
+    return;
+  }
 
   appIpc.handle("ow3:install-get", () => currentInstall());
   appIpc.handle("ow3:install-pick", async () => {
@@ -601,19 +724,11 @@ app.whenReady().then(async () => {
   });
   // …and the watching itself. Resolves once the replay window is up.
   appIpc.handle("ow3:replay-watch-version", (event, request) => watchInVersion(BrowserWindow.fromWebContents(event.sender), request));
-  ipcMain.on("ow3replay:boot", (event) => {
-    const s = replayWindows.get(event.sender.id);
-    event.returnValue = s ? { options: s.options, version: s.version, contract: SHELL_CONTRACT, maxFps: MAX_FPS } : null;
-  });
-  ipcMain.handle("ow3replay:replay", (event) => replayWindows.get(event.sender.id)?.bytes ?? null);
-  ipcMain.on("ow3replay:exit", (event) => {
-    if (replayWindows.has(event.sender.id)) BrowserWindow.fromWebContents(event.sender)?.close();
-  });
   appIpc.handle("ow3:vsync-get", () => readSettings().vsync !== false);
   appIpc.handle("ow3:vsync-set", (_event, on) => { writeSettings({ vsync: on === true }); });
   // …and the restart that applies it. Vsync is a launch switch (see VSYNC above), so the Options
   // screen offers to relaunch rather than make the player quit and start the game again. `quit`,
-  // not `exit`, so `before-quit` still closes the relay cleanly and the new process finds the port
+  // not `exit`, so `will-quit` still closes the relay cleanly and the new process finds the port
   // free. An AppImage's `execPath` is inside its own squashfs mount, which is gone the moment this
   // process exits, so there the file the player launched (`APPIMAGE`, set by its runtime) is what
   // is started again.
@@ -678,14 +793,18 @@ app.whenReady().then(async () => {
   // Updates. Both decisions are the PLAYER's — nothing downloads until they ask and nothing
   // installs until they ask again — so all three of these are things the game calls, never
   // things that happen to it.
-  updates = startUpdates({
+  const onUpdate = (next) => {
+    updateState = next;
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send("ow3:update", next);
+  };
+  const fakeVersion = app.isPackaged ? null : process.env.OPENWAR3_FAKE_UPDATE || null;
+  // A Mac build cannot replace itself (an ad hoc signature, electron/macUpdates.mjs), so a Mac is
+  // TOLD of a new release and the player fetches the DMG; the pretend update stays the real
+  // updater's, which is what it exists to exercise.
+  updates = process.platform === "darwin" && !fakeVersion
+    ? startMacUpdates({ currentVersion: app.getVersion(), openExternal: (u) => shell.openExternal(u), onChange: onUpdate, log: console })
     // Unpackaged only — see `startUpdates`. A shipped app has no way to be told this.
-    fakeVersion: app.isPackaged ? null : process.env.OPENWAR3_FAKE_UPDATE || null,
-    onChange: (next) => {
-      updateState = next;
-      for (const win of BrowserWindow.getAllWindows()) win.webContents.send("ow3:update", next);
-    },
-  });
+    : startUpdates({ fakeVersion, onChange: onUpdate });
   appIpc.handle("ow3:update-state", () => updateState ?? updates.state);
   appIpc.handle("ow3:update-download", () => { updates.download(); });
   appIpc.handle("ow3:update-install", () => { updates.install(); });
@@ -734,22 +853,31 @@ app.whenReady().then(async () => {
   appOrigin = new URL(url).origin;
   createWindow(url);
 
-  // macOS: the app outlives its windows.
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow(url);
-  });
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+  // The command line's windows are its hidden match windows, closed and opened between runs; it
+  // ends with its exit code (TOOL_MODE in whenReady), never because the last one closed.
+  if (TOOL_MODE === "cli") return;
+  // Quit on macOS too. Keeping the app alive without a window also kept the host's LAN
+  // room and beacon alive. The relay shuts down in will-quit below, after the page leaves.
+  app.quit();
 });
 
 // Closing the game closes the room: the relay's own rule is that a host's departure ends the
 // room (server/rooms.mjs), and this process IS the host's relay. Stopping it here rather than
 // letting the process die takes every socket down cleanly, so a client is told rather than left
 // to a heartbeat.
-app.on("before-quit", async (e) => {
-  quitting = true;
+//
+// It is stopped on `will-quit`, AFTER the windows, never on `before-quit`. A quit that starts
+// with the game window still open (Cmd+Q or the Mac's Quit menu, a vsync relaunch) meets
+// `before-quit` first, while the page has not yet sent its `leave` — the window's close hold is
+// where it does that — and the page's own socket is one of the relay's: stopping the relay there
+// waited on a socket the page would only let go of once the window closed, so the quit stalled
+// and took a second press (PR #487, measured on macOS). `will-quit` comes once every window has
+// closed, so the order is always leave, then the room, then the process.
+app.on("before-quit", () => { quitting = true; });
+app.on("will-quit", async (e) => {
   if (!server) return;
   const closing = server;
   server = null;

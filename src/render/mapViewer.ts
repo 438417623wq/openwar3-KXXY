@@ -8,6 +8,7 @@ import type { DataSource } from "../vfs/types";
 import { MappedData } from "mdx-m3-viewer/dist/cjs/utils/mappeddata";
 import { MpqDataSource } from "../vfs/mpq";
 import { MapTableSource } from "../vfs/mapTables";
+import { installedBuild } from "../vfs/loader";
 import { LayeredDataSource } from "../vfs/layered";
 import { tilesetOverlay } from "../vfs/tileset";
 import { createAssetSolver, imageBytes, imageTwins, type MapFileLayer, type Solver } from "./assetSolver";
@@ -21,13 +22,14 @@ import { collectMapDestructibles, destructibleRecord, findDestructibleAt, mapDes
 import Doodad from "mdx-m3-viewer/dist/cjs/viewer/handlers/w3x/doodad";
 import War3MapViewerMap from "mdx-m3-viewer/dist/cjs/viewer/handlers/w3x/map";
 import War3MapW3u from "mdx-m3-viewer/dist/cjs/parsers/w3x/w3u/file";
+import War3MapW3d from "mdx-m3-viewer/dist/cjs/parsers/w3x/w3d/file";
 import { activeCampaign } from "../data/customCampaigns";
 import { customButton, setCustomButton } from "../data/campaignProgress";
 import { destructibleUnitDef } from "../data/units";
 import { destructableLifeDead } from "../data/life";
 import { PathingGrid, parseWpm, footprintCells, PATHING_CELL, BUILD_CELL, BUILD_CELL_CELLS } from "../sim/pathing";
 import { AllianceType } from "../sim/alliances";
-import { summonsBuildings, castCostOf, isOffField, CARRIED_ONTO_SHEET, type Alert, type EffectAnim, type RallyKind, type ShopResult, type ShopStock, type SimUnit, type SimWorld, type SimAbility } from "../sim/world";
+import { ENGINE_START_TOD, summonsBuildings, castCostOf, isOffField, shelfOf, CARRIED_ONTO_SHEET, type Alert, type EffectAnim, type RallyKind, type ShopResult, type ShopStock, type SimUnit, type SimWorld, type SimAbility } from "../sim/world";
 import { stampFootprints, stampFootprint, unstampFootprint, decodePathTex, footprintBuildable, footprintCellsAt, footprintRadius, quarterTurns, rotateFootprint, type Footprint, type PlacedFootprint } from "../sim/destructibles";
 import { parseMapUnits, GOLD_MINE_ID, START_LOCATION_ID } from "../world/mapUnits";
 import { frameModel, loadMapScript, questItemsBox, resourceReadouts, scriptMinimapIcons, stockLayout, type FrameModel, type MapScriptEngine } from "../jass/index";
@@ -48,9 +50,10 @@ import { intToRawcode } from "../jass/lexer";
 import { neutralSlot, PlayerSlot, playerSeats, setWidePlayerTable } from "../data/enums";
 import { scriptBoardSizes, ScriptFrameOverlay } from "../ui/scriptFrames";
 import { EVENT_PLAYER_END_CINEMATIC, EVENT_PLAYER_LEAVE } from "../jass/interpreter";
-import { MAP_CONTROL, type CinematicScene, type DestructableSnapshot, type DialogObj, type EngineHooks, type JassUnit, type RectObj, type Runtime } from "../jass/runtime";
+import { MAP_CONTROL, type CinematicScene, type DestructableSnapshot, type DialogObj, type EngineHooks, type JassUnit, type MinimapPing, type RectObj, type Runtime } from "../jass/runtime";
 import { makeHeightSampler, makeWaterSampler, makeCliffLevelSampler, makeFootprintMaxSampler, type HeightSampler, type FootprintMaxSampler } from "../game/heightmap";
 import MdlxModel from "mdx-m3-viewer/dist/cjs/parsers/mdlx/model";
+import { readModelTops, type ModelTops } from "./modelExtents";
 import { WalkableSurfaces, liftAt, type LiftTrack, type WalkableGeoset } from "./walkableHeight";
 import { FOG_FADE_PER_MS, FogOverlay, type BoundaryMask } from "./fogOverlay";
 import { UberSplatOverlay } from "./uberSplatOverlay";
@@ -165,10 +168,12 @@ import { AI_SCRIPT_FOR } from "../ai";
 import { HERO_SEATS as CANDY_HERO_SEATS, isCandyWarScript } from "../ai/plus/candy/map";
 import { HERO_SEATS as WARCHASERS_HERO_SEATS, isWarChasersScript } from "../ai/plus/warchasers/map";
 import { RACER_SEATS as GRAND_PRIX_SEATS, isGrandPrixScript } from "../ai/plus/grandprix/map";
-import { isBalanceScript, isHeroSeat as isBalanceHeroSeat } from "../ai/plus/balance/map";
+import { isBalanceScript, isHeroSeat as isBalanceHeroSeat, REWARD_PICKER } from "../ai/plus/balance/map";
 import { MINI_DOTA_SEATS, PICKER as MINI_DOTA_PICKER, isMiniDotaScript } from "../ai/plus/minidota/map";
+import { LEGION_TD_SEATS, isLegionTdName } from "../ai/plus/legiontd/map";
 import type { MiniDotaPort } from "../ai/plus/minidota";
 import type { GrandPrixPort } from "../ai/plus/grandprix";
+import type { BalancePort } from "../ai/plus/balance";
 import { playerLabels } from "../ui/playerSlots";
 import { ModelViewerScene } from "./modelViewer";
 import { animPropsFor, buildAnimSet } from "./unitAnims";
@@ -195,6 +200,7 @@ import { DORMANT_STRIDE, DYNAMIC_STRIDE, GRID_CELL, HIDDEN_STRIDE, SIM_HZ_MOBILE
 import { installGlStateCache } from "./glStateCache";
 import { setMouseConfine } from "../ui/mouseConfine";
 import { TerrainCull } from "./terrainCull";
+import { installCellHeights, terrainZRange } from "./cellCull";
 import type { PickVolume } from "./modelCollision";
 import { setSimProfiler } from "../sim/profile";
 import { wc3StripMarkup, wc3ToPlain } from "../ui/wc3Text";
@@ -206,7 +212,7 @@ import { ChatDialogOverlay } from "../ui/chatDialog";
 import { LogDialogOverlay, LOG_MAX_LINES } from "../ui/logDialog";
 import { QuestDialogOverlay, primeQuestStrings } from "../ui/questDialog";
 import { ConsoleUi, type ConsolePanel } from "../ui/consoleUi";
-import { parseMapInfo } from "../world/mapInfo";
+import { minimapPicture, parseMapInfo } from "../world/mapInfo";
 import { runsMeleeInit } from "../world/mapKind";
 import { readMapScript } from "../world/triggers";
 import {
@@ -325,6 +331,8 @@ const SIM_DT = 1 / SIM_HZ;
 
 /** common.j `EVENT_GAME_LOADED = ConvertGameEvent(256)`, `EVENT_GAME_SAVE = ConvertGameEvent(259)`. */
 const EVENT_GAME_LOADED = 256;
+/** common.j `MAP_RELOADED = ConvertMapFlag(8192*64)` — "this match was loaded from a save". */
+const MAP_RELOADED = 8192 * 64;
 
 /** The SimWorld queues the RENDERER drains once a frame (effects, sounds, flashes) — state for a
  *  save, but not for comparing two matches step by step (`devStateHash`). */
@@ -512,8 +520,15 @@ const MINE_CIRCLE_FX: BuffFx = { path: "Abilities\\Spells\\Undead\\UndeadMine\\U
 /** How many persistent-FX key strings MapViewerScene.fxKey keeps before it drops them all and
  *  starts again — the only way a dead unit's names leave. OURS: far above a busy frame's count. */
 const FX_KEY_CAP = 20000;
+/** Frames spawnBuffFx waits for a unit's body before standing its art on the ground instead. Ours. */
+const BUFF_FX_BODY_WAIT = 300;
 /** attachLink's answer for a type with no link words, one list for every such unit. */
 const NO_LINK: readonly string[] = Object.freeze([]);
+/** Does this attachment point carry every one of the words ("Sprite First Ref": sprite, first)? */
+function hasAttachWords(name: string, want: readonly string[]): boolean {
+  const words = name.toLowerCase().split(/[\s-]+/);
+  return want.every((w) => words.includes(w));
+}
 /** attachLink's alternate set, one per type's own list — so the same words are the same list. */
 const ALT_LINKS = new WeakMap<readonly string[], readonly string[]>();
 /** The ability that IS "this creep is asleep" — `Units\NeutralAbilityFunc.txt`'s own
@@ -615,15 +630,20 @@ type ReticleTint = "teal" | "green" | "yellow" | "red";
 // and the carried gauntlet below. A DOM stand-in that skips it moves the aiming point out
 // from under the player mid-gesture, which is the whole complaint.
 const CURSOR_HOTSPOT: [number, number] = [cursorPx(3), cursorPx(3)];
-// The pulse a TINTED cursor wears, the hover hand and the reticle over a target alike (overlayCursor):
-// a triangle over PULSE_MS, in eight held steps, measured at 30 fps off the real 1.30.4 client under
-// Wine. Each table is the gain per step on a fixed texel: the hand against the idle hand, the reticle
-// against the resting teal one (which does not pulse, as the model's one-frame "Target" sequence with
-// no colour track says, UI\Cursor\HumanCursor.mdx). A cursor image cannot animate, so these are baked
-// into stills and stepped on the wall clock.
+// The pulse the tinted hover HAND wears (overlayCursor): a triangle over PULSE_MS, in eight held
+// steps, measured at 30 fps off the real 1.30.4 client under Wine — the gain per step on a fixed
+// texel against the idle hand. A cursor image cannot animate, so these are baked into stills and
+// stepped on the wall clock.
 const PULSE_MS = 500;
 const HAND_PULSE = [1, 1.23, 1.45, 1.69, 1.9, 1.69, 1.45, 1.23];
-const RETICLE_PULSE = [0.61, 0.71, 0.76, 0.87, 1, 0.87, 0.76, 0.71];
+// The RETICLE over a target needs no table: its pulse is ART. UI\Cursor\HumanCursor.mdx's
+// "TargetSelect" sequence (2600–3133) steps the texture across the EIGHT cells of the sheet's row
+// 2 one key every 67 ms — cells whose own brightness rises and falls (mean 76 → 145 → 76) — and
+// the colour multiplies them. The resting "Target" sequence (0–33) has no key at all, so it shows
+// the geoset's base UV: row 3, col 1, the reticle drawn ALREADY cyan (64,255,255, with a dark-teal
+// 17,71,71 outline) — which is why it never pulses.
+const RETICLE_FRAME_MS = 67;
+const RETICLE_FRAMES = 8;
 // Where the carried item's icon sits against the gauntlet holding it, straight off
 // `UI\Cursor\<race>Cursor.mdx`: "HoldItem" shows geoset 1 — the replaceable-21 quad that is
 // the item's own icon — at model x[-0.020, 0.007] y[-0.0186, 0.008], BEHIND (z -0.0192) the
@@ -1098,6 +1118,15 @@ interface SpawnModel {
 /** A placed doodad's scene-animated stand-in — the only way a map doodad can move
  *  (see doodadActors). `clipT` is seconds into the one-shot clip it is playing, or -1
  *  when it is just idling and has nothing to finish. */
+/** A model whose whole deck hangs on one bone that only TRANSLATES (MapViewerScene.risingMesh):
+ *  Volcano's cone, the elevator. `clipIndex` caches a clip pattern's sequence. */
+interface RisingRig {
+  geosets: WalkableGeoset[];
+  track: LiftTrack;
+  sequences: Array<{ name: string; interval: [number, number] }>;
+  clipIndex: Map<string, number>;
+}
+
 interface DoodadActor {
   inst: SpawnInstance;
   dead: boolean;
@@ -1354,6 +1383,40 @@ function ownAt(list: readonly string[], rank: number): string {
  *  are the only stock units that name one without being buildings. */
 function wearsGroundSplat(def: UnitDef): boolean {
   return !!def.uberSplat && (def.isBuilding || def.speed <= 0);
+}
+
+/** A .doo record's spot as a key: the viewer places each doodad at the record's own float32
+ *  location, so the two round to the same whole unit. */
+type PlacedDoodad = {
+  row?: { string(key: string): string | undefined };
+  /** mdx-m3-viewer's WidgetState: IDLE (0) re-rolls a Stand clip whenever the current one ends. */
+  state?: number;
+  instance: { localLocation: Float32Array; hide(): void; show(): void; model?: { sequences?: Array<{ name: string }> }; setSequence(i: number): void; setSequenceLoopMode(m: number): void };
+};
+
+/** One doodad's `SetDoodadAnimation`: "hide"/"show", else the first clip (or a random one) whose
+ *  name starts with the request, played by the clip's own MDX looping flag. */
+function playDoodadAnim(d: PlacedDoodad, want: string, animRandom: boolean): void {
+  if (want === "hide") { d.instance.hide(); return; }
+  if (want === "show") { d.instance.show(); return; }
+  const matches: number[] = [];
+  (d.instance.model?.sequences ?? []).forEach((s, i) => { if (s.name.toLowerCase().startsWith(want)) matches.push(i); });
+  if (!matches.length) return;
+  d.instance.setSequence(animRandom ? matches[Math.floor(Math.random() * matches.length)] : matches[0]);
+  d.instance.setSequenceLoopMode(0); // obey the clip's own MDX looping flag (ModelDefined)
+  // …and KEEP it. An idle widget (the viewer's `Widget.update`) rolls a fresh Stand clip the
+  // moment its clip ends, and every clip "ends", a looping one at each wrap: a Death the script
+  // played came straight back up as Stand two seconds later, and a door set to "stand alternate"
+  // (open) shut itself again. Any state but IDLE leaves the instance alone, so a looping clip
+  // loops and a non-looping one holds its last frame, as the game's doodads do.
+  d.state = SCRIPT_ANIMATED;
+}
+
+/** A widget state that is not the viewer's IDLE (0) or WALK (1): "a script chose this clip". */
+const SCRIPT_ANIMATED = 2;
+
+function dooSpot(x: number, y: number): string {
+  return `${Math.round(x)},${Math.round(y)}`;
 }
 
 export class MapViewerScene {
@@ -1619,12 +1682,12 @@ export class MapViewerScene {
   private scriptWatchesSelection = false;
   private gameMenu: EscMenu | null = null; // F10 — the game's own EscMenuMainPanel.fdf
   private allies: AllianceDialogOverlay | null = null; // F11 — AllianceDialog.fdf + AllianceSlot.fdf
-  private chatDialog: ChatDialogOverlay | null = null; // F12 — ChatDialog.fdf
+  private chatDialog: ChatDialogOverlay | null = null; // F12 — ChatDialog.fdf, with the log in it
   private logDialog: LogDialogOverlay | null = null; // F12 in a campaign — LogDialog.fdf
   /** Every message the map has put in front of this player — the script's `DisplayText…`
    *  lines (quest updates and hints are those) and the console transmissions — for the
-   *  campaign's Message Log. As shown, markup and all; the oldest falls off at the panel's
-   *  own `TextAreaMaxLines`. */
+   *  Message Log: a campaign's own panel, the upper half of Chat & Log everywhere else. As
+   *  shown, markup and all; the oldest falls off at the panel's own `TextAreaMaxLines`. */
   private messageLog: string[] = [];
   private questLog: QuestDialogOverlay | null = null; // F9 — QuestDialog.fdf
   /** The console — both bands of ConsoleUI + UpperButtonBar + ResourceBar, all from the FDF. */
@@ -1636,6 +1699,8 @@ export class MapViewerScene {
   private stockConsoleBottom = true;
   /** war3map.w3i's name — the Quest Log's subtitle. May be a TRIGSTR_ until the script loads. */
   private mapDisplayName = "";
+  /** The map's loading-screen title and subtitle — the 1.27 Quest Log's heading. */
+  private mapLoadingTitles: [string, string] = ["", ""];
   /** The last FlashQuestDialogButton count the HUD was shown, so a new flash glows once. */
   private questFlashesSeen = 0;
   /** Dialogs already relayed to a remote player, by `handleId:revision` — so a screen that is
@@ -2361,6 +2426,25 @@ export class MapViewerScene {
     return this.assetLayer.files;
   }
   private assetLayer: { epoch: number; files: DataSource } | null = null;
+  /** `modelTops` per model path, for the map it was read from (an imported model of the same
+   *  name in the next map is a different file). */
+  private readonly modelTopsCache = new Map<string, ModelTops | null>();
+  private modelTopsEpoch = -1;
+  private modelTops(path: string): ModelTops | null {
+    if (this.modelTopsEpoch !== this.mapFiles.epoch) {
+      this.modelTopsCache.clear();
+      this.modelTopsEpoch = this.mapFiles.epoch;
+    }
+    let tops = this.modelTopsCache.get(path);
+    if (tops === undefined) {
+      const files = this.assetFiles();
+      const mdx = path.replace(/\.mdl$/i, ".mdx");
+      const bytes = files.rawBytes(mdx) ?? (/\.md[lx]$/i.test(mdx) ? null : files.rawBytes(`${mdx}.mdx`));
+      tops = bytes ? readModelTops(bytes) : null;
+      this.modelTopsCache.set(path, tops);
+    }
+    return tops;
+  }
   /** `assetFiles()` as a DataSource that asks it at every read, for the overlays made once per
    *  scene before any map is mounted: a cinematic filter (`SetCineFilterTexture` on a
    *  `war3mapImported\…` mask) and a multiboard icon may be the map's own art. */
@@ -2704,11 +2788,13 @@ export class MapViewerScene {
     // name's TRIGSTR_ through war3map.wts), not the w3i bytes — feeding it the w3i was a
     // "No MPQ header" throw that killed the entire map load.
     try {
-      this.mapDisplayName = parseMapInfo(bytes, "").name;
+      const info = parseMapInfo(bytes, "");
+      this.mapDisplayName = info.name;
+      this.mapLoadingTitles = [info.loading.title, info.loading.subtitle];
     } catch {
       this.mapDisplayName = ""; // a nameless log is a poorer log, not a failed boot
     }
-    const minimapBytes = archive.rawBytes("war3mapMap.blp");
+    const minimapBytes = minimapPicture(archive);
     this.minimap = minimapBytes ? blpToCanvas(minimapBytes) : null;
     const w3e = archive.rawBytes("war3map.w3e");
     const wpm = archive.rawBytes("war3map.wpm");
@@ -2749,6 +2835,9 @@ export class MapViewerScene {
       // Terrain camera culling (render/terrainCull.ts) — built off the same terrain the
       // overlays are, and consulted once a frame just before the ground and water passes.
       this.terrainCull = new TerrainCull(terrain);
+      // …and the INSTANCE cells answer for the heights this map is at (render/cellCull.ts):
+      // tested flat at z = 0 they drop out from under a low camera, with everything on them.
+      installCellHeights((map.worldScene as unknown as { grid: { cells: unknown[] } }).grid, ...terrainZRange(terrain));
       this.splats = new UberSplatOverlay(this.viewer.gl, terrain, splatLoader);
       this.splatTexture = splatLoader; // a script's CreateImage asks it whether its file is there
       // Separate overlay for selection/hover rings: same terrain-tessellation, but drawn
@@ -2788,14 +2877,32 @@ export class MapViewerScene {
         // the controller never opens the archives. Asked by the team-coloured health bars
         // (issue #141).
         teamColorCss: (slot) => teamColorCss(this.vfs, slot),
+        // Where a status bar floats: the top of the model's extents (render/modelExtents.ts),
+        // read off the same map-first layer the world's models load from.
+        modelTops: (path) => this.modelTops(path),
+        // What the camera looks at: where a status bar's length is measured (worldOverlays.ts).
+        focus: () => this.target,
       };
       this.heightSampler = makeHeightSampler(terrain);
       this.footMaxHeight = makeFootprintMaxSampler(terrain);
       this.rts = new RtsController(grid, this.heightSampler, host, this.registry, this.abilities, this.items, this.tech, this.upgrades, this.footMaxHeight, neutralTeamColor(this.vfs));
+      // …and HELD from the moment it exists. `beginMatch` takes the hold too, but the setup between
+      // here and there is awaits that let frames through, and a frame in that gap STEPPED the new
+      // world before its match had begun: step zero was then counted from the world's second
+      // step, its clock (`elapsed`, which every unit's acquire scan is phased on) one step ahead
+      // of a playback that did not take the same stray step. That is what parted every verified
+      // headless replay with computer players (docs/headless-tests.md "Determinism"); idle
+      // seats never fight, so their timers never told. Released, as before, by holdAtStart(false).
+      this.startHeld = true;
       // The terrain cull is also the cheapest answer to "is this anywhere near the screen" for
       // the per-unit overlay passes (RtsController.groundSeen).
       this.rts.groundSeen = (x: number, y: number, pad: number) => this.terrainCull?.overlaps(x - pad, y - pad, x + pad, y + pad) ?? true;
       this.syncVoiceTags();
+      // A phone draws the health bars into the frame rather than as DOM (render/barGl.ts) — on the
+      // page, never in a sim worker, which draws nothing.
+      if (mobilePerf() && typeof (globalThis as { WorkerGlobalScope?: unknown }).WorkerGlobalScope === "undefined" && this.viewer.gl) {
+        this.rts.useGlBars(this.viewer.gl as WebGLRenderingContext);
+      }
       // Ships ride the water the viewer draws, at the viewer's own tileset offset (read lazily —
       // see makeWaterSampler).
       this.rts.setWaterSampler(makeWaterSampler(terrain, () => map.waterHeightOffset));
@@ -2822,7 +2929,10 @@ export class MapViewerScene {
       // …and everything OFF the field that wears a player's colour repaints with the bodies:
       // a chat name is read as "that player" only while it matches the units on screen. Raised
       // by the re-tint itself, so an alliance changing hands under a filter reaches it too.
-      this.rts.onWorldColorsChange = () => this.hud?.refreshChatColors();
+      this.rts.onWorldColorsChange = () => {
+        this.hud?.refreshChatColors();
+        for (const [id, inst] of this.projectileInsts) this.tintProjectile(id, inst); // a missile in flight as the filter flips
+      };
       this.registerResourceNodes(nodes);
       // Fog LOS: only cliff LEVELS + treelines block sight (not rolling groundHeight). A unit
       // on a bridge is on the level of the banks the bridge joins, not of the river under it
@@ -2939,6 +3049,7 @@ export class MapViewerScene {
    */
   private buildWalkableSurfaces(): void {
     this.walkables.clear();
+    this.animatedDecks.length = 0;
     const meshes = new Map<string, WalkableGeoset[] | null>();
     for (const d of this.destructibles) {
       if (!d.walkable || !d.model) continue;
@@ -2948,11 +3059,75 @@ export class MapViewerScene {
         meshes.set(d.model, geosets);
       }
       if (!geosets) continue;
-      this.walkables.add(d.id, geosets, { x: d.x, y: d.y, z: d.z, angle: d.angle, scale: d.scale });
+      // An ELEVATOR (`DTrf`/`DTrx`, Doodads\Cinematic\ElevatorPuzzle) is a deck that RIDES: its
+      // whole mesh hangs on one bone (`goodWall01`) that its clips carry a cliff level at a time —
+      // Stand 0, Stand Second 128, Stand Third 256, the Birth/Death clips between. Read at rest, a
+      // raised lift's deck was still at the ground: on Brown Elevator, whose arena is a 16×16 grid
+      // of them raised to Stand Third, every hero stood INSIDE the lift, drawn 280 units under the
+      // floor the player was looking at. Every lod geoset must ride that bone, or it is no lift.
+      const rig = this.risingMesh(d.model);
+      const rides = !!rig && rig.geosets.length === geosets.length;
+      const lift = rides ? () => this.deckLift(d, rig) : undefined;
+      this.walkables.add(d.id, geosets, { x: d.x, y: d.y, z: d.z, angle: d.angle, scale: d.scale }, lift);
+      if (rides) this.animatedDecks.push({ d, rig, last: 0 });
     }
     this.rts?.setWalkableSampler((x, y) => this.walkables.heightAt(x, y));
   }
   private readonly walkables = new WalkableSurfaces();
+  /** The walkable destructibles whose deck rides a bone (the elevators), with the lift each last
+   *  answered — so a frame in which none of them moved costs nobody's kept floor. */
+  private readonly animatedDecks: Array<{ d: MapDestructible; rig: RisingRig; last: number }> = [];
+
+  /**
+   * How far an elevator's deck stands above its rest pose NOW: its current clip (`d.clip`) at the
+   * sim time since the clip began, through the bone's own track, times the placement's Z scale
+   * (Brown Elevator's lifts are 1.1). Mirrors `playDestructibleClip`: a "stand" that does not
+   * hold LOOPS, a one-shot clip that does not hold goes back to "stand" when it ends, and a held
+   * one (a Death) stays on its last frame — which is how `SetDestructableAnimation(d, "death
+   * third")` leaves a lift up, while blizzard.j's own ChangeElevatorHeight queues "stand third".
+   */
+  private deckLift(d: MapDestructible, rig: RisingRig): number {
+    const seqs = rig.sequences;
+    let seq = -1;
+    let frame = 0;
+    const c = d.clip;
+    if (c) {
+      seq = rig.clipIndex.get(c.re) ?? -1;
+      if (!rig.clipIndex.has(c.re)) {
+        const re = new RegExp(c.re, "i");
+        rig.clipIndex.set(c.re, (seq = seqs.findIndex((q) => re.test(q.name))));
+      }
+      if (seq >= 0) {
+        const [from, to] = seqs[seq].interval;
+        const len = to - from;
+        const ms = Math.max(0, ((this.rts?.simWorld.elapsed ?? c.at) - c.at) * 1000);
+        if (!c.hold && /^stand/i.test(seqs[seq].name)) frame = from + (len > 0 ? ms % len : 0);
+        else if (c.hold || ms <= len) frame = from + Math.min(ms, len);
+        else seq = -1; // a one-shot clip that has run out: back to "stand", as the model is
+      }
+    }
+    if (seq < 0) {
+      seq = seqs.findIndex((q) => /^stand$/i.test(q.name));
+      if (seq < 0) return 0;
+      frame = seqs[seq].interval[0];
+    }
+    const [from, to] = seqs[seq].interval;
+    return liftAt(rig.track, frame, from, to) * (d.scale[2] || 1);
+  }
+
+  /** The elevators that moved this frame move every kept floor with them (RtsController.floorEpoch). */
+  private updateAnimatedDecks(): void {
+    if (!this.animatedDecks.length || !this.rts) return;
+    let moved = false;
+    for (const a of this.animatedDecks) {
+      const lift = this.deckLift(a.d, a.rig);
+      if (lift !== a.last) {
+        a.last = lift;
+        moved = true;
+      }
+    }
+    if (moved) this.rts.floorMoved();
+  }
 
   /** One walkable model's triangles, or null if the install hasn't got it / it won't parse.
    *  LOD geosets are skipped for the same reason the viewer skips them when it draws: `lod`
@@ -2974,8 +3149,10 @@ export class MapViewerScene {
 
   /** A walkable model that RISES: the geosets hung whole on one bone, and that bone's linear
    *  translation (Volcano.mdx's `Tube01`; its loose rocks are on bones of their own). */
-  private readonly risingMeshes = new Map<string, { geosets: WalkableGeoset[]; track: LiftTrack } | null>();
-  private risingMesh(path: string): { geosets: WalkableGeoset[]; track: LiftTrack } | null {
+  private readonly risingMeshes = new Map<string, RisingRig | null>();
+  /** Linear keys (Volcano) or curved ones (the elevator's Bezier, `liftAt`) alike; a bone that
+   *  also turns or scales is not a lift, and is left at rest. */
+  private risingMesh(path: string): RisingRig | null {
     let out = this.risingMeshes.get(path);
     if (out !== undefined) return out;
     out = null;
@@ -2984,10 +3161,16 @@ export class MapViewerScene {
       const model = new MdlxModel();
       if (bytes) model.load(bytes);
       for (const bone of bytes ? model.bones : []) {
-        const track = bone.animations.find((a) => a.name === "KGTR" && a.interpolationType === 1);
-        const geosets = model.geosets.filter((g) => g.matrixIndices.length > 0 && Array.from(g.matrixIndices).every((i) => model.bones[i] === bone));
+        const track = bone.animations.find((a) => a.name === "KGTR");
+        if (bone.animations.some((a) => a.name === "KGRT" || a.name === "KGSC")) continue;
+        const geosets = model.geosets.filter((g) => (g.lod === 0 || g.lod === -1) && g.matrixIndices.length > 0 && Array.from(g.matrixIndices).every((i) => model.bones[i] === bone));
         if (!track || !geosets.length) continue;
-        out = { geosets: geosets.map((g) => ({ vertices: g.vertices, faces: g.faces })), track: track as unknown as LiftTrack };
+        out = {
+          geosets: geosets.map((g) => ({ vertices: g.vertices, faces: g.faces })),
+          track: track as unknown as LiftTrack,
+          sequences: model.sequences.map((q) => ({ name: q.name, interval: [q.interval[0], q.interval[1]] as [number, number] })),
+          clipIndex: new Map(),
+        };
         break;
       }
     } catch (err) {
@@ -3146,6 +3329,10 @@ export class MapViewerScene {
       }
       this.layoutNodes.set(tree.id, { fp, x: t.x, y: t.y, destId: t.destId });
     }
+    // …and the other things that block sight (SimWorld.sightBlockers), before the vision field
+    // is installed (initVisionBlockers), which stamps whatever is in it.
+    world.sightBlockers.clear();
+    for (const d of this.destructibles) this.syncSightBlocker(d, false);
     const minePathTex = this.registry.get("ngol")?.pathTex || "";
     const mineFp = minePathTex ? this.footprintFor(minePathTex) : null;
     // Size the mine's collider off the footprint's *blocked* extent, not the
@@ -3292,6 +3479,17 @@ export class MapViewerScene {
     const dooBytes = archive.rawBytes("war3map.doo");
     if (dooBytes) {
       const doodads = parseDoo(dooBytes, buildVersion);
+      this.dooTypeAt.clear();
+      this.dooRecords.length = 0;
+      this.doodadAnimWaiting.clear();
+      this.doodadAnimSeen = 0;
+      for (const d of doodads) {
+        this.dooRecords.push({ x: d.x, y: d.y, id: d.id });
+        const key = dooSpot(d.x, d.y);
+        const ids = this.dooTypeAt.get(key);
+        if (ids) ids.push(d.id);
+        else this.dooTypeAt.set(key, [d.id]);
+      }
       const destr = new MappedData(this.slkText("Units\\DestructableData.slk"));
       const dood = new MappedData(this.slkText("Doodads\\Doodads.slk"));
       // The destructibles get their own registry: they have life, and a script can end it —
@@ -3772,6 +3970,7 @@ export class MapViewerScene {
       return e?.k === "cmd" ? (took) => { if (!took) e.no = 1; } : undefined;
     });
     rts.onCheat = (player, kind) => this.replayRecorder?.push({ k: "cheat", p: player, kind });
+    rts.onFix = (player, fix) => this.replayRecorder?.push({ k: "fix", p: player, fix });
     rts.onCheatSelected = (kind, ids) => this.replayRecorder?.push({ k: "cheatsel", kind, ids: [...ids] });
     rts.onInputs = (player, scheme, samples, id) => this.takeInputs(player, scheme, samples, id);
     // The recorder's own input track starts in `attachMatchLink`, if this is a multiplayer match.
@@ -4009,6 +4208,9 @@ export class MapViewerScene {
       case "cheatsel":
         rts.cheatSelected(e.kind as "hp" | "mp" | "cooldown" | "kill", e.ids);
         return;
+      case "fix":
+        rts.fix(e.p, e.fix);
+        return;
       case "lock": {
         const u = rts.simWorld.units.get(e.unit);
         if (u) u.spawning = e.secs;
@@ -4210,6 +4412,10 @@ export class MapViewerScene {
   /** A `SaveGame` / `LoadGame` the map's script asked for, carried out between steps. */
   private pendingScriptSave: string | null = null;
   private pendingScriptLoad: string | null = null;
+  /** A `ChangeLevel` that came right behind a `SaveGame` (Blizzard.j `SaveAndChangeLevelBJ`):
+   *  held until the save has been TAKEN, or the match is gone before it is written and the
+   *  sub-map's `SaveAndLoadGameBJ` back into it finds nothing to load. */
+  private pendingScriptLevel: string | null = null;
   /** The saves on disk, lowercased — what `SaveGameExists` answers from (it cannot wait on a
    *  disk), refreshed at the start of the match and after every save. */
   private knownSaves = new Set<string>();
@@ -4232,6 +4438,18 @@ export class MapViewerScene {
       void this.onSaveGame(save).then(() => this.refreshKnownSaves(), (err) => console.warn("[save] the script's SaveGame failed:", err));
     }
     if (load !== null) this.onLoadGame?.(load);
+    // The save above was CAPTURED synchronously (saveCurrentGame takes the picture before its
+    // first await), so the match may go now while the file is still being written.
+    const level = this.pendingScriptLevel;
+    this.pendingScriptLevel = null;
+    if (level !== null) this.leaveForLevel(level);
+  }
+
+  private leaveForLevel(mapName: string): void {
+    this.showDialog(null);
+    this.scriptPaused = false;
+    if (this.onChangeLevel) this.onChangeLevel(mapName);
+    else this.onExit?.(null); // nobody owns a campaign here (a lone map, a test boot)
   }
 
   /** The match was loaded from a saved game — for the tests, and for nothing that changes play. */
@@ -4345,6 +4563,7 @@ export class MapViewerScene {
       userUi: this.userUi,
       userControl: this.userControl,
       destructibles: this.destructibles.map((d) => [d.id, d.life] as [number, number]),
+      destClips: this.destructibles.flatMap((d) => (d.clip ? [[d.id, d.clip.re, d.clip.at, d.clip.hold] as [number, string, number, boolean]] : [])),
       destSimIds: [...this.destSimIds],
       // The ones a SCRIPT made (`CreateDestructable`): a load lays out the MAP, which never had
       // them, and does not run `main` again — so each is written down whole, with the sim tree
@@ -4425,6 +4644,13 @@ export class MapViewerScene {
     // The region pump's bookkeeping is a cache of where the units WERE (TRANSIENT): measured whole.
     this.mapScript?.interp.forgetRegionCaches();
     if (!inPlace) this.loadedFromSave = true;
+    // MAP_RELOADED is what a SUB-MAP campaign tells "the player came back" by: its main map's
+    // EVENT_GAME_LOADED trigger opens on `IsMapFlagSet(MAP_RELOADED)` and only then restores the
+    // heroes the side map stored ("TROLL CAMPAIGN" Chapter 3's `MainMap Loaded from SubMap 1`,
+    // reached by SaveAndLoadGameBJ). The flags are the save's, so it is set over them; never for
+    // a replay's keyframe, where nobody loaded anything.
+    const loadedRt = this.mapScript?.interp.rt;
+    if (loadedRt && !this.replayPlayback) loadedRt.mapFlags |= MAP_RELOADED;
 
     // --- the picture ------------------------------------------------------------------------------
     // Nothing below writes the pathing GRID: it is the save's, written whole by the codec, with
@@ -4507,6 +4733,15 @@ export class MapViewerScene {
       if (d.isTree) continue;
       if (life <= 0 && was > 0) this.poseDestructibleDead(d);
       else if (life > 0 && was <= 0) this.playDestructibleClip(d, /^stand$/i, false);
+    }
+    // …and the clip the script last set, from the moment it set it: an elevator's deck stands
+    // where that clip has carried it by now (deckLift), not at the bottom of the shaft.
+    const byId = new Map(this.destructibles.map((d) => [d.id, d]));
+    for (const [id, re, at, hold] of scene.destClips ?? []) {
+      const d = byId.get(id);
+      if (!d || d.isTree) continue;
+      this.playDestructibleClip(d, new RegExp(re, "i"), hold);
+      if (d.clip) d.clip.at = at;
     }
     // Ground items, corpses and missiles in flight: each wants its model.
     for (const it of world.items.values()) void this.spawnItemModel(it.id, it.itemId, it.x, it.y);
@@ -4909,6 +5144,7 @@ export class MapViewerScene {
         this.rts.onMapScreen = (msg) => {
           view.take(msg, (path) => this.assetFiles().rawBytes(path.replace(/\//g, "\\")));
           for (const line of msg.m ?? []) line ? this.showScriptLine(line[0], line[1]) : this.clearScriptLines();
+          for (const ping of msg.p ?? []) this.showPing(ping);
           // The two of them that are this screen's rather than a frame's (compat/frames.ts).
           if (view.frames && msg.f && !msg.f.more) {
             const hidden = view.frames.model.originHidden === true;
@@ -5033,6 +5269,27 @@ export class MapViewerScene {
     }
   }
 
+  /** Where the computers' `.ai` scripts are read from, and the engine table their VMs call
+   *  (RtsController.aiScriptHost, src/ai/scriptAi.ts). A race file is the INSTALL's — the edition
+   *  overlay hands a Reign of Chaos match its own four (vfs/edition.ts) — and any other name is
+   *  the map's import first. */
+  private publishAiScripts(players: () => number, hooks: () => EngineHooks | null): void {
+    if (!this.rts) return;
+    const archive = this.mapArchive;
+    const install = this.vfs;
+    const text = (b: Uint8Array | null | undefined): string | null => (b ? decodeGameText(b) : null);
+    this.rts.aiScriptHost = {
+      sources: (name, melee) => {
+        const commonJ = text(install.rawBytes("Scripts\\common.j"));
+        const commonAi = text(install.rawBytes("Scripts\\common.ai"));
+        const base = name.split(/[\\/]/).pop() ?? name;
+        const script = (melee ? null : text(archive?.rawBytes(name)) ?? text(install.rawBytes(name))) ?? text(install.rawBytes(`Scripts\\${base}`));
+        return commonJ && commonAi && script ? { commonJ, commonAi, script, players: players() } : null;
+      },
+      hooks,
+    };
+  }
+
   /** Melee start with no map script: our own roster, the pre-7.3 path. Kept because a
    *  melee-flagged map that ships no war3map.j (or whose script fails) must still be
    *  playable — the numbers are the same ones blizzard.j uses (src/data/races.ts). */
@@ -5043,6 +5300,9 @@ export class MapViewerScene {
     const gold = roc ? MELEE.MELEE_STARTING_GOLD_V0 : MELEE.MELEE_STARTING_GOLD_V1;
     const lumber = roc ? MELEE.MELEE_STARTING_LUMBER_V0 : MELEE.MELEE_STARTING_LUMBER_V1;
     for (const slot of config.slots) this.rts.simWorld.initStash(slot.id, gold, lumber);
+    // …and the 08:00 clock, MeleeStartingVisibility's one line (bj_MELEE_STARTING_TOD): with no
+    // script to run it the match would keep the engine's midnight (ENGINE_START_TOD).
+    this.rts.simWorld.timeOfDay = MELEE.MELEE_STARTING_TOD;
     // …and the free-hero token, which is a melee STARTING RESOURCE like the gold and the lumber
     // (Blizzard.j MeleeStartingUnits*: `SetPlayerState(p, PLAYER_STATE_RESOURCE_HERO_TOKENS,
     // bj_MELEE_STARTING_HERO_TOKENS)`). The scripted melee path gets it through that very call;
@@ -5068,6 +5328,10 @@ export class MapViewerScene {
     // call `StartMeleeAI` every computer slot would sit still for the whole match. The race
     // each would have been named by (`human.ai` / `orc.ai` / `undead.ai` / `elf.ai`) is the one
     // the lobby resolved, so hand the seat its own file back.
+    if (!this.rts.aiScriptHost) {
+      const hooks = this.textHooks(); // no map script booted to publish them
+      this.publishAiScripts(() => config.slots.length, () => hooks);
+    }
     for (const slot of config.slots) {
       if (slot.controller !== "computer") continue;
       this.rts.startMeleeAIFor(slot.id, AI_SCRIPT_FOR[races.get(slot.id) ?? "human"]);
@@ -5500,7 +5764,7 @@ export class MapViewerScene {
     if (scriptGlobals && isBalanceScript(scriptGlobals)) {
       this.rts.startBalanceAI(config.slots
         .filter((s) => s.controller === "computer" && isBalanceHeroSeat(s.id))
-        .map((s) => ({ player: s.id, difficulty: s.aiDifficulty ?? MELEE_AI_NORMAL })), this.grandPrixPort());
+        .map((s) => ({ player: s.id, difficulty: s.aiDifficulty ?? MELEE_AI_NORMAL })), this.balancePort());
     }
     // COMPUTER+ ON MINI DOTA (src/ai/plus/minidota/, docs/mini-dota-ai.md), any version of it — the
     // same seam. Told by the script's own trigger FUNCTIONS, which every copy keeps; the two armies'
@@ -5510,6 +5774,14 @@ export class MapViewerScene {
       this.rts.startMiniDotaAI(config.slots
         .filter((s) => s.controller === "computer" && MINI_DOTA_SEATS.has(s.id))
         .map((s) => ({ player: s.id, difficulty: s.aiDifficulty ?? MELEE_AI_NORMAL })), this.miniDotaPort());
+    }
+    // COMPUTER+ ON LEGION TD (src/ai/plus/legiontd/, docs/legion-td-ai.md) — the same seam, told
+    // by the map's NAME: its Lua script is obfuscated and keeps no name of its own to look for. The
+    // eight Legion seats (8–15) are the map's own computers, whose fighters fight, and never ours.
+    if (isLegionTdName(this.mapDisplayName)) {
+      this.rts.startLegionTdAI(config.slots
+        .filter((s) => s.controller === "computer" && LEGION_TD_SEATS.has(s.id))
+        .map((s) => ({ player: s.id, difficulty: s.aiDifficulty ?? MELEE_AI_NORMAL })));
     }
     if (save) this.applySave(save);
     this.rts.holdWorld(false); // the map has had its say — let the world run
@@ -5639,14 +5911,6 @@ export class MapViewerScene {
         // answer from the panel. See loadCinematicPortrait and CinematicPanelOverlay.setScene.
         void this.loadCinematicPortrait(scene?.portraitUnitId ?? "", scene?.playerColor ?? 0, scene?.voiceoverDuration ?? 0);
       },
-      // A ping IS a notification, and Space is "Center on last notification(s)"
-      // (UI\HelpStrings.txt) — so every ping arms the key as well as lighting the minimap.
-      // `DoTransmissionBasicsXYBJ` pings the speaker, which is exactly the "last transmission"
-      // TipStrings Tip36 promises Space will take you to.
-      pingMinimap: (ping) => {
-        this.hud?.ping(ping);
-        this.noteSpacebarPoint(ping.x, ping.y);
-      },
       setSpacebarPoint: (x, y) => this.noteSpacebarPoint(x, y),
       // BlzChangeMinimapTerrainTex (compat/frames.ts): the minimap's terrain picture becomes the
       // map's own art. A picture on THIS machine's screen, so a writer of the local view.
@@ -5705,6 +5969,15 @@ export class MapViewerScene {
     else this.hud?.showMessage(msg, duration);
   }
 
+  /** A ping IS a notification, and Space is "Center on last notification(s)"
+   *  (UI\HelpStrings.txt) — so every ping arms the key as well as lighting the minimap.
+   *  `DoTransmissionBasicsXYBJ` pings the speaker, which is exactly the "last transmission"
+   *  TipStrings Tip36 promises Space will take you to. */
+  private showPing(ping: MinimapPing): void {
+    this.hud?.ping(ping);
+    this.noteSpacebarPoint(ping.x, ping.y);
+  }
+
   private clearScriptLines(): void {
     this.loadingMessages.length = 0;
     this.hud?.clearMessages();
@@ -5738,12 +6011,21 @@ export class MapViewerScene {
         // prints "%s has left the game." itself — the very line `announceGone` has just printed
         // for every map, scripted or not, on every machine. Said once.
         if (this.goneLines.has(msg)) return;
+        // What the script prints is also what a custom map's computers READ (RtsController.heardScript).
+        this.rts?.heardScript(player, msg);
         if (player === this.localPlayer) this.showScriptLine(msg, duration);
         else this.mapScreens?.say(player, msg, duration); // a host's, for a player who is elsewhere
       },
       clearText: (player) => {
         if (player === this.localPlayer) this.clearScriptLines();
         else this.mapScreens?.clear(player);
+      },
+      // A ping is addressed like a line of text (natives/cinematic.ts): this screen's is drawn
+      // here, and a host hands another player's on to them. Not a local-view hook any more —
+      // refused in the per-recipient pass, a ping meant for anybody but the host reached nobody.
+      pingMinimap: (player, ping) => {
+        if (player === this.localPlayer) this.showPing(ping);
+        else this.mapScreens?.ping(player, ping);
       },
       // GetObjectName / GetUnitName resolve rawcodes to their real data-table names. A
       // rawcode can name a unit, an ability ('AHhb' — what GetSpellAbilityId hands back)
@@ -5817,10 +6099,8 @@ export class MapViewerScene {
         return c ? customButton(c.campaign.key, index) ?? c.campaign.custom?.visibleAtStart[index] : undefined;
       },
       changeLevel: (mapName) => {
-        this.showDialog(null);
-        this.scriptPaused = false;
-        if (this.onChangeLevel) this.onChangeLevel(mapName);
-        else this.onExit?.(null); // nobody owns a campaign here (a lone map, a test boot)
+        if (this.pendingScriptSave !== null) this.pendingScriptLevel = mapName; // SaveAndChangeLevelBJ
+        else this.leaveForLevel(mapName);
       },
       // RemovePlayer(p, PLAYER_GAME_RESULT_*) — blizzard.j's own "this player's game is over",
       // called by CustomVictoryBJ/CustomDefeatBJ before either of them shows anything. Recorded
@@ -6136,9 +6416,18 @@ export class MapViewerScene {
       readMapFile: (path) => this.assetFiles().rawBytes(path.replace(/\//g, "\\")),
       unitTypeByName: (name) => {
         const want = name.trim().toLowerCase();
+        if (want.startsWith("custom_")) return this.registry.get(name.trim().slice(7))?.id ?? "";
         return want ? this.registry.all().find((d) => d.typeName.toLowerCase() === want)?.id ?? "" : "";
       },
-      unitTypeName: (typeId) => this.registry.get(typeId)?.typeName || undefined,
+      // A map's OWN type has no internal name of its own: the client names it `custom_<id>`
+      // (the format string `custom_%s` is in 1.30.4's `Warcraft III.exe`), and that is what
+      // UnitId2String answers and GroupEnumUnitsOfType matches. Founders of the North removes
+      // the heroes of empty seats with `GroupEnumUnitsOfType(g, UnitId2String('H008'), …)`; read
+      // as its base's "paladin", that found nobody and every closed seat kept its Founder.
+      unitTypeName: (typeId) => {
+        const d = this.registry.get(typeId);
+        return d ? (d.baseId ? `custom_${d.id}` : d.typeName || undefined) : undefined;
+      },
       chooseRandomCreep: (level) => this.mapScript?.interp.rt.random
         ? this.registry.chooseRandomCreep(level, this.mapScript.interp.rt.random, this.rts?.simWorld.tileset)?.id ?? ""
         : "",
@@ -6344,6 +6633,50 @@ export class MapViewerScene {
   }
 
   /**
+   * A COMPUTER hero's doors onto Test of Balance (src/ai/plus/balance/): the racers' port, with one
+   * more thing behind `dialog`. The copies that draw their rewards as FRAMES (1.57's picker,
+   * `REWARD_PICKER`) show the seat no dialog at all, so the picker is handed over AS one: its words
+   * are the buttons, and a click on one is a click on that frame button by that player
+   * (`fireFrameEvent`) — the map's own `TobRUMouse` then sends the choice from the clicker's machine
+   * (Interpreter `restAsOthers`) and its own receiver applies it. A replay hears it as a click.
+   * The picker's ids are negative so they can never be taken for a dialog's handle.
+   */
+  private balancePort(): BalancePort {
+    const FRAMEEVENT_CONTROL_CLICK = 1; // common.j 1.31: ConvertFrameEventType(1)
+    const base = this.grandPrixPort();
+    const rt = (): Runtime | undefined => this.mapScript?.interp.rt;
+    const cell = (name: string, i: number): JassValue | undefined => rt()?.globalArrays.get(name)?.get(i);
+    const picker = (player: number): { id: number; buttons: Array<{ id: number; text: string }> } | null => {
+      const r = rt();
+      const ready = r?.globals.get(REWARD_PICKER.ready);
+      if (!r || ready?.k !== "bool" || !ready.b) return null;
+      const p = player + 1; // the script counts its players from 1
+      const flag = (name: string): boolean => { const v = cell(name, p); return v?.k === "bool" && v.b; };
+      const starting = flag(REWARD_PICKER.starting);
+      if (!starting && !flag(REWARD_PICKER.active)) return null;
+      const seq = cell(REWARD_PICKER.sequence, p);
+      if (seq?.k !== "int" || seq.n <= 0) return null;
+      const buttons: Array<{ id: number; text: string }> = [];
+      for (let i = 1; i <= (starting ? 6 : 5); i++) {
+        const label = cell(REWARD_PICKER.labels, p * 10 + i);
+        if (label?.k === "string" && label.s) buttons.push({ id: -i, text: label.s });
+      }
+      return buttons.length ? { id: -(seq.n * 16 + player + 1), buttons } : null;
+    };
+    return {
+      ...base,
+      dialog: (player) => base.dialog(player) ?? picker(player),
+      clickDialog: (player, dialogId, buttonId) => {
+        if (dialogId >= 0) return base.clickDialog(player, dialogId, buttonId);
+        const interp = this.mapScript?.interp;
+        const button = cell(REWARD_PICKER.buttons, -buttonId);
+        if (!interp || this.replayPlayback || button?.k !== "handle" || picker(player)?.id !== dialogId) return;
+        interp.fireFrameEvent(button.h, FRAMEEVENT_CONTROL_CLICK, player);
+      },
+    };
+  }
+
+  /**
    * A COMPUTER's door onto Mini Dota's hero-picker WINDOW (src/ai/plus/minidota/): what it offers,
    * and a click on a hero's button followed by one on Accept — the same two frame events a person's
    * mouse raises (`fireFrameEvent`), so the map hands over the hero by its own path and a replay
@@ -6398,7 +6731,7 @@ export class MapViewerScene {
     const yaw = q ? 2 * Math.atan2(q[2], q[3]) : 0;
     return {
       x, y, z, yaw, scale: d.instance.localScale?.[0] ?? 1,
-      id: d.row?.string("doodID") ?? d.row?.string("DestructableID") ?? "", variation: 0,
+      id: this.placedTypeId(d), variation: 0,
     };
   }
 
@@ -6419,35 +6752,65 @@ export class MapViewerScene {
     area: { x: number; y: number; radius: number } | { minx: number; miny: number; maxx: number; maxy: number },
     doodadId: string, nearestOnly: boolean, animation: string, animRandom: boolean,
   ): void {
-    type Placed = { row?: { string(key: string): string | undefined }; instance: { localLocation: Float32Array; hide(): void; show(): void; model?: { sequences?: Array<{ name: string }> }; setSequence(i: number): void; setSequenceLoopMode(m: number): void } };
-    const doodads = this.viewer.map?.doodads as unknown as Placed[] | undefined;
-    if (!doodads || !animation) return;
+    if (!animation) return;
+    const doodads = (this.viewer.map?.doodads ?? []) as unknown as PlacedDoodad[];
+    // Matched against the .doo's RECORDS, not the viewer's widgets: a widget exists only once
+    // its model has streamed in, and a map's init script runs long before that. Warcraft: the
+    // Beginning hides its dungeon's second entrance with `SetDoodadAnimationRect("death",
+    // 'D6AD', …)` in its Initialization trigger, and asked of the widgets that call found
+    // nothing — the entrance stood there from the start. A record no widget has yet keeps the
+    // LATEST request and gets it when its model arrives (applyWaitingDoodadAnims).
     const circle = "radius" in area ? area : null;
-    let hits: Array<{ d: Placed; dist: number }> = [];
-    for (const d of doodads) {
-      const id = d.row?.string("doodID") ?? d.row?.string("DestructableID") ?? "";
-      if (doodadId && id !== doodadId) continue;
-      const [x, y] = d.instance.localLocation;
+    let hits: Array<{ r: { x: number; y: number; id: string }; dist: number }> = [];
+    for (const r of this.dooRecords) {
+      if (doodadId && r.id !== doodadId) continue;
       if (circle) {
-        const dist = Math.hypot(x - circle.x, y - circle.y);
-        if (dist <= circle.radius) hits.push({ d, dist });
-      } else if ("minx" in area && x >= area.minx && x <= area.maxx && y >= area.miny && y <= area.maxy) {
-        hits.push({ d, dist: 0 });
+        const dist = Math.hypot(r.x - circle.x, r.y - circle.y);
+        if (dist <= circle.radius) hits.push({ r, dist });
+      } else if ("minx" in area && r.x >= area.minx && r.x <= area.maxx && r.y >= area.miny && r.y <= area.maxy) {
+        hits.push({ r, dist: 0 });
       }
     }
     if (nearestOnly && hits.length > 1) hits = [hits.reduce((a, b) => (b.dist < a.dist ? b : a))];
+    if (!hits.length) return;
     const want = animation.trim().toLowerCase();
-    for (const { d } of hits) {
-      if (want === "hide") { d.instance.hide(); continue; }
-      if (want === "show") { d.instance.show(); continue; }
-      const seqs = d.instance.model?.sequences ?? [];
-      const matches: number[] = [];
-      seqs.forEach((s, i) => { if (s.name.toLowerCase().startsWith(want)) matches.push(i); });
-      if (!matches.length) continue;
-      d.instance.setSequence(animRandom ? matches[Math.floor(Math.random() * matches.length)] : matches[0]);
-      d.instance.setSequenceLoopMode(0); // obey the clip's own MDX looping flag (ModelDefined)
+    const keys = new Set(hits.map(({ r }) => `${dooSpot(r.x, r.y)}|${r.id}`));
+    for (const k of keys) this.doodadAnimWaiting.set(k, { want, animRandom });
+    for (const d of doodads) {
+      const loc = d.instance.localLocation;
+      const k = `${dooSpot(loc[0], loc[1])}|${this.placedTypeId(d)}`;
+      if (!keys.has(k)) continue;
+      this.doodadAnimWaiting.delete(k);
+      playDoodadAnim(d, want, animRandom);
     }
   }
+
+  /** Doodads the .doo placed, by spot and type id — what `setDoodadAnimation` matches against. */
+  private readonly dooRecords: Array<{ x: number; y: number; id: string }> = [];
+  /** A script's doodad animation asked for before the doodad's model arrived, by `spot|id`. */
+  private readonly doodadAnimWaiting = new Map<string, { want: string; animRandom: boolean }>();
+  /** How many of the viewer's doodads `applyWaitingDoodadAnims` has already looked at. */
+  private doodadAnimSeen = 0;
+
+  /** Give each newly-arrived doodad the animation a script asked for before it existed. Run from
+   *  the frame loop, which keeps going while the world is held at the start gate. */
+  private applyWaitingDoodadAnims(): void {
+    const doodads = this.viewer.map?.doodads as unknown as PlacedDoodad[] | undefined;
+    if (!doodads || !this.doodadAnimWaiting.size) {
+      if (doodads) this.doodadAnimSeen = doodads.length;
+      return;
+    }
+    for (; this.doodadAnimSeen < doodads.length; this.doodadAnimSeen++) {
+      const d = doodads[this.doodadAnimSeen];
+      const loc = d.instance.localLocation;
+      const k = `${dooSpot(loc[0], loc[1])}|${this.placedTypeId(d)}`;
+      const w = this.doodadAnimWaiting.get(k);
+      if (!w) continue;
+      this.doodadAnimWaiting.delete(k);
+      playDoodadAnim(d, w.want, w.animRandom);
+    }
+  }
+
 
 
 
@@ -6582,7 +6945,7 @@ export class MapViewerScene {
     // applyMapTechData. Without it every building a custom map declares comes up with an
     // EMPTY card, which is exactly what "WTii's Unit Tester" showed.
     if (w3u || w3t || w3a || w3q) {
-      const nodes = applyMapTechData(this.tech, { w3u, w3t, w3a, w3q }, wts);
+      const nodes = applyMapTechData(this.tech, { w3u, w3t, w3a, w3q }, wts, over);
       console.info(`[jass] custom object data: ${nodes} map tech-tree node(s) (Trains/Sell*/Researches/Builds/Requires).`);
     }
   }
@@ -6757,6 +7120,11 @@ export class MapViewerScene {
   }
 
   private runMapScript(opts: { melee: boolean; races?: Map<number, PlayableRace>; slots: SlotConfig[]; restore?: boolean }): MapScriptEngine | null {
+    // The engine opens at MIDNIGHT and the script moves the clock from there: a melee map's
+    // init trigger runs MeleeStartingVisibility (08:00), a chapter calls SetTimeOfDay, and a map
+    // that does neither stays in the dark, as the real client does (ENGINE_START_TOD). A saved
+    // game writes its own clock over this (applySave).
+    if (this.rts && !opts.restore) this.rts.simWorld.timeOfDay = ENGINE_START_TOD;
     if (!this.mapArchive) throw new Error("Cannot initialize the map script without its archive.");
     let finishInitialization: (() => void) | undefined;
     try {
@@ -6826,19 +7194,7 @@ export class MapViewerScene {
           // calling the same engine table as this one. The file is the map's import, else the
           // install's `Scripts\` (where every campaign .ai lives).
           if (this.rts) {
-            const archive = this.mapArchive;
-            const install = this.vfs;
-            const text = (b: Uint8Array | null | undefined): string | null => (b ? decodeGameText(b) : null);
-            this.rts.aiScriptHost = {
-              sources: (name) => {
-                const commonJ = text(install.rawBytes("Scripts\\common.j"));
-                const commonAi = text(install.rawBytes("Scripts\\common.ai"));
-                const base = name.split(/[\\/]/).pop() ?? name;
-                const script = text(archive?.rawBytes(name)) ?? text(install.rawBytes(name)) ?? text(install.rawBytes(`Scripts\\${base}`));
-                return commonJ && commonAi && script ? { commonJ, commonAi, script, players: e.interp.rt.setup.numPlayers } : null;
-              },
-              hooks: () => e.interp.rt.hooks,
-            };
+            this.publishAiScripts(() => e.interp.rt.setup.numPlayers, () => e.interp.rt.hooks);
           }
           // The sim asks whether a cinematic is playing (SimWorld.inCinematic) — Blizzard.j's own
           // flag, set in CinematicModeExBJ's global half, so it is the same answer everywhere.
@@ -6894,6 +7250,15 @@ export class MapViewerScene {
           if (!opts.melee && isMiniDotaScript(e.interp.rt.functions)) {
             for (const s of lobby.slots) {
               if (s.controller === MAP_CONTROL_FOR.computer && MINI_DOTA_SEATS.has(s.index)) s.controller = MAP_CONTROL_FOR.user;
+            }
+          }
+          // …and COMPUTER+ SEATS ON LEGION TD (src/ai/plus/legiontd/). The script hands a builder,
+          // the Town, the Barracks and a column on the board to the seats it finds playing as
+          // `MAP_CONTROL_USER`; a computer in a builder seat would be an empty lane. The Legion seats
+          // (8–15) are the map's own computers and stay exactly what it declared them.
+          if (!opts.melee && isLegionTdName(this.mapDisplayName)) {
+            for (const s of lobby.slots) {
+              if (s.controller === MAP_CONTROL_FOR.computer && LEGION_TD_SEATS.has(s.index)) s.controller = MAP_CONTROL_FOR.user;
             }
           }
         },
@@ -6977,9 +7342,16 @@ export class MapViewerScene {
     sw.captureUpgrade = any("playerUnitEvent", 29, 31) || any("unitEvent", 66, 68);
     sw.captureHeroEvents = any("playerUnitEvent", 41, 42) || any("unitEvent", 78, 79);
     sw.captureSpells = any("playerUnitEvent", 272, 276) || any("unitEvent", 289, 293);
-    // …and a pressed item's SPELL_CAST is heard before its effect (SimWorld.castNoted).
+    // …and a spell's SPELL_EFFECT, like a pressed item's SPELL_CAST, is heard before its effect
+    // (SimWorld.castNoted).
     sw.castNoted = sw.captureSpells
       ? () => {
+          // The ORDER that led to the cast is heard before it — unless this cast is itself inside
+          // an order event, whose nesting flushOrderEvents bounds.
+          if (!engine.interp.rt.orderEventUnits.length) {
+            const orders = sw.drainOrderEvents();
+            if (orders.length) engine.interp.pumpOrderEvents(orders);
+          }
           const noted = sw.drainSpellEvents();
           if (noted.length) engine.interp.pumpSpellEvents(noted);
         }
@@ -7173,7 +7545,7 @@ export class MapViewerScene {
         const x = this.rts.simView.getUnitX(s.attachUnit);
         const y = this.rts.simView.getUnitY(s.attachUnit);
         if (x !== undefined && y !== undefined) {
-          this.sounds.moveScript(s.handleId, { x, y, z: this.rts.groundHeightAt(x, y) });
+          this.sounds.moveScript(s.handleId, { x, y, z: this.rts.floorAt(x, y) });
         }
       }
       if (s.killWhenDone && s.started && !playing) rt.destroySound(s);
@@ -7539,7 +7911,7 @@ export class MapViewerScene {
       // fills it), so this is the viewport height plain — not the FDF `/ UI_HEIGHT` scale
       // the panels are laid out with, which over-set every tag by 1/0.6 (issue #120).
       uiScale: clientH || GAME_HEIGHT,
-      groundHeight: (x, y) => rts.groundHeightAt(x, y),
+      groundHeight: (x, y) => rts.floorAt(x, y),
       unitAt: (simId) => {
         const u = rts.simView.units.get(simId);
         return u ? { x: u.x, y: u.y, flyHeight: rts.simView.getUnitFlyHeight(simId) ?? 0 } : null;
@@ -7628,26 +8000,41 @@ export class MapViewerScene {
   }
 
   /**
-   * The viewer's half of a custom campaign's OBJECT DATA (`war3campaign.w3u`/`.w3t`): the
-   * campaign-wide edits every chapter starts from, under the chapter's own `war3map.w3u`, which
-   * the viewer lays next. DemoCampaign re-dresses the stock murlocs here (`nmsc` wears the Murloc
-   * model), so without it a placed creep draws the install's own. The viewer's writer is
-   * borrowed as is: it touches nothing of the map instance but the two tables it is handed.
+   * The viewer's half of a custom campaign's OBJECT DATA (`war3campaign.w3d`/`.w3b`/`.w3u`/`.w3t`):
+   * the campaign-wide edits every chapter starts from, under the chapter's own `war3map.*`, which
+   * the viewer lays next, in the viewer's own order (doodads, destructables, units, items).
+   * DemoCampaign re-dresses the stock murlocs here (`nmsc` wears the Murloc model), so without it
+   * a placed creep draws the install's own; and a chapter PLACES the campaign's own doodad and
+   * destructable types (WarCraft: The Beginning's Lonely Tower stands 342 of them, its later
+   * chapters 5000 — `D6xx`/`B6xx` rows no chapter declares), which without these two files have
+   * no row and are silently never drawn. The viewer's writer is borrowed as is: it touches
+   * nothing of the map instance but the tables it is handed.
    */
   private layCampaignObjects(): void {
     const campaign = activeCampaign()?.archive;
     if (!campaign) return;
-    const viewer = this.viewer as unknown as { unitsData: MappedData; unitMetaData: MappedData };
-    const proto = War3MapViewerMap.prototype as unknown as {
-      applyModificationFile(this: unknown, data: MappedData, meta: MappedData, file: War3MapW3u): void;
+    const viewer = this.viewer as unknown as {
+      unitsData: MappedData; unitMetaData: MappedData;
+      doodadsData: MappedData; doodadMetaData: MappedData; destructableMetaData: MappedData;
     };
-    for (const name of ["war3campaign.w3u", "war3campaign.w3t"]) {
+    const proto = War3MapViewerMap.prototype as unknown as {
+      applyModificationFile(this: unknown, data: MappedData, meta: MappedData, file: War3MapW3u | War3MapW3d): void;
+    };
+    // A doodad file is level-indexed (its variations), the other three are not — the split the
+    // viewer's own readModifications makes.
+    const files: Array<[string, () => War3MapW3u | War3MapW3d, MappedData, MappedData]> = [
+      ["war3campaign.w3d", () => new War3MapW3d(), viewer.doodadsData, viewer.doodadMetaData],
+      ["war3campaign.w3b", () => new War3MapW3u(), viewer.doodadsData, viewer.destructableMetaData],
+      ["war3campaign.w3u", () => new War3MapW3u(), viewer.unitsData, viewer.unitMetaData],
+      ["war3campaign.w3t", () => new War3MapW3u(), viewer.unitsData, viewer.unitMetaData],
+    ];
+    for (const [name, make, data, meta] of files) {
       const bytes = campaign.rawBytes(name);
       if (!bytes) continue;
       try {
-        const file = new War3MapW3u();
+        const file = make();
         file.load(bytes);
-        proto.applyModificationFile.call(proto, viewer.unitsData, viewer.unitMetaData, file);
+        proto.applyModificationFile.call(proto, data, meta, file);
       } catch (err) {
         console.warn(`[campaign] ${name} failed (non-fatal):`, err);
       }
@@ -7662,7 +8049,18 @@ export class MapViewerScene {
     const before = this.pristineObjectData.get("doodads");
     const memo = new Map<string, boolean>();
     return {
-      row: (id) => table.getRow(id) ?? undefined,
+      // ONE table holds both kinds (the viewer loads Doodads.slk and DestructableData.slk into
+      // `doodadsData`, and a map's w3d and w3b land in it alike), so a row the map touched is a
+      // destructible only if it IS one: a `DestructableID` row, or a custom type cloned from
+      // one. A DOODAD has no HP and writes 255 for its life byte, so read as a destructible it
+      // came out at 0 life and `poseDeadPlaced` played every edited doodad's Death clip —
+      // Warcraft: the Beginning's custom campaign doodads (its w3d re-points 300 of them):
+      // the cave mound sank into its Decay, the pyres and braziers went out, and the
+      // skulls-on-pikes fell over before the player ever saw them.
+      row: (id) => {
+        const r = table.getRow(id);
+        return r && r.string("DestructableID") !== undefined ? r : undefined;
+      },
       touched: (id) => {
         let t = memo.get(id);
         if (t === undefined) {
@@ -8022,15 +8420,22 @@ export class MapViewerScene {
     facing = (3 * Math.PI) / 2,
     /** Once the body is attached (a summon's Birth clip). */
     onBody?: (simId: number) => void,
+    /** A dead unit getting back up keeps the id it died under (SummonRequest.returns). */
+    returns?: number,
   ): number | null {
     if (!this.viewer.map || !this.rts) return null;
     const fp = def.isBuilding && def.pathTex && this.grid ? this.footprintFor(def.pathTex) : null;
     if (fp && this.grid) [x, y] = this.grid.snapForBuildingRect(x, y, fp.w, fp.h);
-    const simId = this.rts.addSimUnit(def, x, y, facing, owner, team, constructionTime);
+    const simId = this.rts.addSimUnit(def, x, y, facing, owner, team, constructionTime, returns);
     this.stampBuilding(def, simId, x, y, fp, false);
     if (def.model) {
+      // A HEADLESS world waits for a summon's body before it steps again (`bodiesOwed`).
+      const owed = this.headless && !!onBody;
+      if (owed) this.bodiesOwed++;
       void this.spawnUnit(def, x, y, owner, team, constructionTime, facing, simId, true).then((id) => {
         if (id !== null) onBody?.(id);
+      }).finally(() => {
+        if (owed) this.bodiesOwed--;
       });
     }
     return simId;
@@ -8410,8 +8815,9 @@ export class MapViewerScene {
 
   /** Send a freshly-produced unit to its building's rally target: harvest a
    *  rallied mine/tree (workers only), follow a rallied unit, or move to a plain
-   *  point. Falls back to the stored point when a smart target is gone (mine mined
-   *  out, tree felled, unit dead — WC3's "last spot"). */
+   *  point. A worker rallied to a tree since FELLED chops the nearest one left standing.
+   *  Otherwise falls back to the stored point when a smart target is gone (mine mined
+   *  out, unit dead — WC3's "last spot"). */
   private applyRally(simId: number, rally: { kind: RallyKind; targetId: number; x: number; y: number }): void {
     const world = this.rts?.simWorld;
     if (!world) return;
@@ -8425,8 +8831,8 @@ export class MapViewerScene {
       // wisp rallied at one climbs inside it (see issueGoldWork). Rallied at a bare mine a
       // wisp has no pick and falls through to the move below, as it should.
       if (world.issueGoldWork(simId, rally.targetId)) return;
-    } else if (rally.kind === "tree" && u.worker?.lumber && world.trees.has(rally.targetId)) {
-      if (world.issueHarvest(simId, "lumber", rally.targetId)) return;
+    } else if (rally.kind === "tree" && u.worker?.lumber) {
+      if (world.trees.has(rally.targetId) ? world.issueHarvest(simId, "lumber", rally.targetId) : world.issueHarvestNear(simId, rally.x, rally.y)) return;
     } else if (rally.kind === "unit") {
       const t = world.units.get(rally.targetId);
       // Follow the rallied unit rather than moving to its frozen spawn-time spot,
@@ -8615,7 +9021,7 @@ export class MapViewerScene {
       // along: keyed on the spot, every step he took was a new field and the loop restarted.
       const key = f.follow ? `${f.code}|u${f.casterId}` : `${f.code}|${Math.round(f.x)}|${Math.round(f.y)}`;
       live.add(key);
-      const at = { x: f.x, y: f.y, z: this.rts!.groundHeightAt(f.x, f.y) };
+      const at = { x: f.x, y: f.y, z: this.rts!.floorAt(f.x, f.y) };
       if (!this.fieldLoops.has(key)) {
         this.fieldLoops.add(key);
         this.sounds?.setPathLoop(key, wav, true, at, FIELD_LOOP_GAIN[f.code]);
@@ -8647,7 +9053,7 @@ export class MapViewerScene {
     this.loc3[1] = u.y;
     // A flyer wears its art at ITS height, not on the terrain under it — the same
     // ground + flyHeight the lightning overlay anchors a bolt's ends with.
-    this.loc3[2] = this.rts!.groundHeightAt(u.x, u.y) + (this.rts!.simView.getUnitFlyHeight(unitId) ?? 0) + zOff;
+    this.loc3[2] = this.rts!.floorAt(u.x, u.y) + (this.rts!.simView.getUnitFlyHeight(unitId) ?? 0) + zOff;
     return true;
   }
 
@@ -8787,7 +9193,7 @@ export class MapViewerScene {
     inst.setScene(map.worldScene);
     this.loc3[0] = x;
     this.loc3[1] = y;
-    this.loc3[2] = this.rts.groundHeightAt(x, y);
+    this.loc3[2] = this.rts.floorAt(x, y);
     inst.setLocation(this.loc3);
     if (def && def.scale !== 1) inst.setUniformScale(def.scale);
     const seqs = inst.model?.sequences ?? [];
@@ -8888,10 +9294,10 @@ export class MapViewerScene {
         return {
           sx: b.sx,
           sy: b.sy,
-          sz: b.absZ ? b.sz : rts.groundHeightAt(b.sx, b.sy) + b.sz,
+          sz: b.absZ ? b.sz : rts.floorAt(b.sx, b.sy) + b.sz,
           tx: b.tx,
           ty: b.ty,
-          tz: b.absZ ? b.tz : rts.groundHeightAt(b.tx, b.ty) + b.tz,
+          tz: b.absZ ? b.tz : rts.floorAt(b.tx, b.ty) + b.tz,
           visible: !b.checkVis || this.pointVisible(b.sx, b.sy) || this.pointVisible(b.tx, b.ty),
         };
       }
@@ -8915,10 +9321,10 @@ export class MapViewerScene {
       return {
         sx,
         sy,
-        sz: rts.groundHeightAt(sx, sy) + b.sz + (src?.flyHeight ?? 0),
+        sz: rts.floorAt(sx, sy) + b.sz + (src?.flyHeight ?? 0),
         tx,
         ty,
-        tz: rts.groundHeightAt(tx, ty) + b.tz + (dst?.flyHeight ?? 0),
+        tz: rts.floorAt(tx, ty) + b.tz + (dst?.flyHeight ?? 0),
         visible,
       };
     });
@@ -9349,7 +9755,7 @@ export class MapViewerScene {
   // so they lerp start→destination over the sim's own flight time and detach on landing.
   private mirrorMissiles: Array<{ inst: SpawnInstance; sx: number; sy: number; tx: number; ty: number; t: number; flight: number }> = [];
 
-  private async spawnMirrorMissile(m: { art: string; sx: number; sy: number; tx: number; ty: number; flight: number }): Promise<void> {
+  private async spawnMirrorMissile(m: { art: string; sx: number; sy: number; tx: number; ty: number; flight: number; casterId: number }): Promise<void> {
     const map = this.viewer.map;
     if (!map || !m.art) return;
     let model = this.effectModels.get(m.art);
@@ -9362,6 +9768,8 @@ export class MapViewerScene {
     inst.setScene(map.worldScene);
     inst.setSequence(this.effectSequence(inst));
     inst.setSequenceLoopMode(2);
+    const color = this.rts?.bodyColor(m.casterId); // the Blademaster's colour, as every missile wears its shooter's (tintProjectile)
+    if (color !== undefined) inst.setTeamColor(color);
     inst.show();
     this.mirrorMissiles.push({ inst, sx: m.sx, sy: m.sy, tx: m.tx, ty: m.ty, t: 0, flight: m.flight });
   }
@@ -9376,7 +9784,7 @@ export class MapViewerScene {
       this.loc3[0] = x;
       this.loc3[1] = y;
       // A shallow arc so it reads as thrown rather than dragged along the floor.
-      this.loc3[2] = (this.rts?.groundHeightAt(x, y) ?? 0) + Math.sin(k * Math.PI) * 60;
+      this.loc3[2] = (this.rts?.floorAt(x, y) ?? 0) + Math.sin(k * Math.PI) * 60;
       m.inst.setLocation(this.loc3);
       if (k >= 1) {
         m.inst.detach();
@@ -9502,11 +9910,11 @@ export class MapViewerScene {
     // per-unit and per-kind, so the order they are named in decides nothing.
     for (const u of world.units.values()) {
       if (u.hp <= 0) continue;
-      if (u.inventory.length) this.collectOrbAttachments(active, u);
+      if (world.wearsArt(u)) this.collectOrbAttachments(active, u);
       if (u.maxMana > 0) this.collectMoonWellWater(active, u);
       if (u.mineId) this.collectMineCircles(active, u);
       if (u.asleep) this.collectSleepFx(active, u);
-      if (u.hp < u.maxHp && (u.building || u.abilities.length)) this.collectBuildingFire(active, u);
+      if (u.hp < u.maxHp && (u.building || u.mechanical || u.abilities.length)) this.collectBuildingFire(active, u);
       if (u.building?.queue.length) this.collectTreeUpgradeFx(active, u);
       if (u.building) this.collectUpgradeArt(active, u, world);
       if (!u.buffs.length) continue;
@@ -9560,6 +9968,7 @@ export class MapViewerScene {
     this.collectFieldCasterFx(active);
     this.collectFieldCenterFx(active);
     this.updateRisingDecks();
+    this.updateAnimatedDecks();
     this.updateSummonLoops();
     for (const [key, inst] of this.buffFx) {
       if (!active.has(key)) this.dropBuffFx(key, inst);
@@ -9596,7 +10005,7 @@ export class MapViewerScene {
 
   private collectOrbAttachments(active: Set<string>, u: SimUnit): void {
     const world = this.rts?.simWorld;
-    if (!world || u.hp <= 0 || !u.inventory.length) return;
+    if (!world || u.hp <= 0) return; // the caller has asked `wearsArt`
     world.orbAttachments(u).forEach((fx, i) => this.trackBuffFx(active, `orb|${u.id}|${i}|${fx.path}`, fx, u.id));
   }
 
@@ -9647,7 +10056,7 @@ export class MapViewerScene {
         else inst.hide();
         this.loc3[0] = sx;
         this.loc3[1] = sy;
-        this.loc3[2] = this.rts!.groundHeightAt(sx, sy);
+        this.loc3[2] = this.rts!.floorAt(sx, sy);
         inst.setLocation(this.loc3);
         // …and TURNED to face the mine. The mark is not radially symmetric: it is a broken
         // ring whose open side — the straight bar the runes hang off — is the side the
@@ -9717,7 +10126,12 @@ export class MapViewerScene {
    *
    * Where each stage starts is NOT in the data, and the reference that would say (Hive) is not
    * reachable — so these three steps are OURS: below 75 % of its life it burns small, below
-   * 50 % medium, below 25 % large. A site still going up does not burn (its life is climbing).
+   * 50 % medium, below 25 % large (a Zeppelin photographed in the original at 70 % wears the
+   * small set's one flame).
+   *
+   * MACHINES burn the same way: the Zeppelin, the ships, the siege engines and the Flying Machine
+   * all carry `Sprite First/Second/Third Ref` on their models, and the original draws
+   * `SmallBuildingFire2` — the small set's `sprite,first` — on a hurt Zeppelin. A site still going up does not burn (its life is climbing).
    */
   private collectBuildingFire(active: Set<string>, u: SimUnit): void {
     if (u.maxHp <= 0 || (u.building && u.building.constructionLeft > 0)) return;
@@ -9733,7 +10147,7 @@ export class MapViewerScene {
       if (race) break;
     }
     if (!race) {
-      if (!u.building) return;
+      if (!u.building && !u.mechanical) return;
       const r = this.registry.get(u.typeId)?.race;
       race = r === "orc" ? "o" : r === "nightelf" ? "n" : r === "undead" ? "u" : "h";
     }
@@ -9743,7 +10157,15 @@ export class MapViewerScene {
     if (this.rts?.unitHidden(u.id)) return;
     const id = `Xf${race}${stage}`;
     const fx = this.abilities.buffFx(id);
-    for (let i = 0; i < fx.length; i++) this.trackBuffFx(active, this.fxKey(u.id, id, i, "f"), fx[i], u.id);
+    // A MACHINE burns only where its model has the point: a Zeppelin has three of the six, and
+    // the stand-in attachmentNode finds for a missing one is another fire on the same spot — or,
+    // on a Clockwerk Goblin with none at all, one at its feet.
+    const points = u.building ? null : (this.rts?.unitInstance(u.id) as unknown as SpawnInstance | undefined)?.model?.attachments;
+    if (!u.building && !points) return;
+    for (let i = 0; i < fx.length; i++) {
+      if (points && !points.some((a) => hasAttachWords(a.name, fx[i].attach))) continue;
+      this.trackBuffFx(active, this.fxKey(u.id, id, i, "f"), fx[i], u.id);
+    }
   }
 
   /**
@@ -9849,7 +10271,7 @@ export class MapViewerScene {
       const host = this.rts?.unitInstance(u.id) as unknown as SpawnInstance | undefined;
       this.loc3[0] = u.x;
       this.loc3[1] = u.y;
-      this.loc3[2] = (host?.localLocation[2] ?? this.rts!.groundHeightAt(u.x, u.y)) + lift;
+      this.loc3[2] = (host?.localLocation[2] ?? this.rts!.floorAt(u.x, u.y)) + lift;
       inst.setLocation(this.loc3);
     }
   }
@@ -10085,7 +10507,7 @@ export class MapViewerScene {
       const u = this.rts?.simView.units.get(simId);
       if (wav && u) {
         this.carrierLoops.add(key);
-        this.sounds?.setPathLoop(key, wav, true, { x: u.x, y: u.y, z: this.rts!.groundHeightAt(u.x, u.y) });
+        this.sounds?.setPathLoop(key, wav, true, { x: u.x, y: u.y, z: this.rts!.floorAt(u.x, u.y) });
       }
     }
     // The Death clip is STARTED EARLY, so that the body it sets down touches the ground on the
@@ -10168,7 +10590,7 @@ export class MapViewerScene {
         const wav = this.summonLoopByType.get(u.typeId);
         if (!wav || u.hp <= 0 || rts.unitHidden(u.id)) continue;
         const key = `sumloop|${u.id}`;
-        const at = { x: u.x, y: u.y, z: rts.groundHeightAt(u.x, u.y) };
+        const at = { x: u.x, y: u.y, z: rts.floorAt(u.x, u.y) };
         live.add(key);
         if (!this.summonLoops.has(key)) {
           this.summonLoops.add(key);
@@ -10192,14 +10614,14 @@ export class MapViewerScene {
   private carrierSound(ride: { inst: SpawnInstance; path: string; simId: number }, from: number, to: number): void {
     const u = this.rts?.simView.units.get(ride.simId);
     if (!u || this.rts?.unitHidden(ride.simId)) return;
-    this.sounds?.playModelEventsIn(ride.path, from, to, { x: u.x, y: u.y, z: this.rts!.groundHeightAt(u.x, u.y) });
+    this.sounds?.playModelEventsIn(ride.path, from, to, { x: u.x, y: u.y, z: this.rts!.floorAt(u.x, u.y) });
   }
 
   /** Sound an AnimSounds LABEL at a rider's feet (CARRIER_CLIPS `launch` / `landSound`). */
   private carrierAnimSound(ride: { simId: number }, label: string): void {
     const u = this.rts?.simView.units.get(ride.simId);
     if (!u || this.rts?.unitHidden(ride.simId)) return;
-    this.sounds?.playAnimSound(label, { x: u.x, y: u.y, z: this.rts!.groundHeightAt(u.x, u.y) });
+    this.sounds?.playAnimSound(label, { x: u.x, y: u.y, z: this.rts!.floorAt(u.x, u.y) });
   }
 
   /** The body is back on the ground: take it off the carrier, with the carrier's landing sound. */
@@ -10359,7 +10781,7 @@ export class MapViewerScene {
       if (u) {
         this.loc3[0] = u.x;
         this.loc3[1] = u.y;
-        this.loc3[2] = this.rts!.groundHeightAt(u.x, u.y);
+        this.loc3[2] = this.rts!.floorAt(u.x, u.y);
         inst.setLocation(this.loc3);
       }
     } else if (!this.buffFxLoading.has(key)) {
@@ -10368,6 +10790,8 @@ export class MapViewerScene {
     }
   }
 
+  /** Frames a model that wants an attachment point has waited for its unit's body (spawnBuffFx). */
+  private readonly buffFxWait = new Map<string, number>();
   private async spawnBuffFx(key: string, fx: BuffFx, simId: number, teamColor?: number, ground = false, at?: readonly [number, number]): Promise<void> {
     const path = fx.path;
     let model = this.effectModels.get(path);
@@ -10385,6 +10809,25 @@ export class MapViewerScene {
     const unit = at ? undefined : this.rts?.simView.units.get(simId);
     const u = at ? { x: at[0], y: at[1] } : unit && unit.hp > 0 ? unit : undefined;
     if (!model || !map || !u || this.buffFx.has(key)) return;
+    const host = ground || at ? undefined : (this.rts?.unitInstance(simId) as unknown as SpawnInstance | undefined);
+    // The unit is in the world before its BODY is (a script's unit is made on its step and its
+    // model streams in behind — docs/replays.md), and art that wants an attachment point has
+    // nothing to ride until then. Spawned now it would be stood on the ground at the unit's
+    // feet for good, since only a PARENTED model is ever re-hung. That is a race the first
+    // unit of a kind wins by accident — its art's own model is still loading — and every
+    // later one loses: Founders of the North's Merchants are removed and made again each
+    // day, and from the second day their cloaks (worn ability art, `chest`) lay in the
+    // street under them. So wait for the body; trackBuffFx asks again next frame. Not for
+    // ever — a unit whose model never arrives still gets its art where it stands.
+    if (!host && !ground && !at) {
+      const waited = (this.buffFxWait.get(key) ?? 0) + 1;
+      if (waited < BUFF_FX_BODY_WAIT) {
+        if (this.buffFxWait.size > 4096) this.buffFxWait.clear(); // keys of units that died waiting
+        this.buffFxWait.set(key, waited);
+        return;
+      }
+    }
+    this.buffFxWait.delete(key);
     const inst = model.addInstance();
     inst.setScene(map.worldScene);
     // Team-coloured art (the shop arrow) resolves its `replaceableId 1` layer against the
@@ -10394,7 +10837,6 @@ export class MapViewerScene {
     // attachmentNode reads as "the origin bone" and parents anyway. A model that carries its
     // own height above the unit's feet (the Moon Well's water) must stand on the ground and
     // inherit nothing, or the building's own transform swallows it.
-    const host = ground || at ? undefined : (this.rts?.unitInstance(simId) as unknown as SpawnInstance | undefined);
     const node = host ? this.attachmentNode(host, fx.attach, simId) : undefined;
     if (node && host) {
       inst.setParent?.(node); // ride the unit's own animated attachment point
@@ -10406,7 +10848,7 @@ export class MapViewerScene {
     } else {
       this.loc3[0] = u.x;
       this.loc3[1] = u.y;
-      this.loc3[2] = this.rts!.groundHeightAt(u.x, u.y);
+      this.loc3[2] = this.rts!.floorAt(u.x, u.y);
       inst.setLocation(this.loc3);
     }
     // A buff model is a three-act clip — Birth, Stand, Death (verified on
@@ -10673,7 +11115,7 @@ export class MapViewerScene {
     }
     this.loc3[0] = fx.x;
     this.loc3[1] = fx.y;
-    this.loc3[2] = fx.z ?? this.rts?.groundHeightAt(fx.x, fx.y) ?? 0;
+    this.loc3[2] = fx.z ?? this.rts?.floorAt(fx.x, fx.y) ?? 0;
     inst.setLocation(this.loc3);
   }
 
@@ -10806,7 +11248,7 @@ export class MapViewerScene {
         const fx = live(id);
         if (!fx) return null;
         if (fx.hostId >= 0) return { x: 0, y: 0, z: 0 };
-        return { x: fx.x, y: fx.y, z: fx.z ?? this.rts?.groundHeightAt(fx.x, fx.y) ?? 0 };
+        return { x: fx.x, y: fx.y, z: fx.z ?? this.rts?.floorAt(fx.x, fx.y) ?? 0 };
       },
       surfaceZ: (x, y) => this.rts?.surfaceZ(x, y) ?? 0,
       unitZ: (id) => {
@@ -10914,7 +11356,7 @@ export class MapViewerScene {
     const u = fx.hostId >= 0 ? this.rts?.simView.units.get(fx.hostId) : undefined;
     const x = u?.x ?? fx.x;
     const y = u?.y ?? fx.y;
-    const z = (u ? null : fx.z) ?? this.rts?.groundHeightAt(x, y) ?? 0;
+    const z = (u ? null : fx.z) ?? this.rts?.floorAt(x, y) ?? 0;
     for (const [from, upto] of windows) this.sounds.playModelClipEvents(fx.path, from, upto, { x, y, z });
   }
 
@@ -11258,7 +11700,7 @@ export class MapViewerScene {
     } else if (caster) {
       sx = caster.x;
       sy = caster.y;
-      sz = this.rts!.groundHeightAt(caster.x, caster.y) + 90;
+      sz = this.rts!.floorAt(caster.x, caster.y) + 90;
     } else return;
     ball.setParent?.(null); // detach from orbit and fly free
     this.loc3[0] = sx;
@@ -11269,7 +11711,7 @@ export class MapViewerScene {
     const t = targetId ? world.units.get(targetId) : null;
     const dtx = t ? t.x : tx;
     const dty = t ? t.y : ty;
-    const dtz = this.rts!.groundHeightAt(dtx, dty) + (t ? 60 : 30); // aim at the body, or just off the ground
+    const dtz = this.rts!.floorAt(dtx, dty) + (t ? 60 : 30); // aim at the body, or just off the ground
     const dist = Math.hypot(dtx - sx, dty - sy);
     const sphere = caster ? this.sphereDef(caster.typeId) : null;
     rig.thrown.push({
@@ -11676,6 +12118,30 @@ export class MapViewerScene {
    */
   private deadPlacedAwaitingPose = new Set<number>();
 
+  /** war3map.doo's type ids by where they stand (`dooSpot`), for `placedTypeId`. */
+  private readonly dooTypeAt = new Map<string, string[]>();
+
+  /**
+   * The type a placed doodad was put down AS — `'D6AC'`, not the `'LOlp'` it was made from.
+   *
+   * The viewer keeps only the table ROW on a placement, and a map's custom type is a CLONE of
+   * its base's row that keeps the base's own `doodID` (Warcraft: the Beginning's `D6AC` reads
+   * `LOlp`). Asked for its id, then, every custom doodad answered with its base: a script's
+   * `SetDoodadAnimationRect("death", 'D6AC', …)` found nothing, and one on `'LOlp'` reached
+   * every custom type built on a Lantern Post too. The .doo record at the same spot whose id
+   * resolves to this very row is the answer — exact, because the viewer looked that row up by
+   * that id — and the row's own id is the fallback for a doodad no record explains.
+   */
+  private placedTypeId(d: { row?: { string(key: string): string | undefined }; instance: { localLocation: ArrayLike<number> } }): string {
+    const loc = d.instance.localLocation;
+    const ids = this.dooTypeAt.get(dooSpot(loc[0], loc[1]));
+    if (ids && d.row) {
+      const table = this.viewer.doodadsData;
+      for (const id of ids) if (table.getRow(id) === d.row) return id;
+    }
+    return d.row?.string("doodID") ?? d.row?.string("DestructableID") ?? "";
+  }
+
   /** Pose every placed-dead destructible whose model has arrived (see deadPlacedAwaitingPose).
    *  Run from the frame loop, which keeps going while the world is held at the start gate, so
    *  the stumps are stumps before the loading screen comes down. */
@@ -11805,11 +12271,57 @@ export class MapViewerScene {
    *  and only the new one's are held. */
   private restampDestructible(d: MapDestructible, wasAlive: boolean): void {
     const nowAlive = d.life > 0;
+    if (nowAlive !== wasAlive) this.syncSightBlocker(d, true);
     if (!this.grid || nowAlive === wasAlive) return;
     const from = this.destructibleFootprint(d, wasAlive);
     const to = this.destructibleFootprint(d, nowAlive);
     if (from) unstampFootprint(this.grid, from, d.x, d.y);
     if (to) stampFootprint(this.grid, to, d.x, d.y);
+  }
+
+  /**
+   * Whether a destructible that is NOT a tree blocks line of sight now (SimWorld.sightBlockers):
+   * its type has an Occlusion Height (`occH` > 0 — DestructableData's own column, 230 on the
+   * Line of Sight Blocker `YTlb` and on rock chunks, 400 on every gate) and it is standing.
+   * Until this, only trees and cliffs cut sight, so the 37 Line of Sight Blockers Warcraft: the
+   * Beginning rings its sealed dungeon with blocked nothing: Khadgar saw straight into it from
+   * the path outside, walls and all, before the puzzle that opens it was solved. Stamped with a
+   * tree's height (vision's TREE_BLOCK) over the type's own pathing footprint, as a tree is.
+   * `live` re-stamps the running viewpoints; at load the field is installed afterwards.
+   */
+  private syncSightBlocker(d: MapDestructible, live: boolean): void {
+    const world = this.rts?.simWorld;
+    if (!world || d.isTree || !(d.occH > 0)) return;
+    const want = d.life > 0 && !d.removed;
+    const have = world.sightBlockers.get(d.id);
+    if (want === !!have) return;
+    if (want) {
+      // Over the footprint's OWN blocked cells, one vision cell (64) at a time — never a disc
+      // of its longest side. A gate is 4 by 20 pathing cells: as a 320-radius disc, every unit
+      // attacking it or walking past stood INSIDE the blocker and saw only its own cell.
+      const fp = d.pathTex ? this.footprintFor(d.pathTex, d.angle) : null;
+      const half = VISION_CELL / 2;
+      const cells = new Map<string, { x: number; y: number; blockRadius: number }>();
+      const add = (wx: number, wy: number): void => {
+        const kx = Math.floor(wx / VISION_CELL);
+        const ky = Math.floor(wy / VISION_CELL);
+        cells.set(`${kx},${ky}`, { x: kx * VISION_CELL + half, y: ky * VISION_CELL + half, blockRadius: half });
+      };
+      if (fp) {
+        const x0 = d.x - (fp.w * PATHING_CELL) / 2;
+        const y0 = d.y - (fp.h * PATHING_CELL) / 2;
+        for (let y = 0; y < fp.h; y++) for (let x = 0; x < fp.w; x++) {
+          if (fp.blocked[y * fp.w + x]) add(x0 + (x + 0.5) * PATHING_CELL, y0 + (y + 0.5) * PATHING_CELL);
+        }
+      }
+      if (!cells.size) add(d.x, d.y);
+      const list = [...cells.values()];
+      world.sightBlockers.set(d.id, list);
+      if (live) for (const c of list) this.rts?.onTreePlanted(c.x, c.y, c.blockRadius);
+    } else if (have) {
+      world.sightBlockers.delete(d.id);
+      if (live) for (const c of have) this.rts?.onTreeFelled(c.x, c.y, c.blockRadius);
+    }
   }
 
   /** Play one of a destructible's own clips on its scene-animated stand-in. `hold` keeps the
@@ -11819,6 +12331,7 @@ export class MapViewerScene {
    *  same `revertEnd` a flinch uses. Looped, the thing rebuilds itself for the rest of the
    *  match while its collider has long since been standing. */
   private playDestructibleClip(d: MapDestructible, re: RegExp, hold: boolean): void {
+    d.clip = { re: re.source, at: this.rts?.simWorld.elapsed ?? 0, hold }; // an elevator's deck follows it (deckLift)
     const map = this.viewer.map;
     if (!map) return;
     const w = this.destWidget(d, map.doodads as unknown as HideableWidget[]);
@@ -11982,6 +12495,7 @@ export class MapViewerScene {
     if (d.life > 0) {
       this.plantSimTree(d);
       this.seedDestructible(d);
+      this.syncSightBlocker(d, true); // a gate a script builds closes off sight as a placed one does
     } else this.deadPlacedAwaitingPose.add(id);
     void this.spawnDestructibleModel(d, row, variation);
     return id;
@@ -12153,6 +12667,7 @@ export class MapViewerScene {
     d.life = 0;
     d.pathTexDeath = ""; // nothing left to walk around
     d.removed = true;
+    this.syncSightBlocker(d, true); // nor to see past
     this.hideDestructibleWidget(d);
   }
 
@@ -12513,7 +13028,7 @@ export class MapViewerScene {
       // (rts.playImpacts gates the shooter's own gunshot by the same test). The MODEL is
       // still created — a missile is the one effect that travels, so it is hidden and shown
       // per frame as it crosses the fog line rather than being dropped at birth.
-      if (this.pointVisible(p.x, p.y) && this.rts!.swarmSoundDue(p.art, "launch")) this.sounds?.playMissile(p.art, "launch", { x: p.x, y: p.y, z: this.rts!.groundHeightAt(p.x, p.y) + p.z }); // fire/whoosh/gunshot as it launches
+      if (this.pointVisible(p.x, p.y) && this.rts!.swarmSoundDue(p.art, "launch")) this.sounds?.playMissile(p.art, "launch", { x: p.x, y: p.y, z: this.rts!.floorAt(p.x, p.y) + p.z }); // fire/whoosh/gunshot as it launches
       this.projectileLoading.add(p.id);
       void this.loadProjectile(p.id, p.art);
     }
@@ -12635,7 +13150,7 @@ export class MapViewerScene {
     this.projectileArt.delete(id);
     if (art && this.missileHitArts.has(art.toLowerCase()) && this.pointVisible(x, y)) {
       const w = this.sounds?.modelClipWindow(art, "death");
-      if (w) this.sounds?.playModelEventsIn(art, w[0], w[1], { x, y, z: this.rts!.groundHeightAt(x, y) + z });
+      if (w) this.sounds?.playModelEventsIn(art, w[0], w[1], { x, y, z: this.rts!.floorAt(x, y) + z });
     }
     // …and the SPELL sound a missile parks in its own Death, for every missile and under the
     // same rule. Healing Spray's bottles are why: `SNDXSHSI` on HealBottleMissile.mdx's Death
@@ -12643,7 +13158,7 @@ export class MapViewerScene {
     // wave landing, and the bottles are thrown at a SPOT (SimWorld.spawnSpotMissile), so no
     // HIT ever comes to voice them the way rts.playImpacts voices an arrow. Nothing else plays
     // an S event, so this cannot double one (Sounds.playModelSpellEventsIn).
-    if (art && this.pointVisible(x, y)) this.sounds?.playModelSpellEventsIn(art, "death", { x, y, z: this.rts!.groundHeightAt(x, y) + z });
+    if (art && this.pointVisible(x, y)) this.sounds?.playModelSpellEventsIn(art, "death", { x, y, z: this.rts!.floorAt(x, y) + z });
     const inst = this.projectileInsts.get(id);
     if (!inst) return;
     this.projectileInsts.delete(id);
@@ -12705,6 +13220,21 @@ export class MapViewerScene {
     // that streamed in while flying through the fog would otherwise flash once before it hides.
     const p = this.rts?.simWorld.projectiles.get(id);
     if (p) this.setProjectileShown(id, inst, this.pointVisible(p.x, p.y));
+    this.tintProjectile(id, inst);
+  }
+
+  /** A missile wears its SHOOTER's colour: a Storm Bolt's hammer (StormBoltMissile.mdx) has a
+   *  team-glow layer, and in the real client it glows in the thrower's colour — under the
+   *  viewer's own Ally Color Mode, like the body that threw it. Left untouched, a fresh instance
+   *  wears slot 0, so every hammer glowed red. The shooter's body colour while it stands (its
+   *  own SetUnitColor included), else its owner — a dead thrower, or a LAN client, which is
+   *  sent the owner and no shooter id (ProjectileSnapshot.owner). */
+  private tintProjectile(id: number, inst: SpawnInstance): void {
+    const rts = this.rts;
+    const p = rts?.simWorld.projectiles.get(id);
+    if (!rts || !p) return;
+    const color = (p.sourceId ? rts.bodyColor(p.sourceId) : undefined) ?? (p.sourceOwner !== undefined ? rts.unitColor(p.sourceOwner) : undefined);
+    if (color !== undefined) inst.setTeamColor(color);
   }
 
   /** Capture browser/OS shortcuts (Ctrl+number tab-switch, etc.) so game hotkeys
@@ -12945,7 +13475,7 @@ export class MapViewerScene {
     const dpr = this.canvas.width / this.canvas.clientWidth || 1;
     this.world3[0] = wx;
     this.world3[1] = wy;
-    this.world3[2] = this.rts.groundHeightAt(wx, wy);
+    this.world3[2] = this.rts.floorAt(wx, wy);
     (scene.camera as unknown as RtsHost["camera"]).worldToScreen(this.screen3, this.world3, scene.viewport);
     const sx = this.screen3[0] / dpr;
     const sy = (this.canvas.height - this.screen3[1]) / dpr;
@@ -12995,6 +13525,15 @@ export class MapViewerScene {
       touchGrab: (points) => this.touchGrab(points),
       touchDrag: (points) => this.touchDrag(points),
       touchRelease: () => this.touchRelease(),
+      minimapAt: (clientX, clientY, clamped) => this.hud?.minimapWorldAt(clientX, clientY, clamped) ?? null,
+      viewTo: (wx, wy) => {
+        if (this.touchHold) return; // fingers on the world have the camera
+        this.releaseCameraRide();
+        this.cameraLock = false;
+        this.groupFollow = false;
+        this.target[0] = wx;
+        this.target[1] = wy;
+      },
     });
   }
 
@@ -13853,10 +14392,11 @@ export class MapViewerScene {
       skinPath: (key) => this.skinPath(key),
       cheat: (kind) => {
         const on = this.rts?.cheat(kind) ?? false;
-        this.matchLog?.event(`cheat ${kind}${kind === "fastbuild" || kind === "godmode" || kind === "nodefeat" ? (on ? " on" : " off") : ""}`);
+        this.matchLog?.event(`cheat ${kind}${kind === "fastbuild" || kind === "godmode" || kind === "nodefeat" || kind === "controlall" ? (on ? " on" : " off") : ""}`);
         return on;
       },
       speedBoost: (factor) => (factor === undefined ? this.speedBoost : this.setSpeedBoost(factor)),
+      matchSeed: () => this.matchSeed ?? null,
       cheatSelected: (kind) => this.rts?.cheatSelected(kind),
       toggleColliders: () => (this.showColliders = !this.showColliders),
       togglePathing: () => (this.showPathing = !this.showPathing),
@@ -13895,10 +14435,13 @@ export class MapViewerScene {
       resourceHover: (kind) => this.hud?.showResourceTip(kind),
       clockHover: (on) => this.hud?.showClockTip(on),
       questGlow: () => this.hud?.questGlow() ?? null,
-      // A campaign's fourth button is Log, not Chat — same frame, the game's other caption.
-      chatCaption: () => (this.campaign
-        ? { live: this.globalStrings?.strings.get("KEY_LOG") ?? "Log (|Cfffed312F12|R)", dead: this.globalStrings?.strings.get("LOG") ?? "Log" }
-        : null),
+      // The fourth button reads Log, not Chat — the game's own other caption for the same frame.
+      // The game does that in a campaign alone; here every match's F12 panel holds the log
+      // (ui/chatDialog.ts), so every match's button says so (the developer's call).
+      chatCaption: () => ({
+        live: this.globalStrings?.strings.get("KEY_LOG") ?? "Log (|Cfffed312F12|R)",
+        dead: this.globalStrings?.strings.get("LOG") ?? "Log",
+      }),
     });
     this.consoleUi.setObserver(this.observer);
     this.syncConsoleArt();
@@ -14442,6 +14985,7 @@ export class MapViewerScene {
       // The w3i name is routinely a TRIGSTR_ placeholder; the script's runtime holds the
       // table that resolves it (empty until a script loads one, which resolves to itself).
       mapName: () => this.mapScript?.interp.rt.resolveTrigStr(this.mapDisplayName) ?? this.mapDisplayName,
+      loadingTitles: () => this.mapLoadingTitles,
       revision: () => this.mapScript?.interp.rt.questsRevision ?? 0,
       itemsBox: () => (this.mapScript ? questItemsBox(this.scriptFrameModel(this.mapScript.interp.rt)) : null),
       // Done, and Escape: both are doors out of the log that `togglePanel` never sees, and in
@@ -14457,15 +15001,7 @@ export class MapViewerScene {
     this.chatDialog = new ChatDialogOverlay(ui, this.vfs, SKIN_SECTION[this.localRace], {
       // Rendered on the way out, never on the way in: the colours are today's (see renderChat).
       history: () => this.chatHistory.map((line) => this.renderChat(line)),
-      peers: () => [...this.meleeTeams.keys()]
-        .filter((id) => id !== this.localPlayer)
-        .sort((a, b) => a - b)
-        .map((id) => ({ id, name: this.playerLabel(id) })),
-      target: () => this.hud?.chatTargetNow() ?? { scope: "all" },
-      setTarget: (target) => this.hud?.setChatTarget(target),
-      // …and whether there is anybody watching: a LAN game's bench, or — in a single-player
-      // match — this machine itself, when it got up from its seat to watch (see `observer`).
-      hasObservers: () => this.observer || this.observers.length > 0,
+      log: () => this.messageLog,
     });
   }
 
@@ -14853,7 +15389,7 @@ export class MapViewerScene {
    * arriving, control changing hands — is a line of record, and it reads with the map's
    * own text and stays there to be read.
    */
-  /** Keep a shown message for the Message Log (ui/logDialog.ts). */
+  /** Keep a shown message for the Message Log (ui/logDialog.ts, ui/chatDialog.ts). */
   private logMessage(text: string): void {
     if (!text.trim()) return;
     this.messageLog.push(text);
@@ -15003,6 +15539,21 @@ export class MapViewerScene {
     const driver = make(this.rts, (seat) => this.seatLeft(seat));
     this.rts.seatDriver = driver;
     return driver;
+  }
+
+  /** DEV (the replay converter, tools/replay-converter/convert.mjs): the match recorded so far,
+   *  as an `.o3r` ended where it stands — without leaving the match or touching LastReplay. */
+  async devReplayBytes(): Promise<Uint8Array | null> {
+    return this.replayBytesSoFar();
+  }
+
+  /** The match recorded so far, as an `.o3r` ended where it stands (the converter above, and a
+   *  headless instance's result — src/headlessBoot.ts). */
+  async replayBytesSoFar(): Promise<Uint8Array | null> {
+    const rec = this.replayRecorder;
+    const ticks = this.simTick - this.replayTick0;
+    if (!rec || ticks <= 0) return null;
+    return encodeReplay({ ...rec.snapshot(), ending: this.replayEnding(ticks) });
   }
 
   /** `peerLeft`'s body, by SEAT — also where a dropped player whose countdown ran out goes. */
@@ -15929,6 +16480,10 @@ export class MapViewerScene {
   }
 
   holdAtStart(on: boolean): void {
+    // The match BEGINS here, and it begins with its units in ID order rather than in the order
+    // their models happened to load (SimWorld.sortUnitsById) — only on the release of a world that
+    // has not stepped yet, so nothing mid-match is ever reordered.
+    if (!on && this.startHeld && this.simTick === this.replayTick0) this.rts?.simWorld.sortUnitsById();
     this.startHeld = on;
     // The clock is not owed the held time: `advanceSim` re-stamps `simLast` every pass while
     // held, so releasing steps forward from now rather than replaying the whole wait at once.
@@ -16175,7 +16730,7 @@ export class MapViewerScene {
     const on = this.interfaceShown;
     // A map's `BlzHideOriginFrames(true)` takes the HUD's sockets away (the command card, the
     // portrait, the minimap, the hero bar, the inventory) and the system buttons with them,
-    // while the console ART and the resource bar stay — a third owner beside the letterbox and
+    // and the console art and resource bar (`syncStockLayout`) — a third owner beside the letterbox and
     // the momentary blackout, which is why it is a flag of its own (compat/frames.ts).
     // The pieces themselves are hidden one by one (`syncStockLayout`), so that a map which
     // brings some of them back gets those — and so the chat, the game messages and the error
@@ -16764,7 +17319,7 @@ export class MapViewerScene {
     // wares are seated first and layoutCard drops Select User when nothing is left for it.
     const held = own.map((b) => b.col + b.row * 4);
     if (sel.queueLength) held.push(3 + 2 * 4); // (3,2) — Cancel
-    const shelf = world.units.get(sel.id)?.building;
+    const shelf = shelfOf(world.units.get(sel.id)); // a building's, or a unit's that trades
     const slots = shopWareSlots({
       wares: wares.items.map((id) => {
         const d = this.items.get(id);
@@ -17467,6 +18022,18 @@ export class MapViewerScene {
       }));
     }
     this.pushAbilityButtons(sel, out); // learned spells + a hero's Learn Skill button
+    // …and what it SELLS, when it is a shop on legs and it is ours. Founders of the North's guild
+    // representatives (`n02Q` … on a villager, `uabi` Aneu + `usei` "Hire: Spy", "Grain Farm") are
+    // hired INTO the player's own hands: a Neutral Passive vendor took the shop card above, while
+    // an owned one got the orders alone and its whole shelf was unreachable. The orders are seated
+    // first, so the wares flow round them exactly as they do round a shop's own abilities. An
+    // uprooted Ancient of Wonders is a BUILDING on this card and sells nothing while it walks.
+    if (!world.units.get(sel.id)?.building && world.canUseShop(sel.id, this.localPlayer)) {
+      const own = [...out];
+      this.pushShopButtons(sel, out, own);
+      if (world.shopWaresOf(sel.id).units.length) this.pushTrainButtons(sel, out, out.map((b) => `${b.col},${b.row}`));
+      this.pushSelectUserButton(sel, out); // last: the button that gives way (see the building card)
+    }
     return out;
   }
 
@@ -18283,7 +18850,7 @@ export class MapViewerScene {
       let n = 0;
       for (const id of u.garrison) if (!before.includes(id) && alive(id)) n++; // boarded
       for (const id of before) if (!u.garrison.includes(id) && alive(id) && !view.units.get(id)!.inBurrow) n++; // stepped off
-      const at = { x: u.x, y: u.y, z: this.rts!.groundHeightAt(u.x, u.y) };
+      const at = { x: u.x, y: u.y, z: this.rts!.floorAt(u.x, u.y) };
       for (let i = 0; i < n; i++) this.sounds.playAbilitySound(label, at);
     }
     for (const id of seen.keys()) if (!now.has(id)) seen.delete(id);
@@ -18662,7 +19229,7 @@ export class MapViewerScene {
     // Grab the building's position BEFORE the authority removes it, for the explosion. This
     // is a read; the refund and the removal both belong to `execute`.
     const b = this.rts.simView.units.get(buildingId);
-    const fx = b ? { x: b.x, y: b.y, z: this.rts.groundHeightAt(b.x, b.y) } : null;
+    const fx = b ? { x: b.x, y: b.y, z: this.rts.floorAt(b.x, b.y) } : null;
     if (!this.rts.execute(this.localPlayer, { c: "cancelbuild", buildingId })) return;
     if (fx) void this.spawnEffect(CANCEL_FX[this.localRace], fx.x, fx.y, fx.z);
   }
@@ -18907,7 +19474,9 @@ export class MapViewerScene {
    *  cursor sprite sheet) as the in-game mouse cursor. */
   private applyRaceCursor(): void {
     const dirs: Record<PlayableRace, string> = { human: "Human", orc: "Orc", undead: "Undead", nightelf: "NightElf" };
-    const bytes = this.vfs.rawBytes(`UI\\Cursor\\${dirs[this.localRace]}Cursor.blp`);
+    // Map first, as every other art lookup: a map may import a sheet of its own at the stock path
+    // (Kobold Kingdom ships `UI\Cursor\HumanCursor.blp`). The menus keep the install's.
+    const bytes = this.assetFiles().rawBytes(`UI\\Cursor\\${dirs[this.localRace]}Cursor.blp`);
     const sheet = bytes ? blpToCanvas(bytes) : null;
     if (!sheet) return;
     this.cursorSheet = sheet; // reused to build the target reticle (row 2) + tinted hand
@@ -19000,17 +19569,19 @@ export class MapViewerScene {
     return c;
   }
 
-  /** The real WC3 target reticle (row 2 of the race cursor sheet: a circle with
-   *  four brackets + centre pip), recoloured to `colorKey` and cached. Replaces
-   *  the old canvas-drawn brackets. Null until the cursor sheet loads. */
-  private reticleImg(colorKey: ReticleTint): HTMLCanvasElement | null {
-    const cached = this.reticleImgs.get(colorKey);
+  /** The real WC3 target reticle, cached: at rest (`teal`) the sheet's own cyan cell (row 3,
+   *  col 1), and over a target frame `frame` of row 2's eight-cell pulse multiplied by the colour
+   *  — both as the cursor model draws them (see RETICLE_FRAME_MS). Null until the sheet loads.
+   *
+   *  It used to be row 2's FIRST cell recoloured for all four, with a ×1.2 gain to reach the
+   *  measured peak and a brightness filter faking the pulse; that turned the cyan cell's dark-teal
+   *  outline black and banded its arms, which is what read as a rough reticle. */
+  private reticleImg(colorKey: ReticleTint, frame = 0): HTMLCanvasElement | null {
+    const key = colorKey === "teal" ? "teal" : `${colorKey}:${frame}`;
+    const cached = this.reticleImgs.get(key);
     if (cached) return cached;
     const sheet = this.cursorSheet;
     if (!sheet) return null;
-    // Measured off the real 1.30.4 client under Wine, at the brightest texel of the reticle's
-    // arms: teal is the armed cursor at rest, the other three what it turns over a target.
-    const color = { teal: [64, 255, 255], green: [0, 255, 0], yellow: [255, 255, 0], red: [255, 0, 0] }[colorKey];
     const cell = Math.round(sheet.width / 8);
     const size = cursorPx(cell);
     const c = document.createElement("canvas");
@@ -19018,21 +19589,23 @@ export class MapViewerScene {
     c.height = size;
     const ctx = c.getContext("2d")!;
     ctx.imageSmoothingEnabled = true; // bilinear (see CURSOR_SCALE)
-    ctx.drawImage(sheet, 0, cell * 2, cell, cell, 0, 0, size, size); // reticle = row 2, col 0
-    const img = ctx.getImageData(0, 0, size, size);
-    const d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      // Grayscale art × the tint, as the real one reads: its arms fade from full colour at the
-      // root to 70 % of it (64,255,255 → 45,182,182). The art peaks at 213 once scaled up and the
-      // real reticle's arms reach 255, hence the 1.2 (clamped by the canvas).
-      const inten = (1.2 * Math.max(d[i], d[i + 1], d[i + 2])) / 255;
-      d[i] = color[0] * inten;
-      d[i + 1] = color[1] * inten;
-      d[i + 2] = color[2] * inten;
-      // alpha (d[i+3]) preserved — defines the reticle shape
+    if (colorKey === "teal") {
+      ctx.drawImage(sheet, cell, cell * 3, cell, cell, 0, 0, size, size); // resting reticle = row 3, col 1
+    } else {
+      ctx.drawImage(sheet, cell * frame, cell * 2, cell, cell, 0, 0, size, size); // pulse = row 2
+      // A vertex colour multiplying the art, as on the hover hand. Measured off the real 1.30.4
+      // client under Wine at the brightest texel of the arms: (0,255,0), (255,255,0), (255,0,0).
+      const color = { green: [0, 255, 0], yellow: [255, 255, 0], red: [255, 0, 0] }[colorKey];
+      const img = ctx.getImageData(0, 0, size, size);
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        d[i] = (d[i] * color[0]) / 255;
+        d[i + 1] = (d[i + 1] * color[1]) / 255;
+        d[i + 2] = (d[i + 2] * color[2]) / 255;
+      }
+      ctx.putImageData(img, 0, 0);
     }
-    ctx.putImageData(img, 0, 0);
-    this.reticleImgs.set(colorKey, c);
+    this.reticleImgs.set(key, c);
     return c;
   }
 
@@ -19073,22 +19646,25 @@ export class MapViewerScene {
    *  These used to be a DOM element moved to the pointer every frame, and so drew a frame or two
    *  behind it — the reticle you aim with visibly trailed the mouse. A real cursor is drawn by the
    *  OS wherever the pointer IS. What that costs is the pulse: a cursor cannot run a CSS animation,
-   *  so it is baked into stills (HAND_PULSE, RETICLE_PULSE) and stepped on the wall clock. The
+   *  so it is baked into stills (HAND_PULSE; the reticle's own frames) and stepped on the wall clock. The
    *  resting teal reticle is always one still, and that one is the rule the whole document inherits
    *  (setOverlayCursor). Empty until the cursor sheet loads. */
   private overlayCursor(kind: "reticle" | "hand", colorKey: ReticleTint): string {
-    const pulse = kind === "hand" ? HAND_PULSE : RETICLE_PULSE;
-    const frame = colorKey === "teal" ? -1 : Math.floor((performance.now() % PULSE_MS) / (PULSE_MS / pulse.length));
+    const now = performance.now();
+    const frame = colorKey === "teal" ? -1
+      : kind === "reticle" ? Math.floor(now / RETICLE_FRAME_MS) % RETICLE_FRAMES
+      : Math.floor((now % PULSE_MS) / (PULSE_MS / HAND_PULSE.length));
     const key = `${kind}:${colorKey}:${frame}`;
     const cached = this.overlayCursors.get(key);
     if (cached !== undefined) return cached;
-    const base = kind === "reticle" ? this.reticleImg(colorKey) : colorKey === "teal" ? null : this.handImg(colorKey);
+    const base = kind === "reticle" ? this.reticleImg(colorKey, Math.max(frame, 0))
+      : colorKey === "teal" ? null : this.handImg(colorKey);
     if (!base) return "";
     const c = document.createElement("canvas");
     c.width = base.width;
     c.height = base.height;
     const ctx = c.getContext("2d")!;
-    if (frame >= 0) ctx.filter = `brightness(${pulse[frame]})`;
+    if (kind === "hand" && frame >= 0) ctx.filter = `brightness(${HAND_PULSE[frame]})`;
     ctx.drawImage(base, 0, 0);
     // The reticle is aimed from its CENTRE; the hand from the gauntlet's fingertip, as the plain one.
     const rule = kind === "reticle"
@@ -19147,14 +19723,29 @@ export class MapViewerScene {
    *  `Art` is a `.blp`). `key` names the source for the icon cache; `bytes` reads lazily, so a
    *  cache hit costs no decode. */
   private iconFile(path: string): { key: string; bytes: () => Uint8Array | null } {
-    const files = iconFileCandidates(path);
     const map = this.mapFiles.archive;
-    const inMap = map ? files.find((f) => map.exists(f)) : undefined;
-    if (inMap) return { key: `map${this.mapFiles.epoch}:${path}`, bytes: () => map!.rawBytes(inMap) };
+    // Which of the map's files answers a path is asked of the archive once per map, not once
+    // per frame: the HUD asks this for every icon it shows on every frame (the card, the pockets,
+    // the hero bar, each ally hero's spell row), and every question hashes each candidate name
+    // into the map's archive — ~4% of a frame's script time in a Test of Balance profile. The
+    // archive is fixed for the life of a map (`mapFiles.epoch` moves when it changes).
+    if (this.iconInMapEpoch !== this.mapFiles.epoch) {
+      this.iconInMapEpoch = this.mapFiles.epoch;
+      this.iconInMap.clear();
+    }
+    let inMap = this.iconInMap.get(path);
+    if (inMap === undefined) {
+      inMap = (map && iconFileCandidates(path).find((f) => map.exists(f))) || null;
+      this.iconInMap.set(path, inMap);
+    }
+    if (inMap && map) {
+      const file = inMap;
+      return { key: `map${this.mapFiles.epoch}:${path}`, bytes: () => map.rawBytes(file) };
+    }
     return {
       key: path,
       bytes: () => {
-        for (const f of files) {
+        for (const f of iconFileCandidates(path)) {
           const b = this.vfs.rawBytes(f);
           if (b) return b;
         }
@@ -19162,6 +19753,10 @@ export class MapViewerScene {
       },
     };
   }
+  /** iconFile's answers for the map now mounted: the file in its archive that a path names, or
+   *  null for one the install answers. */
+  private iconInMap = new Map<string, string | null>();
+  private iconInMapEpoch = -1;
 
   /** An illusion's icon in the selection grid: the unit's own art multiplied by
    *  `ILLUSION_TINT`, the SAME wash `applyFogTint` puts on its model and the portrait bust
@@ -19272,8 +19867,12 @@ export class MapViewerScene {
       // decode a small fixed batch of the player's own instead, so they make steady progress
       // without stealing a whole frame, and leave the rest for an idle moment.
       const hasIdle = !!deadline && !deadline.didTimeout;
+      // A phone decodes two at a time, a tenth of a second apart: its "idle" is the gap before
+      // the next frame, and the warmer filling it at sixty icons a second (MiniRPG's thousands,
+      // for minutes) was frames lost on the browser's side of the work.
+      const phone = mobilePerf();
       let n = 0;
-      while (hasIdle ? deadline!.timeRemaining() > 1 : n < 6) {
+      while (phone ? n < 2 : hasIdle ? deadline!.timeRemaining() > 1 : n < 6) {
         let p = next();
         if (p === undefined && hasIdle) {
           while ((p = this.iconWarmRest[this.iconWarmRestAt++]) !== undefined && this.iconCache.has(p));
@@ -19287,7 +19886,8 @@ export class MapViewerScene {
     };
     const schedule = () => {
       this.iconWarmIdle = false;
-      if (ric) ric(step, { timeout: 1000 });
+      if (mobilePerf()) setTimeout(() => (ric ? ric(step, { timeout: 1000 }) : step()), 100);
+      else if (ric) ric(step, { timeout: 1000 });
       else setTimeout(step, 32);
     };
     this.iconWarmKick = schedule;
@@ -19429,7 +20029,7 @@ export class MapViewerScene {
       // AoI filter has already dropped the missiles this client has no business hearing, so
       // this is belt and braces — but a client's own grid is the one that must answer here,
       // exactly as it does for the flight itself (updateProjectiles).
-      if (this.pointVisible(p.x, p.y) && this.rts!.swarmSoundDue(p.art, "launch")) this.sounds?.playMissile(p.art, "launch", { x: p.x, y: p.y, z: this.rts!.groundHeightAt(p.x, p.y) + p.z });
+      if (this.pointVisible(p.x, p.y) && this.rts!.swarmSoundDue(p.art, "launch")) this.sounds?.playMissile(p.art, "launch", { x: p.x, y: p.y, z: this.rts!.floorAt(p.x, p.y) + p.z });
       this.projectileLoading.add(p.id);
       void this.loadProjectile(p.id, p.art);
     }
@@ -19557,11 +20157,14 @@ export class MapViewerScene {
       // any unit and would have played whatever that unit's model happened to key.
       // It is the Birth clip's event and not "any" A event (playModelBirthSound): the Tornado's
       // model keys its Birth AND its Death, and landed to the sound of dying half the time.
-      else if (!s.illusion && !s.swarm && this.pointVisible(sx, sy)) this.sounds?.playModelBirthSound(d.model, { x: sx, y: sy, z: this.rts!.groundHeightAt(sx, sy) });
+      else if (!s.illusion && !s.swarm && this.pointVisible(sx, sy)) this.sounds?.playModelBirthSound(d.model, { x: sx, y: sy, z: this.rts!.floorAt(sx, sy) });
       {
+        // A RESURRECTED unit is the one that died, as a revived hero is (see drainTrained above).
+        const returns = s.returns && !world.units.has(s.returns) ? s.returns : undefined;
+        if (returns) world.bodyReturned(returns);
         // Made on THIS step (spawnUnitNow); its Birth clip, and the spawn lock that clip times,
         // wait for the body (`summonBirth`).
-        const simId = this.spawnUnitNow(d, sx, sy, s.owner, s.team, 0, undefined, (id) => this.summonBirth(id));
+        const simId = this.spawnUnitNow(d, sx, sy, s.owner, s.team, 0, undefined, (id) => this.summonBirth(id), returns);
         if (simId === null) continue;
         const su = world.units.get(simId);
         if (su && s.factory) su.factory = { ...s.factory }; // …and it starts work on this step
@@ -19729,7 +20332,10 @@ export class MapViewerScene {
     // as a count: at a few thousand per cent the count alone would let one frame step for
     // seconds and the window would stop answering. `stepCost` is the running cost of one step, so
     // the frame can tell its LAST step in advance and still sync what it draws (`lastStep`).
-    const budgetEnd = this.speedBoost > 1 || seeking ? now + MapViewerScene.BOOST_FRAME_MS : Infinity;
+    // A HEADLESS instance has no frame to keep responsive and spends the longer budget (see
+    // HEADLESS_FRAME_MS): fewer, longer frames, so less of the wall clock goes to the frame's
+    // own bookkeeping between the steps.
+    const budgetEnd = this.speedBoost > 1 || seeking ? now + (this.headless ? MapViewerScene.HEADLESS_FRAME_MS : MapViewerScene.BOOST_FRAME_MS) : Infinity;
     // Silent while it races: a minute of fighting in a tenth of a second is noise, not sound.
     if (seeking) this.sounds?.setLoadingGate(true);
     // A phone's step is spread over the frames before the next one (advanceSliced).
@@ -19738,7 +20344,9 @@ export class MapViewerScene {
       return;
     }
     let steps = 0;
-    while (this.simAccum >= this.simDt && steps < maxSteps) {
+    // A HEADLESS match stops at its time limit (setHeadlessLimit) and owes nothing past it.
+    if (this.simTick - this.replayTick0 >= this.headlessLimitTick) this.simAccum = 0;
+    while (this.simAccum >= this.simDt && steps < maxSteps && this.simTick - this.replayTick0 < this.headlessLimitTick && !this.bodiesOwed) {
       // A REPLAY's inputs for this step, from between the frames and the step's start — and a
       // recorded input landing from here on is stamped inside the step (game/replay.ts).
       this.stepStage = "pre";
@@ -19775,6 +20383,10 @@ export class MapViewerScene {
       // delayed every EVENT_PLAYER_UNIT_TRAIN_FINISH by a frame. Drain-once, so the render and
       // background-pump callers that also ask are harmless.
       perfLog.end("sim");
+      // The match log looks once a game-SECOND, so it is asked once a STEP: asked once a frame, a
+      // frame that runs many steps (the Sim Speed cheat, a headless match at 10000%) stamped its
+      // STATUS and COMBAT lines seconds late. Cheap between seconds (MatchLog.update).
+      this.matchLog?.update();
       // The single most expensive STEP of the window, which a per-frame mean cannot show: a
       // frame that retired five steps averages away the one of them that cost 20 ms.
       perfLog.gauge("simStep", performance.now() - stepAt);
@@ -19793,6 +20405,7 @@ export class MapViewerScene {
       // a dying framerate that looks nothing like ours, and folding it into "sim" would hide it.
       perfLog.begin("script");
       if (!this.rts?.frozenClient) this.pumpMapScript(this.simDt); // Phase 7: the map's timers + enter/leave-region triggers
+      this.rts?.playDeathCries(); // …which may have taken the body of a unit that died this step
       this.mapScreens?.tick(this.simDt); // …and what that drew on the other players' screens
       this.mapScreenView?.advance(this.simDt);
       perfLog.end("script");
@@ -19912,7 +20525,10 @@ export class MapViewerScene {
         perfLog.begin("sim");
         this.stepStage = "pre";
         this.tickPendingBuild(this.simDt);
-        if (rts.simWorld) rts.simWorld.dormantStride = perfFlag("nodormant") ? 1 : DORMANT_STRIDE;
+        if (rts.simWorld) {
+          rts.simWorld.dormantStride = perfFlag("nodormant") ? 1 : perfFlag("dormfour") ? 4 : DORMANT_STRIDE;
+          rts.simWorld.leanStats = !perfFlag("everystats");
+        }
         const ok = rts.beginSlicedTick(this.simDt);
         perfLog.end("sim");
         this.stepStage = null;
@@ -19960,6 +20576,7 @@ export class MapViewerScene {
     perfLog.end("spawns");
     perfLog.begin("script");
     this.pumpMapScript(this.simDt);
+    this.rts?.playDeathCries();
     this.mapScreens?.tick(this.simDt);
     this.mapScreenView?.advance(this.simDt);
     perfLog.end("script");
@@ -20208,6 +20825,62 @@ export class MapViewerScene {
   /** …and the most real time one frame may spend stepping a BOOSTED sim — a tenth of a second,
    *  so the window still answers at ten frames a second while the match races. Ours. */
   static readonly BOOST_FRAME_MS = 100;
+  /** …and in a HEADLESS instance (src/headlessBoot.ts), where nobody is waiting on a frame: half
+   *  a second of stepping, then the frame's own bookkeeping (the drains, the match log, the
+   *  progress report). Ours. */
+  static readonly HEADLESS_FRAME_MS = 500;
+
+  /** A HEADLESS instance (docs/headless-tests.md): the match plays exactly as it would on screen,
+   *  and nothing is DRAWN — the fog veil and the world's render passes are skipped (`start`), and
+   *  a boosted sim steps for `HEADLESS_FRAME_MS` a frame. Set before `start`, never cleared: the
+   *  window is the one match's. */
+  private headless = false;
+  setHeadless(on: boolean): void {
+    this.headless = on;
+  }
+  /** HEADLESS: the job's game-time limit, as a step count from the match's start. The world stops
+   *  stepping ON it (`advanceSim`), so a limit of 40:00 ends at 40:00 whatever the pace — a watch
+   *  loop that polled for it would overrun by however many steps a frame takes at 10 000 %. */
+  private headlessLimitTick = Infinity;
+  /**
+   * HEADLESS: summon bodies made on a step and not yet attached. The world does not step again
+   * until there are none (`advanceSim`).
+   *
+   * A summon's SPAWN LOCK is the one fact the sim still takes from a model: the Birth clip's
+   * length, written onto the unit when the body arrives (`summonBirth` →
+   * `RtsController.beginSummonBirth`). On screen the body arrives whenever the browser has
+   * fetched it, so the lock lands on whatever step that was; a replay carries it as an input
+   * (`{k: "lock"}`, docs/replays.md), but two LIVE runs each took it from their own load timing.
+   * That is what parted two Computer+ runs of one seed at 2:52: a Water Elemental locked a few
+   * steps later in one of them (docs/headless-tests.md "Determinism"). A headless match has no
+   * frame to keep, so it simply waits. The lock then always lands between the step that made
+   * the summon and the next one, as it would if models loaded instantly.
+   */
+  private bodiesOwed = 0;
+  setHeadlessLimit(seconds: number): void {
+    this.headlessLimitTick = Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * this.simHz) : Infinity;
+  }
+
+  /** HEADLESS: where the match stands, for the instance's progress report and its end checks. */
+  headlessState(): { seconds: number; tick: number; hz: number; held: boolean; decided: boolean; ended: boolean } {
+    return {
+      seconds: this.rts?.matchSeconds() ?? 0,
+      tick: this.simTick - this.replayTick0,
+      hz: this.simHz,
+      held: this.startHeld,
+      decided: this.matchDecided,
+      ended: this.matchEnded,
+    };
+  }
+
+  /** HEADLESS: the score table as it stands (the screen's own, docs/score-screen.md), and the
+   *  recording's state checks (game/replay.ts) — what tells two runs of one seed apart. */
+  headlessScores(): ScoreTable | null {
+    return this.scoreTable(true);
+  }
+  headlessChecks(): Array<{ t: number; h: string }> {
+    return this.replayRecorder ? [...this.replayRecorder.snapshot().checks] : [];
+  }
 
   /**
    * The MATCH LOG, once a frame: open it the first frame the match is really running (the start
@@ -20226,7 +20899,7 @@ export class MapViewerScene {
         world: () => this.rts?.simWorld ?? null,
         seats: () => this.logSeats(),
         food: (p) => rts.foodFor(p),
-        nameOf: (id) => this.registry.get(id)?.name ?? this.items.get(id)?.name ?? this.upgrades.get(id)?.names[0] ?? id,
+        nameOf: (id) => this.registry.get(id)?.name ?? this.items.get(id)?.name ?? this.upgrades.get(id)?.names[0] ?? this.abilities.get(id)?.name ?? id,
         ai: () => rts.computerPlusLog(),
         pace: () => {
           const now = performance.now();
@@ -20239,11 +20912,16 @@ export class MapViewerScene {
       this.matchLog = log;
       log.open(this.mapDisplayName || "match", {
         version: __OW3_VERSION__,
+        // Which Warcraft III the player's folder is (vfs/loader.ts) — a report from another
+        // machine is otherwise silent on it, and a 1.29 install reads its scripts differently.
+        "warcraft iii": installedBuild() || "unknown",
         edition: isRoc() ? "Reign of Chaos" : "The Frozen Throne",
         patch: patchLevel(),
         mode: rts.networked ? "LAN (host)" : "single player",
         "game speed": gameSpeedLabel(this.speed, null),
-        seed: this.logSeed ?? "random",
+        // The seed ROLLED for a match that named none is still the match's seed, and the one a
+        // player needs to play it again (the dev tools' Seed row, the headless test tool).
+        seed: this.logSeed ?? (this.matchSeed !== undefined ? `${this.matchSeed} (random)` : "random"),
       });
       addEventListener("pagehide", this.logFlush);
     }
@@ -20429,6 +21107,7 @@ export class MapViewerScene {
       this.updateDyingFx(wdt / 1000); // buff art + script effects playing out their Death clip
       this.updateTreePulses(wdt / 1000);
       this.poseDeadPlaced(); // the stumps the map placed, as their models stream in
+      this.applyWaitingDoodadAnims(); // a script's SetDoodadAnimation from before they arrived
       this.updateTreeActors(wdt / 1000); // per-chop "stand hit" wobble + off-camera clip catch-up
       this.updateProjectiles();
       this.updateBloodMageSpheres(wdt / 1000); // Blood Mage orbiting spheres + thrown balls
@@ -20549,7 +21228,7 @@ export class MapViewerScene {
           const t = fx.targetId ? world.units.get(fx.targetId) : null;
           const x = t ? t.x : fx.x;
           const y = t ? t.y : fx.y;
-          const z = this.rts!.groundHeightAt(x, y);
+          const z = this.rts!.floorAt(x, y);
           // …and it FOLLOWS that unit for as long as it plays: `fx.z` is then a local height
           // above the unit's feet rather than above the ground it was cast on (followedFxPos).
           void this.spawnEffect(fx.art, x, y, z + (fx.z || 0), fx.life ?? 2, fx.anim, t ? fx.targetId : 0, fx.z || 0, fx.attach);
@@ -20606,13 +21285,13 @@ export class MapViewerScene {
           const casterSeen = !caster || this.pointVisible(caster.x, caster.y);
           if (casterSeen) this.rts!.playCastAnim(c.casterId, c.code, c.hold, c.loop, c.abilityId);
           if (casterSeen && caster && GESTURE_SOUNDED.has(c.code)) {
-            this.sounds?.playModelAbilityEvent(this.rts!.renderedModelPath(c.casterId), c.code, { x: caster.x, y: caster.y, z: this.rts!.groundHeightAt(caster.x, caster.y) });
+            this.sounds?.playModelAbilityEvent(this.rts!.renderedModelPath(c.casterId), c.code, { x: caster.x, y: caster.y, z: this.rts!.floorAt(caster.x, caster.y) });
           }
           // A delayed-strike spell drops its "beware" art as the wind-up STARTS, and the
           // sound rides that model: FlameStrikeTarget.mdx fires its SND…AHFT event at frame
           // 0 of its birth clip, so Flame Strike's rising howl begins with the cast point's
           // timer — not 1.33s later at ignition (which sounds the pillar's own AHFS event).
-          if (c.warnArt && this.pointVisible(c.tx, c.ty)) this.sounds?.playModelSound(c.warnArt, { x: c.tx, y: c.ty, z: this.rts!.groundHeightAt(c.tx, c.ty) });
+          if (c.warnArt && this.pointVisible(c.tx, c.ty)) this.sounds?.playModelSound(c.warnArt, { x: c.tx, y: c.ty, z: this.rts!.floorAt(c.tx, c.ty) });
           // Blood Mage: hurl one orbiting sphere at Flame Strike / Banish targets (issue #37).
           if (casterSeen && MapViewerScene.SPHERE_THROW_CODES.has(c.code) && caster && this.hasSpheres(caster.typeId))
             this.throwSphere(c.casterId, c.tx, c.ty, c.targetId);
@@ -20624,7 +21303,7 @@ export class MapViewerScene {
           const def = this.abilities.get(c.abilityId);
           if (!def) continue;
           const caster = world.units.get(c.casterId);
-          const at = caster ? { x: caster.x, y: caster.y, z: this.rts!.groundHeightAt(caster.x, caster.y) } : undefined;
+          const at = caster ? { x: caster.x, y: caster.y, z: this.rts!.floorAt(caster.x, caster.y) } : undefined;
           // Target → caster → special first (the effect the player is looking at), then the
           // three carriers a spell that names NO art of its own falls back on: its own
           // `Effectart` (Silence's SilenceAreaBirth → Silence1.wav), its effect object's
@@ -20638,6 +21317,7 @@ export class MapViewerScene {
           // spell's art (see playModelAbilityEvent). Asking her model by code is exact; the
           // art chain below is the guess we fall back to.
           if (GESTURE_SOUNDED.has(c.code)) continue; // …already heard with the gesture
+          if (this.rts!.spinSounds(c.casterId)) continue; // a Bladestorm: heard off its spin, all storm long
           const own = CAST_SOUND_FILES[c.code];
           if (own) {
             this.sounds?.playSpellFile(own, at);
@@ -20708,7 +21388,7 @@ export class MapViewerScene {
           const h = world.units.get(lu.unitId);
           // The nova rides the hero — it is played ON him, and a hero who levels mid-fight
           // keeps fighting while it burns.
-          if (h) void this.spawnEffect(LEVEL_UP_FX, h.x, h.y, this.rts!.groundHeightAt(h.x, h.y), 1.5, undefined, lu.unitId);
+          if (h) void this.spawnEffect(LEVEL_UP_FX, h.x, h.y, this.rts!.floorAt(h.x, h.y), 1.5, undefined, lu.unitId);
         }
         // Summoned / raised units — create their models on the nearest free tile (in front
         // of the caster, or ON the targeted point for a ward — see summonSpot), play their
@@ -20743,7 +21423,7 @@ export class MapViewerScene {
           // An enemy hero drinking a tome in the fog neither glows nor chimes: the pickup is
           // an event at a place, and the place is one we have no eyes on.
           if (!this.pointVisible(u.x, u.y)) continue;
-          const at = { x: u.x, y: u.y, z: this.rts!.groundHeightAt(u.x, u.y) };
+          const at = { x: u.x, y: u.y, z: this.rts!.floorAt(u.x, u.y) };
           // The tome effects are a single 900ms Birth clip with no Death, so they are
           // reaped on a timer rather than by a clip ending.
           if (p.art) void this.spawnEffect(p.art, at.x, at.y, at.z, 1.5, undefined, p.unitId);
@@ -20793,223 +21473,231 @@ export class MapViewerScene {
       perfLog.end("anim");
       // Fog of war: build it once the map is ready, resample a few times a second,
       // and draw it as our own pass over the freshly-rendered world.
-      perfLog.begin("fog");
-      this.ensureFog();
-      if (this.fog) {
-        this.fogAccum += dt;
-        // A phone's fog is re-read at 5 Hz, its passes spread over the frames after (updateFog).
-        if (this.fogPhase) this.stepFogPhase();
-        else if (this.fogAccum >= (mobilePerf() ? 200 : 100)) {
-          this.fogAccum = 0;
-          this.updateFog();
-        }
-        // A real client's fog FADES: vision moves ten times a second, what is drawn eases toward it.
-        // A phone eases it on every other frame, twice the step (render/mobilePerf.ts).
-        this.fogFadeDt += wdt;
-        if (!mobilePerf() || ++this.fogFadeTurn % 2 === 0) {
-          this.fog.fade(this.fogFadeDt);
-          this.fadeWidgets(this.fogFadeDt);
-          this.fogFadeDt = 0;
-        }
-      }
-      perfLog.end("fog");
-      perfLog.begin("render");
-      this.viewer.startFrame();
-      const fogScene = map?.worldScene;
-      if (fogScene) this.applyDayNight(fogScene);
-      // Reconcile and fog-gate ubersplats before we draw them this frame. A building's ground
-      // splat is part of its IMAGE: it shows exactly when the building's model does — live or
-      // remembered — and is withheld with it. Splats used to answer to nothing but the fog
-      // VEIL, which leaked a never-scouted building's foundation through explored fog (the
-      // host reading a client's base off the ground) and left orphaned foundations on a
-      // frozen client wherever the applier had removed a neutral building's record.
-      if (this.splats && fogScene && this.rts) {
-        const world = this.rts.simWorld;
-        // Dynamic buildings (keyed by sim id): a record gone on the HOST is a destroyed
-        // building — drop the decal. On a CLIENT the applier removes records for "you cannot
-        // see it" too, but an unseen dynamic building's splat SHOULD be gone there as well:
-        // its image never earned a memory (a remembered one keeps its record, so it stays).
-        this.splats.reconcile(this.simBuildingSplats, (id) => world.units.has(id as number));
-        // (Deleting the entry a Set walk stands on is safe — no copy of the set a frame.)
-        for (const id of this.simBuildingSplats) if (!this.splats.has(id)) this.simBuildingSplats.delete(id);
-        for (const id of this.simBuildingSplats) this.splats.setVisible(id, this.rts.buildingImageShown(id));
-        // An UPROOTED Ancient takes its foundation with it. The decal is the mark the roots
-        // leave in the ground, so it belongs where the roots are: lifted while the Ancient
-        // walks, and re-laid where it plants again — which is a NEW spot, because toggleRoot
-        // snaps it onto the build grid wherever it stopped. It is the only building in the
-        // game that moves, so this is the only place a splat is ever re-sited.
-        // Asked of the uprooted Ancients and the lifted decals, not of every unit on the map
-        // (issue #392): an Ancient can only be lifted while it is in `uprootedIds`, and only
-        // re-laid while its decal is in `liftedSplats`. Each is decided by the unit alone.
-        for (const id of world.uprootedIds) {
-          const u = world.units.get(id);
-          if (!u || !u.ancient || !u.uprooted) continue;
-          if (this.liftedSplats.has(u.id)) continue;
-          this.liftedSplats.add(u.id);
-          if (this.simBuildingSplats.delete(u.id)) this.splats.remove(u.id);
-          // A map-PLACED Ancient's decal is keyed by its .doo index instead (see
-          // stampMapPathing), so it has to be found by the sim id it was tracked against.
-          for (const [key, s] of this.mapBuildingSplats) {
-            if (s.simId !== u.id) continue;
-            this.mapBuildingSplats.delete(key);
-            this.splats.remove(key);
+      // A HEADLESS instance (src/headlessBoot.ts) draws nothing at all: the fog veil and every
+      // pass below are pictures, and none of them is an input to the sim — the world's own
+      // vision is `sim.fog`, stepped inside `advanceSim`. Everything above this line still runs,
+      // because some of it is not only a picture (the drains make the units the sim spawned).
+      if (!this.headless) {
+        perfLog.begin("fog");
+        this.ensureFog();
+        if (this.fog) {
+          this.fogAccum += dt;
+          // A phone's fog is re-read at 5 Hz, its passes spread over the frames after (updateFog).
+          if (this.fogPhase) this.stepFogPhase();
+          else if (this.fogAccum >= (mobilePerf() ? 200 : 100)) {
+            this.fogAccum = 0;
+            this.updateFog();
+          }
+          // A real client's fog FADES: vision moves ten times a second, what is drawn eases toward it.
+          // A phone eases it on every other frame, twice the step (render/mobilePerf.ts).
+          this.fogFadeDt += wdt;
+          if (!mobilePerf() || ++this.fogFadeTurn % 2 === 0) {
+            this.fog.fade(this.fogFadeDt);
+            this.fadeWidgets(this.fogFadeDt);
+            this.fogFadeDt = 0;
           }
         }
-        // …and one that has planted again gets its decal back where it planted. (Deleting the
-        // entry a Set walk stands on is safe.)
-        for (const id of this.liftedSplats) {
-          const u = world.units.get(id);
-          if (!u || !u.ancient || u.uprooted) continue;
-          if (this.liftedSplats.delete(u.id)) {
-            const def = this.registry.get(u.typeId);
-            if (def?.uberSplat) {
-              this.simBuildingSplats.add(u.id);
-              // Where the FOOTPRINT went down, not where the unit is standing this frame: a
-              // planting Ancient spends its root animation walking the last stretch onto the
-              // site (SimUnit.rootSettle), so its position is still short of the spot the mark
-              // its roots leave belongs on. The stamp is already on the site.
-              const at = u.pathStamp ?? { x: u.x, y: u.y };
-              this.addBuildingSplat(u.id, def, at.x, at.y);
+        perfLog.end("fog");
+        perfLog.begin("render");
+        this.viewer.startFrame();
+        const fogScene = map?.worldScene;
+        if (fogScene) this.applyDayNight(fogScene);
+        // Reconcile and fog-gate ubersplats before we draw them this frame. A building's ground
+        // splat is part of its IMAGE: it shows exactly when the building's model does — live or
+        // remembered — and is withheld with it. Splats used to answer to nothing but the fog
+        // VEIL, which leaked a never-scouted building's foundation through explored fog (the
+        // host reading a client's base off the ground) and left orphaned foundations on a
+        // frozen client wherever the applier had removed a neutral building's record.
+        if (this.splats && fogScene && this.rts) {
+          const world = this.rts.simWorld;
+          // Dynamic buildings (keyed by sim id): a record gone on the HOST is a destroyed
+          // building — drop the decal. On a CLIENT the applier removes records for "you cannot
+          // see it" too, but an unseen dynamic building's splat SHOULD be gone there as well:
+          // its image never earned a memory (a remembered one keeps its record, so it stays).
+          this.splats.reconcile(this.simBuildingSplats, (id) => world.units.has(id as number));
+          // (Deleting the entry a Set walk stands on is safe — no copy of the set a frame.)
+          for (const id of this.simBuildingSplats) if (!this.splats.has(id)) this.simBuildingSplats.delete(id);
+          for (const id of this.simBuildingSplats) this.splats.setVisible(id, this.rts.buildingImageShown(id));
+          // An UPROOTED Ancient takes its foundation with it. The decal is the mark the roots
+          // leave in the ground, so it belongs where the roots are: lifted while the Ancient
+          // walks, and re-laid where it plants again — which is a NEW spot, because toggleRoot
+          // snaps it onto the build grid wherever it stopped. It is the only building in the
+          // game that moves, so this is the only place a splat is ever re-sited.
+          // Asked of the uprooted Ancients and the lifted decals, not of every unit on the map
+          // (issue #392): an Ancient can only be lifted while it is in `uprootedIds`, and only
+          // re-laid while its decal is in `liftedSplats`. Each is decided by the unit alone.
+          for (const id of world.uprootedIds) {
+            const u = world.units.get(id);
+            if (!u || !u.ancient || !u.uprooted) continue;
+            if (this.liftedSplats.has(u.id)) continue;
+            this.liftedSplats.add(u.id);
+            if (this.simBuildingSplats.delete(u.id)) this.splats.remove(u.id);
+            // A map-PLACED Ancient's decal is keyed by its .doo index instead (see
+            // stampMapPathing), so it has to be found by the sim id it was tracked against.
+            for (const [key, s] of this.mapBuildingSplats) {
+              if (s.simId !== u.id) continue;
+              this.mapBuildingSplats.delete(key);
+              this.splats.remove(key);
+            }
+          }
+          // …and one that has planted again gets its decal back where it planted. (Deleting the
+          // entry a Set walk stands on is safe.)
+          for (const id of this.liftedSplats) {
+            const u = world.units.get(id);
+            if (!u || !u.ancient || u.uprooted) continue;
+            if (this.liftedSplats.delete(u.id)) {
+              const def = this.registry.get(u.typeId);
+              if (def?.uberSplat) {
+                this.simBuildingSplats.add(u.id);
+                // Where the FOOTPRINT went down, not where the unit is standing this frame: a
+                // planting Ancient spends its root animation walking the last stretch onto the
+                // site (SimUnit.rootSettle), so its position is still short of the spot the mark
+                // its roots leave belongs on. The stamp is already on the site.
+                const at = u.pathStamp ?? { x: u.x, y: u.y };
+                this.addBuildingSplat(u.id, def, at.x, at.y);
+              }
+            }
+          }
+          // Pre-placed buildings (p<i>): their reserved sim id is known statically, so the old
+          // 250 ms position-matching prune collapses into an exact per-frame id check.
+          const frozen = this.rts.frozenClient;
+          for (const [key, s] of this.mapBuildingSplats) {
+            if (world.units.has(s.simId)) {
+              s.seen = true;
+              this.splats.setVisible(key, this.rts.buildingImageShown(s.simId));
+            } else if (frozen) {
+              // Absent on a client means "not sent" — out of sight, not destroyed. Withhold the
+              // decal; scouting the spot re-creates the record and shows it again.
+              this.splats.setVisible(key, false);
+            } else if (s.seen) {
+              // The host's records are the truth: existed once, gone now = destroyed (issue #40).
+              this.splats.remove(key);
+              this.mapBuildingSplats.delete(key);
             }
           }
         }
-        // Pre-placed buildings (p<i>): their reserved sim id is known statically, so the old
-        // 250 ms position-matching prune collapses into an exact per-frame id check.
-        const frozen = this.rts.frozenClient;
-        for (const [key, s] of this.mapBuildingSplats) {
-          if (world.units.has(s.simId)) {
-            s.seen = true;
-            this.splats.setVisible(key, this.rts.buildingImageShown(s.simId));
-          } else if (frozen) {
-            // Absent on a client means "not sent" — out of sight, not destroyed. Withhold the
-            // decal; scouting the spot re-creates the record and shows it again.
-            this.splats.setVisible(key, false);
-          } else if (s.seen) {
-            // The host's records are the truth: existed once, gone now = destroyed (issue #40).
-            this.splats.remove(key);
-            this.mapBuildingSplats.delete(key);
+        // We replay the w3x map's own render sequence (ground → cliffs → opaque → water →
+        // translucent) so the building ubersplat pass can slot in AFTER the opaque world
+        // but BEFORE the translucent instances. That way selection/hover/AoE/flash rings —
+        // which are flat MDX ground decals in the translucent pass — paint ON TOP of the
+        // ubersplats instead of under them (issue #16), while the splats still sit on the
+        // terrain. Splats draw before the fog so the veil dims them like the ground.
+        // Rebuild the unit shadow batch from the visible units (cheap — see updateShadowBatch).
+        //
+        // Options → Video → "Unit Shadows" (COLON_SHADOWS) switches the MODEL shadows off: the
+        // blob under a unit and the decal under a building, which are the two passes below and
+        // the batch this line rebuilds for them. The map's baked `war3map.shd` layer is NOT one
+        // of them and stays on — it is part of how the ground looks, not a shadow the engine
+        // casts (docs/lighting.md, render/videoQuality.ts).
+        const unitShadows = videoSettings().unitShadows;
+        // Which terrain cells this camera can see (render/terrainCull.ts). Computed once and
+        // handed to the map, because the ground and the water are two passes over ONE cell grid
+        // and a frame in which they disagreed would draw a sea with no floor under it. BEFORE the
+        // shadow batch, which asks it which shadows lie on ground that will be drawn at all.
+        if (map && fogScene && this.terrainCull) {
+          this.terrainCull.update(fogScene.camera);
+          map.ow3Runs = this.terrainCull.runs();
+          // A phone also skips the cliff models out of view (mdx-m3-viewer's TerrainModel.render).
+          const cliffs = map as unknown as { ow3CliffVisible?: ((m: { ow3Locations?: number[] }) => boolean) | null };
+          if (mobilePerf() && !cliffs.ow3CliffVisible) {
+            const cull = this.terrainCull;
+            const blocks = new WeakMap<object, Int32Array>();
+            cliffs.ow3CliffVisible = (m) => {
+              let b = blocks.get(m);
+              if (!b) blocks.set(m, (b = m.ow3Locations ? cull.blocksOf(m.ow3Locations) : new Int32Array(0)));
+              return b.length === 0 ? !m.ow3Locations : cull.anyVisible(b);
+            };
+          } else if (!mobilePerf() && cliffs.ow3CliffVisible) cliffs.ow3CliffVisible = null;
+        }
+        if (this.shadows && unitShadows) this.updateShadowBatch();
+        if (map && fogScene && map.anyReady) {
+          fogScene.startFrame();
+          this.sky?.renderBehind(); // FIRST: a sky neither tests nor writes depth (render/sky.ts)
+          this.syncBlight(map); // the Undead's rot, painted onto the ground before it is drawn
+          this.syncGroundless(map); // cliff/ramp tiles: shaded by the cliff pass, not the overlays
+          if (!this.shoreline && (map as unknown as { terrainReady?: boolean }).terrainReady && this.fogTerrain) {
+            this.shoreline = new Shoreline(this.fogTerrain, map as unknown as ConstructorParameters<typeof Shoreline>[1], this.viewer, this.solver);
           }
+          perfLog.begin("render.ground");
+          map.renderGround();
+          map.renderCliffs();
+          perfLog.end("render.ground");
+          // Unit shadows draw BEFORE the opaque units: the top-right cast falls north (away
+          // from the camera), so it must be laid down first or the unit body would occlude it.
+          // The map's baked shadow layer goes down FIRST, under everything: it is part of how
+          // the ground looks, so a unit blob and a foundation decal both belong on top of it.
+          // It takes the terrain's runs like the veil does (render/terrainCull.ts).
+          if (this.terrainShadows) this.terrainShadows.render(fogScene.camera.viewProjectionMatrix, this.terrainCull?.runs());
+          if (this.shadows && unitShadows) this.shadows.render(fogScene.camera.viewProjectionMatrix);
+          perfLog.begin("render.opaque");
+          if (!perfFlag("noopaque")) fogScene.renderOpaque();
+          perfLog.end("render.opaque");
+          // The fog veil over the sea FLOOR goes down before the sea (FogOverlay.waterCells): the
+          // water sheet dims itself, and the rest of the veil, drawn last, no longer crosses it.
+          if (this.fog) this.fog.renderUnderWater(fogScene.camera.viewProjectionMatrix, this.terrainCull?.runs());
+          map.renderWater();
+          if (this.splats) this.splats.render(fogScene.camera.viewProjectionMatrix);
+          // Building shadows draw AFTER the foundation decals so a building's shadow darkens
+          // its own ubersplat, not just the grass around it (issue #58 f/u). The building
+          // body (opaque, already drawn) still occludes it at the base via depth.
+          if (this.buildingShadows && unitShadows) this.buildingShadows.render(fogScene.camera.viewProjectionMatrix);
+          // Selection rings draw right after the shadows/splats (so a ring paints ON TOP of a
+          // foundation decal — issue #16) and BEFORE the translucent units (so a unit body
+          // draws over its own ring, which reads as sitting under it).
+          if (this.ringSplats) this.ringSplats.render(fogScene.camera.viewProjectionMatrix);
+          perfLog.begin("render.translucent");
+          fogScene.renderTranslucent();
+          perfLog.end("render.translucent");
+          // Lightning LAST of the world's own passes: a bolt is additive and depth-TESTS
+          // (a cliff in front of it hides it) but writes no depth, so it must come after the
+          // units it arcs between rather than punching a hole in them.
+          this.renderLightning(fogScene.camera);
+        } else {
+          // Map not fully ready — fall back to the stock all-in-one path. Depth-test (depthMask
+          // off) keeps units in front of both shadow passes even when drawn late.
+          this.viewer.render();
+          if (this.shadows && fogScene && unitShadows) this.shadows.render(fogScene.camera.viewProjectionMatrix);
+          if (this.splats && fogScene) this.splats.render(fogScene.camera.viewProjectionMatrix);
+          if (this.buildingShadows && fogScene && unitShadows) this.buildingShadows.render(fogScene.camera.viewProjectionMatrix);
+          if (this.ringSplats && fogScene) this.ringSplats.render(fogScene.camera.viewProjectionMatrix);
+          if (fogScene) this.renderLightning(fogScene.camera);
         }
-      }
-      // We replay the w3x map's own render sequence (ground → cliffs → opaque → water →
-      // translucent) so the building ubersplat pass can slot in AFTER the opaque world
-      // but BEFORE the translucent instances. That way selection/hover/AoE/flash rings —
-      // which are flat MDX ground decals in the translucent pass — paint ON TOP of the
-      // ubersplats instead of under them (issue #16), while the splats still sit on the
-      // terrain. Splats draw before the fog so the veil dims them like the ground.
-      // Rebuild the unit shadow batch from the visible units (cheap — see updateShadowBatch).
-      //
-      // Options → Video → "Unit Shadows" (COLON_SHADOWS) switches the MODEL shadows off: the
-      // blob under a unit and the decal under a building, which are the two passes below and
-      // the batch this line rebuilds for them. The map's baked `war3map.shd` layer is NOT one
-      // of them and stays on — it is part of how the ground looks, not a shadow the engine
-      // casts (docs/lighting.md, render/videoQuality.ts).
-      const unitShadows = videoSettings().unitShadows;
-      // Which terrain cells this camera can see (render/terrainCull.ts). Computed once and
-      // handed to the map, because the ground and the water are two passes over ONE cell grid
-      // and a frame in which they disagreed would draw a sea with no floor under it. BEFORE the
-      // shadow batch, which asks it which shadows lie on ground that will be drawn at all.
-      if (map && fogScene && this.terrainCull) {
-        this.terrainCull.update(fogScene.camera);
-        map.ow3Runs = this.terrainCull.runs();
-        // A phone also skips the cliff models out of view (mdx-m3-viewer's TerrainModel.render).
-        const cliffs = map as unknown as { ow3CliffVisible?: ((m: { ow3Locations?: number[] }) => boolean) | null };
-        if (mobilePerf() && !cliffs.ow3CliffVisible) {
-          const cull = this.terrainCull;
-          const blocks = new WeakMap<object, Int32Array>();
-          cliffs.ow3CliffVisible = (m) => {
-            let b = blocks.get(m);
-            if (!b) blocks.set(m, (b = m.ow3Locations ? cull.blocksOf(m.ow3Locations) : new Int32Array(0)));
-            return b.length === 0 ? !m.ow3Locations : cull.anyVisible(b);
-          };
-        } else if (!mobilePerf() && cliffs.ow3CliffVisible) cliffs.ow3CliffVisible = null;
-      }
-      if (this.shadows && unitShadows) this.updateShadowBatch();
-      if (map && fogScene && map.anyReady) {
-        fogScene.startFrame();
-        this.sky?.renderBehind(); // FIRST: a sky neither tests nor writes depth (render/sky.ts)
-        this.syncBlight(map); // the Undead's rot, painted onto the ground before it is drawn
-        this.syncGroundless(map); // cliff/ramp tiles: shaded by the cliff pass, not the overlays
-        if (!this.shoreline && (map as unknown as { terrainReady?: boolean }).terrainReady && this.fogTerrain) {
-          this.shoreline = new Shoreline(this.fogTerrain, map as unknown as ConstructorParameters<typeof Shoreline>[1], this.viewer, this.solver);
+        // …and the veil takes the terrain's own runs: it is one quad per cell over the same
+        // grid, so what the ground skipped this frame the fog skips too (render/terrainCull.ts).
+        perfLog.begin("render.fog");
+        if (this.fog && fogScene) this.fog.render(fogScene.camera.viewProjectionMatrix, this.terrainCull?.runs());
+        perfLog.end("render.fog");
+        // Weather LAST of the world passes — after the fog-of-war veil, because rain and snow
+        // fall between the eye and the world rather than being part of it: WC3 shows you the
+        // storm over ground you have never explored. It advances on the RENDER clock rather
+        // than the sim's (a dropped sim step must not stutter the rain), but that clock is
+        // `wdt`: a pause is meant to be a still picture, and a storm blowing through one is the
+        // loudest possible way to say the game did not actually stop.
+        if (this.weather && fogScene) {
+          const cam = fogScene.camera;
+          // `dt` in this loop is MILLISECONDS (see portraitWarmAccum > 2000); the emitter's
+          // lifespans/velocities come out of Weather.slk in SECONDS. Feeding it milliseconds
+          // made every particle outlive its lifespan on its very first frame and respawn on
+          // the spot — a field of age-0 particles, re-randomised each frame, that looked like
+          // falling snow in a still screenshot and never actually moved.
+          this.weather.update(wdt / 1000, { targetX: this.target[0], targetY: this.target[1], distance: this.distance });
+          this.weather.render(cam.viewProjectionMatrix, cam.location, cam.directionX, cam.directionY);
         }
-        perfLog.begin("render.ground");
-        map.renderGround();
-        map.renderCliffs();
-        perfLog.end("render.ground");
-        // Unit shadows draw BEFORE the opaque units: the top-right cast falls north (away
-        // from the camera), so it must be laid down first or the unit body would occlude it.
-        // The map's baked shadow layer goes down FIRST, under everything: it is part of how
-        // the ground looks, so a unit blob and a foundation decal both belong on top of it.
-        // It takes the terrain's runs like the veil does (render/terrainCull.ts).
-        if (this.terrainShadows) this.terrainShadows.render(fogScene.camera.viewProjectionMatrix, this.terrainCull?.runs());
-        if (this.shadows && unitShadows) this.shadows.render(fogScene.camera.viewProjectionMatrix);
-        perfLog.begin("render.opaque");
-        if (!perfFlag("noopaque")) fogScene.renderOpaque();
-        perfLog.end("render.opaque");
-        // The fog veil over the sea FLOOR goes down before the sea (FogOverlay.waterCells): the
-        // water sheet dims itself, and the rest of the veil, drawn last, no longer crosses it.
-        if (this.fog) this.fog.renderUnderWater(fogScene.camera.viewProjectionMatrix, this.terrainCull?.runs());
-        map.renderWater();
-        if (this.splats) this.splats.render(fogScene.camera.viewProjectionMatrix);
-        // Building shadows draw AFTER the foundation decals so a building's shadow darkens
-        // its own ubersplat, not just the grass around it (issue #58 f/u). The building
-        // body (opaque, already drawn) still occludes it at the base via depth.
-        if (this.buildingShadows && unitShadows) this.buildingShadows.render(fogScene.camera.viewProjectionMatrix);
-        // Selection rings draw right after the shadows/splats (so a ring paints ON TOP of a
-        // foundation decal — issue #16) and BEFORE the translucent units (so a unit body
-        // draws over its own ring, which reads as sitting under it).
-        if (this.ringSplats) this.ringSplats.render(fogScene.camera.viewProjectionMatrix);
-        perfLog.begin("render.translucent");
-        fogScene.renderTranslucent();
-        perfLog.end("render.translucent");
-        // Lightning LAST of the world's own passes: a bolt is additive and depth-TESTS
-        // (a cliff in front of it hides it) but writes no depth, so it must come after the
-        // units it arcs between rather than punching a hole in them.
-        this.renderLightning(fogScene.camera);
-      } else {
-        // Map not fully ready — fall back to the stock all-in-one path. Depth-test (depthMask
-        // off) keeps units in front of both shadow passes even when drawn late.
-        this.viewer.render();
-        if (this.shadows && fogScene && unitShadows) this.shadows.render(fogScene.camera.viewProjectionMatrix);
-        if (this.splats && fogScene) this.splats.render(fogScene.camera.viewProjectionMatrix);
-        if (this.buildingShadows && fogScene && unitShadows) this.buildingShadows.render(fogScene.camera.viewProjectionMatrix);
-        if (this.ringSplats && fogScene) this.ringSplats.render(fogScene.camera.viewProjectionMatrix);
-        if (fogScene) this.renderLightning(fogScene.camera);
+        this.syncWeatherBeds();
+        // A phone's health bars, over everything the world drew (render/barGl.ts).
+        this.rts?.renderGlBars();
+        // Building-placement footprint grid (green = buildable, red = obstructed) — drawn
+        // over the world while a build is being positioned so the player sees the pathing
+        // collider and which cells block the site. Reuses the debug-collider overlay pass.
+        if (this.placement && this.placeCellVerts > 0 && fogScene) {
+          this.debug ??= new DebugColliders(this.viewer.gl);
+          this.debug.render(fogScene.camera.viewProjectionMatrix, [{ data: this.placeCells, verts: this.placeCellVerts, mode: "tri" }]);
+        }
+        if (this.showColliders && fogScene) this.renderColliders(fogScene.camera.viewProjectionMatrix, dt);
+        if (this.showPathing && fogScene) this.renderPathing(fogScene.camera.viewProjectionMatrix, dt);
+        if (this.showRegions && fogScene) this.renderRegions(fogScene.camera.viewProjectionMatrix);
+        perfLog.end("render");
       }
-      // …and the veil takes the terrain's own runs: it is one quad per cell over the same
-      // grid, so what the ground skipped this frame the fog skips too (render/terrainCull.ts).
-      perfLog.begin("render.fog");
-      if (this.fog && fogScene) this.fog.render(fogScene.camera.viewProjectionMatrix, this.terrainCull?.runs());
-      perfLog.end("render.fog");
-      // Weather LAST of the world passes — after the fog-of-war veil, because rain and snow
-      // fall between the eye and the world rather than being part of it: WC3 shows you the
-      // storm over ground you have never explored. It advances on the RENDER clock rather
-      // than the sim's (a dropped sim step must not stutter the rain), but that clock is
-      // `wdt`: a pause is meant to be a still picture, and a storm blowing through one is the
-      // loudest possible way to say the game did not actually stop.
-      if (this.weather && fogScene) {
-        const cam = fogScene.camera;
-        // `dt` in this loop is MILLISECONDS (see portraitWarmAccum > 2000); the emitter's
-        // lifespans/velocities come out of Weather.slk in SECONDS. Feeding it milliseconds
-        // made every particle outlive its lifespan on its very first frame and respawn on
-        // the spot — a field of age-0 particles, re-randomised each frame, that looked like
-        // falling snow in a still screenshot and never actually moved.
-        this.weather.update(wdt / 1000, { targetX: this.target[0], targetY: this.target[1], distance: this.distance });
-        this.weather.render(cam.viewProjectionMatrix, cam.location, cam.directionX, cam.directionY);
-      }
-      this.syncWeatherBeds();
-      // Building-placement footprint grid (green = buildable, red = obstructed) — drawn
-      // over the world while a build is being positioned so the player sees the pathing
-      // collider and which cells block the site. Reuses the debug-collider overlay pass.
-      if (this.placement && this.placeCellVerts > 0 && fogScene) {
-        this.debug ??= new DebugColliders(this.viewer.gl);
-        this.debug.render(fogScene.camera.viewProjectionMatrix, [{ data: this.placeCells, verts: this.placeCellVerts, mode: "tri" }]);
-      }
-      if (this.showColliders && fogScene) this.renderColliders(fogScene.camera.viewProjectionMatrix, dt);
-      if (this.showPathing && fogScene) this.renderPathing(fogScene.camera.viewProjectionMatrix, dt);
-      if (this.showRegions && fogScene) this.renderRegions(fogScene.camera.viewProjectionMatrix);
-      perfLog.end("render");
       // The script's on-screen output (7.19) — floating text projected onto this frame's
       // camera, plus the leaderboard/dialog panels. After the world is drawn: it's DOM.
       perfLog.begin("overlay");
@@ -22722,11 +23410,16 @@ export class MapViewerScene {
       // "Maximum Zoom:" changed under a running match (F10 → Options): a LOWER limit pulls the
       // wheel in to it at once, with the notch's own ease, rather than at the next notch. Only
       // on a CHANGE — a map's script may park the camera past the player's limit, and that is
-      // its camera, not the wheel's. A higher limit moves nothing; the wheel just goes further.
+      // its camera, not the wheel's. A camera that sat ON the old far end stays on the far end
+      // and follows a HIGHER limit out as well: it used to follow the slider only one way, so
+      // a player who dragged it down (the camera came in with it) and back up saw the slider
+      // move and nothing else ("it just slides from side to side with no effect"). A camera
+      // the wheel has brought in closer than the far end is left where it is.
       const limit = zoomMax();
       if (limit !== this.seenZoomMax) {
+        const atFar = Math.abs(this.playerDistance - this.seenZoomMax) <= 0.5;
         this.seenZoomMax = limit;
-        if (this.userControl && this.playerDistance > limit + 0.5) this.setZoomStop(0);
+        if (this.userControl && (this.playerDistance > limit + 0.5 || atFar)) this.setZoomStop(0);
       }
       if (this.zoomT < 1) {
         this.zoomT = Math.min(1, this.zoomT + dt / MapViewerScene.ZOOM_EASE);

@@ -39,7 +39,7 @@ import { ARMY_ICON, CHAT_ICON, LEFT_CLICK_ICON, RIGHT_CLICK_ICON, TOWN_ICON } fr
 import { matchHost } from "./gamepad";
 
 /** "Select Unit"'s own button (`Units\NeutralAbilityFunc.txt`), the touch layer's Army face. */
-import { type AutocastTap, autocastTap, DOUBLE_TAP_MS, gridCommandKey, gridCommandSlot, gridHotkeys, gridInventoryKey, gridInventorySlot, hotkeyMode, hotkeysOnButtons, isAutocastDoubleTap } from "../data/hotkeys";
+import { DOUBLE_TAP_MS, gridCommandKey, gridCommandSlot, gridHotkeys, gridInventoryKey, gridInventorySlot, hotkeyMode, hotkeysOnButtons } from "../data/hotkeys";
 import { cooldownSweep } from "./cooldownSweep";
 import { TEAM_COLORS } from "../vfs/derivedArt";
 
@@ -148,8 +148,7 @@ export interface CommandButton {
   modal?: boolean;
   /** What a RIGHT-click on this button runs instead of `id`. An autocastable ability is the
    *  one button in WC3 that answers to both buttons: left casts it now, right flips whether
-   *  the unit casts it by itself (issue #106). A DOUBLE TAP of the button's hotkey runs it too,
-   *  which is ours (data/hotkeys.ts isAutocastDoubleTap). Absent on everything else. */
+   *  the unit casts it by itself (issue #106). Absent on everything else. */
   altId?: string;
   cooldownLeft?: number; // seconds remaining on the ability's cooldown (0/undefined = ready)
   cooldownFrac?: number; // remaining fraction 0..1 (drives the radial sweep)
@@ -600,6 +599,9 @@ export interface HudDriver {
   /** The SIM SPEED cheat: set the multiplier on the Game Speed (1 = off), or read it with no
    *  argument. Answers the factor in force — refused (unchanged) outside single player. */
   speedBoost(factor?: number): number;
+  /** The seed the match's random streams were started from — the lobby's, a job's, or the one
+   *  rolled for it — or null before a match has begun. Shown (and copied) by the dev tools. */
+  matchSeed(): number | null;
   /** May the dev tools act at all? SINGLE PLAYER ONLY — one human seat and no wire. A LAN or
    *  online match answers false for its whole length, and the panel can then neither be shown
    *  nor pressed. */
@@ -1000,16 +1002,11 @@ const BIGBAR_TINT = {
 } as const;
 
 /** The colour each bar multiplies the fill texture by. Green is measured (see above), so
- *  yellow and red are the engine's matching primaries. WC3 floats no mana bar at all, so
- *  its blue has no measurement to match, and the one it wears is OURS: the developer's pick
- *  off the observer HUD's mock-up (issue #168), a clear azure that reads as mana at a glance.
- *  It replaced the game's own mana art colour, ManaBarConsoleSmall.mdx's geoset colour
- *  (0.0627, 0, 0.9020) — a violet so deep that on the dark slab it read almost black. */
+ *  yellow and red are the engine's matching primaries. Mana is NOT a tint: see MANA_ROWS. */
 const STATBAR_TINT = {
   green: [0, 255, 0],
   yellow: [255, 255, 0],
   red: [255, 0, 0],
-  mana: [42, 108, 240], // #2a6cf0
   /** …and the slab UNTINTED, for the Team Colored bars (issue #141). A player's colour is not
    *  one of four fixed tints — it is whatever slot the body is wearing this frame — so that
    *  multiply cannot be baked here and is done by the stylesheet instead
@@ -1018,6 +1015,36 @@ const STATBAR_TINT = {
    *  point-sampled to STATBAR_ROWS like its four tinted twins. */
   plain: [255, 255, 255],
 } as const;
+
+/**
+ * The mana bars, row by row, read off a screenshot of the real client the developer supplied
+ * (2026-12-16, 1920×1080, a Shadow Hunter at 184/255). No file holds them:
+ * ManaBarConsoleSmall.mdx's geoset colour is (0.0627, 0, 0.9020), a violet, in 1.30.4 and in
+ * Reforged 3.0.1 alike, and the console's `SimpleManaBarConsole` art is grey, tinted by the
+ * engine's code. Nor can our grey slab be TINTED into them — a multiply only darkens, and lifted
+ * far enough to reach the body it bleached the lit top row — so each bar is baked as its own
+ * measured rows (flat across: the client's are). The floating bar's fill is 4 rows there, the
+ * hero icon's 5, and the icon's is a darker cyan, so they are two fills.
+ */
+const MANA_ROWS = {
+  /** Over a unit in the world (and the observer's and the selection icons' bars). */
+  mana: [[49, 157, 205], [0, 137, 210], [0, 139, 202], [25, 130, 174]],
+  /** Under a hero's icon at the top left. */
+  "mana-icon": [[33, 117, 161], [0, 104, 158], [0, 101, 149], [7, 97, 135], [31, 93, 113]],
+} as const;
+
+/** One bar fill painted straight from measured rows — see MANA_ROWS. */
+function bakeRows(rows: readonly (readonly number[])[], w = 64): string {
+  const out = document.createElement("canvas");
+  out.width = w;
+  out.height = rows.length;
+  const ctx = out.getContext("2d")!;
+  rows.forEach(([r, g, b], y) => {
+    ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+    ctx.fillRect(0, y, w, 1);
+  });
+  return out.toDataURL();
+}
 
 /** Multi-selection grid tiers (issue #109). WC3's own selection stops at 12 units and draws
  *  them as one row of large icons; OpenWar3 lifts the cap, so instead of refusing units the
@@ -1406,8 +1433,13 @@ function countBadge(): HTMLSpanElement {
 
 /** Put `text` in a `countBadge`, hiding the whole box when there is nothing to say. */
 function setCount(box: HTMLElement, text: string): void {
-  box.firstElementChild!.textContent = text;
-  box.hidden = text === "";
+  // Written only when it CHANGES: the hero bar and the idle-worker badge call this every frame,
+  // and assigning `textContent` replaces the text node even with the same string — a DOM
+  // mutation, and a style pass, per badge per frame for nothing.
+  const label = box.firstElementChild!;
+  if (label.textContent !== text) label.textContent = text;
+  const hide = text === "";
+  if (box.hidden !== hide) box.hidden = hide;
 }
 
 /** Past this, a pool prints as the CURRENT value alone. See `poolReadout`. */
@@ -1640,6 +1672,10 @@ export class GameHud {
     mana: HTMLDivElement;
     hpFill: HTMLDivElement;
     manaFill: HTMLDivElement;
+    /** What refreshHeroBar last wrote, so an unchanged frame writes nothing. */
+    lastArt?: string | null;
+    lastHp?: number;
+    lastMana?: number;
   }> = [];
   private idleIconSet = false; // worker icon lazily applied once
   /** The console was last dressed for a STOPPED world (`worldPaused`): every button's art is
@@ -1714,9 +1750,8 @@ export class GameHud {
   /** The sparks round the console's Quests button (ui/questButtonFx.ts). The canvas is ours;
    *  the console strip parks it on its button (`questGlow`). */
   private questFx!: QuestButtonFx;
-  /** Who plain Enter talks to, once somebody has SAID so — the F12 dialog (ui/chatDialog.ts),
-   *  whose whole job is choosing this, or a Tab in the entry line. Null until then, which is
-   *  not the same as "all": with nothing chosen the audience follows the alliances, and a
+  /** Who plain Enter talks to, once somebody has SAID so with a Tab in the entry line. Null
+   *  until then, which is not the same as "all": with nothing chosen the audience follows the alliances, and a
    *  player who has allies is addressing them by default (`defaultChatTarget`). */
   private chatDefault: ChatTarget | null = null;
   private msgTimers = new Set<number>(); // pending auto-remove timeouts, cleared on dispose
@@ -1916,6 +1951,7 @@ export class GameHud {
     for (const [state, tint] of Object.entries(STATBAR_TINT)) {
       root.setProperty(`--statbar-${state}`, `url(${bakeStatBarFill(fill, tint, STATBAR_ROWS)})`);
     }
+    for (const [name, rows] of Object.entries(MANA_ROWS)) root.setProperty(`--statbar-${name}`, `url(${bakeRows(rows)})`);
     document.body.classList.add("hud-statbar-skinned");
   }
 
@@ -1962,13 +1998,26 @@ export class GameHud {
     }
   }
 
+  /**
+   * Take the interface off the screen (`ShowInterface(false)`, the letterbox) — all of it but
+   * the MESSAGE column. A line the map prints is not part of the console: the game goes on
+   * showing `DisplayTimedTextToPlayer` text under the bars, and a map's opening cinematic is
+   * very often narrated that way and no other. Founders of the North's whole introduction and
+   * tutorial are `DisplayTimedTextToForce` lines printed inside `CinematicModeBJ(true)`; with
+   * the root hidden outright they were written into a column nobody could see, and the first
+   * line a player read was the one printed after the bars lifted.
+   */
   hide(): void {
-    this.root.hidden = true;
+    this.off = true;
+    this.root.classList.add("hud-off");
   }
 
   show(): void {
-    this.root.hidden = false;
+    this.off = false;
+    this.root.classList.remove("hud-off");
   }
+  /** `hide()` is in force: nothing of the HUD but the message column is on screen. */
+  private off = false;
 
   /** An armed order was executed (or cancelled) — release the button state. */
   clearOrderMode(): void {
@@ -1976,7 +2025,7 @@ export class GameHud {
   }
 
   frame(dtMs: number): void {
-    if (this.root.hidden) return;
+    if (this.off) return;
     this.syncCheatPanel();
     // A stopped world greys the WHOLE console — the command card, the pockets, the hero
     // portraits, the selection and the queue all wear their DIS* art until it moves again —
@@ -2048,17 +2097,24 @@ export class GameHud {
     // Last: the two refreshes above are what say which buttons are lit, and the effect is
     // simulated once for all of them (see ModalButtonFx).
     if (perfFlag("nofx")) return;
-    // A phone draws the sparkles at 30 Hz, handed both frames' time (render/mobilePerf.ts): each
+    // A phone draws the sparkles at 20 Hz, handed the frames' time (render/mobilePerf.ts): each
     // lit button is a canvas cleared and redrawn, ~2 ms a frame there for a hero's level-up ring.
     this.fxOwed += dtMs;
-    if (mobilePerf() && (this.hudTurn & 1) === 1) return;
+    if (mobilePerf() && this.hudTurn % 3 !== 0) return;
     const owed = this.fxOwed;
     this.fxOwed = 0;
     this.modalFx.tick(owed);
-    this.heroLevelFx.tick(owed);
+    // …and the hero portrait's level-up sparkle at 10 Hz: its field is drawn and copied onto the
+    // portrait, ~2.5 ms each time on a Galaxy A51, and it is up for as long as a point is unspent.
+    this.heroFxOwed += owed;
+    if (!mobilePerf() || this.hudTurn % 6 === 0) {
+      this.heroLevelFx.tick(this.heroFxOwed);
+      this.heroFxOwed = 0;
+    }
     this.questFx.tick(owed);
   }
   private fxOwed = 0;
+  private heroFxOwed = 0;
 
   /** Redraw the selection-dependent panels right now rather than on the next
    *  animation frame. A control-group or hero hotkey should read as instant: the
@@ -2066,7 +2122,7 @@ export class GameHud {
    *  card can follow it in the same tick instead of trailing the sim by a frame.
    *  Priming `lastSelId` keeps frame() from redoing the work a moment later. */
   private refreshSelectionNow(): void {
-    if (this.root.hidden) return;
+    if (this.off) return;
     this.lastSelId = this.selectionId();
     this.textT = 0;
     this.updateTexts();
@@ -2186,7 +2242,6 @@ export class GameHud {
 
   private lastTapKey = ""; // for double-tap detection (control-group / hero camera jump)
   private lastTapAt = 0;
-  private autocastTap: AutocastTap | null = null; // the card hotkey pressed last, if a second one would switch its autocast
 
   /** The hero key / control-group digit currently HELD after its double-tap, whose
    *  camera-follow ends when it comes back up (see `holdFollow`). */
@@ -2234,7 +2289,7 @@ export class GameHud {
   }
 
   private onKey = (e: KeyboardEvent): void => {
-    if (this.root.hidden) return;
+    if (this.off) return;
     // A cinematic owns the keyboard too. The letterbox usually hides the console (so the line
     // above already caught it), but EnableUserControl(false) and ShowInterface(false) are
     // different natives — a transmission during ordinary play leaves the console up while the
@@ -2271,18 +2326,6 @@ export class GameHud {
     // preventDefault below let a held Tab tour every focusable control on the page.
     if (e.repeat) {
       if (e.key === "Tab") e.preventDefault();
-      return;
-    }
-    // The second tap of an autocast ability's hotkey switches its autocast, as a right click on
-    // the button does (data/hotkeys.ts isAutocastDoubleTap). Asked before everything else and off
-    // what the FIRST tap found, because an armed order leaves nothing on the card but Cancel. Any
-    // key in between, whatever it did, makes the next one a first tap again.
-    const first = this.autocastTap;
-    this.autocastTap = null;
-    if (isAutocastDoubleTap(first, e.code, this.isArmed(), performance.now())) {
-      e.preventDefault();
-      if (first.armed) this.driver.runCommand("cancel"); // take back the reticle the first tap put up
-      this.driver.runCommand(first.altId);
       return;
     }
     // Enter opens the chat entry line to the default audience, Shift+Enter to everyone and
@@ -2444,7 +2487,7 @@ export class GameHud {
       const slot = gridCommandSlot(e.code);
       if (slot < 0) return;
       const c = this.driver.commandCard().find((b) => b.row * 4 + b.col === slot && !b.disabled && !b.passive);
-      if (c) this.pressCard(c, e.code);
+      if (c) this.pressCard(c);
       return;
     }
     // Trigger the command whose hotkey matches the pressed key. A passive isn't a
@@ -2453,18 +2496,12 @@ export class GameHud {
     // either). One you merely can't afford DOES answer its key — and gets told why.
     const key = e.key.toUpperCase();
     const cmd = this.driver.commandCard().find((c) => c.hotkey === key && !c.disabled && !c.passive);
-    if (cmd) this.pressCard(cmd, e.code);
+    if (cmd) this.pressCard(cmd);
   };
 
-  /** Run a card button off its hotkey, and remember the press in case it is tapped twice. */
-  private pressCard(c: CommandButton, code: string): void {
+  /** Run a card button off its hotkey. */
+  private pressCard(c: CommandButton): void {
     this.driver.runCommand(c.id);
-    this.autocastTap = autocastTap(c, code, this.isArmed(), performance.now());
-  }
-
-  /** Is an order on the cursor, waiting for the click that aims it? */
-  private isArmed(): boolean {
-    return document.body.classList.contains("order-armed");
   }
 
   /** Reflect the armed order state on the body (crosshair cursor). */
@@ -2955,6 +2992,31 @@ export class GameHud {
   }
 
   /**
+   * The touch layer's minimap (ui/touchControls.ts): the world point under a finger on the map
+   * picture, or null when the finger is not on it. `clamped` takes a finger that STARTED on the
+   * minimap and has since slid off it to the nearest edge, as a held mouse drag is. A finger
+   * DRAGGED on the minimap only moves the view; a tap there is an ordinary click.
+   */
+  minimapWorldAt(clientX: number, clientY: number, clamped = false): [number, number] | null {
+    const view = this.minimapView;
+    if (!view || !view.isConnected || this.off) return null;
+    const rect = view.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    let u = (clientX - rect.left) / rect.width;
+    let v = (clientY - rect.top) / rect.height;
+    if (!clamped) {
+      if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+      // Only where the minimap is what the finger touches, not a dialog or button over it.
+      const top = document.elementsFromPoint(clientX, clientY).find((el) => el.id !== "gamepad-veil" && !el.classList.contains("gamepad-cursor"));
+      if (!top || !view.contains(top)) return null;
+    }
+    u = Math.max(0, Math.min(1, u));
+    v = Math.max(0, Math.min(1, v));
+    const [ox, oy, w, h] = this.driver.mapBounds();
+    return [ox + u * w, oy + (1 - v) * h];
+  }
+
+  /**
    * The gamepad's L3+R3 (issue #162): open the chat line at the default audience, as Enter does
    * and behind the same gates, or put an open one away UNSENT, as Escape does. Returns the field
    * when it opened it, so the pad can put its keyboard up over it — null otherwise.
@@ -2980,24 +3042,13 @@ export class GameHud {
     return this.questFx.element;
   }
 
-  /** Point plain Enter at a different audience — what the F12 dialog's OK commits. */
-  setChatTarget(target: ChatTarget): void {
-    this.chatDefault = target;
-  }
-
-  /** Who plain Enter currently talks to, so the F12 dialog can open showing it. */
-  chatTargetNow(): ChatTarget {
-    return this.defaultChatTarget();
-  }
-
   /**
    * Tab, while typing: switch the line between the two audiences everyone always has — the
    * game's own pair, "To All:" and "To Allies:". With no allies there is no second mode, so
    * Tab is nothing and the line stays where it is.
    *
-   * The switch STICKS: it is the mode you are now in, so the next Enter opens there too,
-   * exactly as if the F12 dialog had been used. What was typed is kept — you are changing
-   * who hears the sentence, not abandoning it.
+   * The switch STICKS: it is the mode you are now in, so the next Enter opens there too.
+   * What was typed is kept — you are changing who hears the sentence, not abandoning it.
    */
   private toggleChatTarget(): void {
     if (!this.driver.chatHasAllies()) return;
@@ -3792,8 +3843,14 @@ export class GameHud {
       // "you can't press this". Falls back to the live art for the icons that ship no twin.
       const art = h.dead ? (h.disabledIcon ?? h.icon) : h.icon;
       const url = this.art(art ? this.driver.blpUrl(art) : null);
-      s.btn.style.backgroundImage = url ? `url(${url})` : "";
-      s.slot.dataset.dead = h.dead ? "1" : "";
+      // Every frame, so only what CHANGED is written: an inline style is re-parsed on every
+      // assignment, and a data-URL `url(…)` is tens of kilobytes of string to parse.
+      if (s.lastArt !== url) {
+        s.lastArt = url;
+        s.btn.style.backgroundImage = url ? `url(${url})` : "";
+      }
+      const deadFlag = h.dead ? "1" : "";
+      if (s.slot.dataset.dead !== deadFlag) s.slot.dataset.dead = deadFlag;
       // Its bars are gone with it — the whole CONTAINER, not the two bars inside it. A corpse
       // has no health to report (a bar sitting at zero reads as a hero about to die rather
       // than one already dead), and the frame the bars sit in is painted, so hiding only its
@@ -3803,10 +3860,17 @@ export class GameHud {
       s.mana.hidden = h.dead || h.manaFrac < 0; // a hero with no pool shows no mana bar
       if (!h.dead) {
         const hpFrac = Math.max(0, Math.min(1, h.hpFrac));
-        s.hpFill.style.width = `${hpFrac * 100}%`;
-        // WC3 tints every status bar green→yellow→red by fraction, the hero bar's included.
-        s.hpFill.dataset.state = barState(hpFrac);
-        s.manaFill.style.width = `${Math.max(0, Math.min(1, h.manaFrac)) * 100}%`;
+        const manaFrac = Math.max(0, Math.min(1, h.manaFrac));
+        if (s.lastHp !== hpFrac) {
+          s.lastHp = hpFrac;
+          s.hpFill.style.width = `${hpFrac * 100}%`;
+          // WC3 tints every status bar green→yellow→red by fraction, the hero bar's included.
+          s.hpFill.dataset.state = barState(hpFrac);
+        }
+        if (s.lastMana !== manaFrac) {
+          s.lastMana = manaFrac;
+          s.manaFill.style.width = `${manaFrac * 100}%`;
+        }
       }
       // The revival countdown stands where the skill-point badge does — they cannot both be
       // true (a dead hero spends nothing), so one element says whichever is.
@@ -4555,7 +4619,7 @@ export class GameHud {
    *  place, for the gamepad's actions that have no key to go through `onKey` with. `talking` is
    *  the chat line's own question, and a stopped match is no bar to that one. */
   acceptsInput(talking = false): boolean {
-    if (this.root.hidden || !this.driver.controlEnabled()) return false;
+    if (this.off || !this.driver.controlEnabled()) return false;
     const body = document.body.classList;
     return !body.contains("game-menu-open") && (talking || !body.contains("game-paused")) && !anyModalOpen();
   }
@@ -4590,7 +4654,7 @@ export class GameHud {
 
   /** Start the selector over when the selection or the card page changes, and paint it. */
   private syncPadCard(): void {
-    const sel = gamepadPaired() && !this.root.hidden ? this.driver.selection() : null;
+    const sel = gamepadPaired() && !this.off ? this.driver.selection() : null;
     const page = sel ? this.driver.cardPage() : "";
     const key = sel ? `${sel.id}|${page}` : "";
     if (key !== this.padKey) {
@@ -4893,6 +4957,7 @@ export class GameHud {
         this.armorStat.level.textContent = "";
         this.armorStat.value.innerHTML = this.armorValueHtml(sel);
         this.renderStatus([]);
+        this.selStatus.hidden = true; // the mine's panel is Gold and Armor alone (the reference shot)
       } else if (sel.cargo.length > 0) {
         // A hold with somebody INSIDE: the cargo panel takes the place of the stat lines —
         // the name, then one gold pocket per seat with the passengers' icons and health in
@@ -5544,7 +5609,10 @@ export class GameHud {
    *  increased.") — in the same slab above the command card every other HUD tooltip uses, the
    *  title green for a positive buff and red for a negative one. */
   private renderStatus(buffs: HudSelection["buffs"]): void {
-    this.selStatus.hidden = buffs.length === 0;
+    // The line and its "Status:" lead stand whether or not anything is on it — an own unit,
+    // an ally's or an enemy's alike — as the real console's does (the developer's call off
+    // 1.30.4; it used to vanish with the last buff).
+    this.selStatus.hidden = false;
     for (let i = 0; i < this.selStatusSlots.length; i++) {
       const slot = this.selStatusSlots[i];
       const b = buffs[i];

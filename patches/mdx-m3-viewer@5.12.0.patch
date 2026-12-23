@@ -1,5 +1,5 @@
 diff --git a/dist/cjs/common/fetchdatatype.js b/dist/cjs/common/fetchdatatype.js
-index d297926391a6b92fd24a4ba75fbac43a68fa2f3f..9f5cdee607fbbdf83e73729ccdd0787e91ffe525 100644
+index 3a8324e..6d8898c 100644
 --- a/dist/cjs/common/fetchdatatype.js
 +++ b/dist/cjs/common/fetchdatatype.js
 @@ -13,6 +13,34 @@ exports.fetchDataType = void 0;
@@ -38,7 +38,7 @@ index d297926391a6b92fd24a4ba75fbac43a68fa2f3f..9f5cdee607fbbdf83e73729ccdd0787e
          // Promise wrapper for an image load.
          return new Promise((resolve) => {
 diff --git a/dist/cjs/parsers/blp/image.js b/dist/cjs/parsers/blp/image.js
-index d2d0663d7b9bf1b5cbfa617b4e0585a19dcfb234..22ba0f8fc89dc43fac59eb92123fd1a7266161a5 100644
+index fd7fc96..508cfe3 100644
 --- a/dist/cjs/parsers/blp/image.js
 +++ b/dist/cjs/parsers/blp/image.js
 @@ -64,7 +64,13 @@ class BlpImage {
@@ -57,10 +57,10 @@ index d2d0663d7b9bf1b5cbfa617b4e0585a19dcfb234..22ba0f8fc89dc43fac59eb92123fd1a7
              data.set(jpgHeader);
              data.set(uint8array.subarray(offset, offset + size), jpgHeader.length);
 diff --git a/dist/cjs/parsers/mdlx/animations.js b/dist/cjs/parsers/mdlx/animations.js
-index 5fdc3cae7bda6ca1da2c18a1c500368935a550ab..9e15b2a6b9ae2f92798796da5b037a46a18acd88 100644
+index 65e0a0c..84c52d5 100644
 --- a/dist/cjs/parsers/mdlx/animations.js
 +++ b/dist/cjs/parsers/mdlx/animations.js
-@@ -24,6 +24,29 @@ class Animation {
+@@ -24,6 +24,46 @@ class Animation {
          this.name = name;
          this.interpolationType = interpolationType;
          this.globalSequenceId = stream.readInt32();
@@ -70,27 +70,44 @@ index 5fdc3cae7bda6ca1da2c18a1c500368935a550ab..9e15b2a6b9ae2f92798796da5b037a46
 +        // little room for that; the numbers are the same, read the same way.
 +        const per = this.ow3Per;
 +        if (per) {
-+            const all = new this.ow3Typed(tracksCount * per * (interpolationType > 1 ? 3 : 1));
-+            let at = 0;
-+            const next = () => {
-+                const v = all.subarray(at, at + per);
-+                at += per;
-+                return per === 1 && this.ow3Typed === Uint32Array ? stream.readUint32Array(v) : stream.readFloat32Array(v);
-+            };
-+            for (let i = 0; i < tracksCount; i++) {
++            // …and not even a view per key any more: ~1.5 million view OBJECTS were still ~110 MB
++            // of a Mini RPG load. The track is kept FLAT — each key's value, then (with tangents)
++            // its in- and out-tangent — and read by offset (viewer/handlers/mdx/sd.js). `values`,
++            // `inTans` and `outTans` are still there for whoever asks, made on first ask.
++            const tans = interpolationType > 1;
++            const stride = per * (tans ? 3 : 1);
++            const all = new this.ow3Typed(tracksCount * stride);
++            const uint = per === 1 && this.ow3Typed === Uint32Array;
++            for (let i = 0, at = 0; i < tracksCount; i++, at += stride) {
 +                frames.push(stream.readInt32());
-+                values.push(next());
-+                if (interpolationType > 1) {
-+                    inTans.push(next());
-+                    outTans.push(next());
-+                }
++                const v = all.subarray(at, at + stride);
++                if (uint) stream.readUint32Array(v);
++                else stream.readFloat32Array(v);
 +            }
++            this.ow3Flat = { all, per, stride, tans };
++            const lazy = (name, offset) => {
++                Object.defineProperty(this, name, {
++                    configurable: true,
++                    enumerable: true,
++                    get: () => {
++                        const list = [];
++                        if (offset === 0 || tans) {
++                            for (let i = 0; i < tracksCount; i++) list.push(all.subarray(i * stride + offset, i * stride + offset + per));
++                        }
++                        Object.defineProperty(this, name, { value: list, writable: true, configurable: true, enumerable: true });
++                        return list;
++                    },
++                });
++            };
++            lazy('values', 0);
++            lazy('inTans', per);
++            lazy('outTans', 2 * per);
 +            return;
 +        }
          for (let i = 0; i < tracksCount; i++) {
              frames.push(stream.readInt32());
              values.push(this.readMdxValue(stream));
-@@ -162,6 +185,8 @@ class UintAnimation extends Animation {
+@@ -162,6 +202,8 @@ class UintAnimation extends Animation {
      }
  }
  exports.UintAnimation = UintAnimation;
@@ -99,7 +116,7 @@ index 5fdc3cae7bda6ca1da2c18a1c500368935a550ab..9e15b2a6b9ae2f92798796da5b037a46
  /**
   * A float animation
   */
-@@ -180,6 +205,8 @@ class FloatAnimation extends Animation {
+@@ -180,6 +222,8 @@ class FloatAnimation extends Animation {
      }
  }
  exports.FloatAnimation = FloatAnimation;
@@ -108,7 +125,7 @@ index 5fdc3cae7bda6ca1da2c18a1c500368935a550ab..9e15b2a6b9ae2f92798796da5b037a46
  /**
   * A vector 3 animation.
   */
-@@ -198,6 +225,8 @@ class Vector3Animation extends Animation {
+@@ -198,6 +242,8 @@ class Vector3Animation extends Animation {
      }
  }
  exports.Vector3Animation = Vector3Animation;
@@ -117,7 +134,7 @@ index 5fdc3cae7bda6ca1da2c18a1c500368935a550ab..9e15b2a6b9ae2f92798796da5b037a46
  /**
   * A vector 4 animation.
   */
-@@ -216,4 +245,6 @@ class Vector4Animation extends Animation {
+@@ -216,4 +262,6 @@ class Vector4Animation extends Animation {
      }
  }
  exports.Vector4Animation = Vector4Animation;
@@ -125,8 +142,37 @@ index 5fdc3cae7bda6ca1da2c18a1c500368935a550ab..9e15b2a6b9ae2f92798796da5b037a46
 +Vector4Animation.prototype.ow3Typed = Float32Array;
  //# sourceMappingURL=animations.js.map
 \ No newline at end of file
+diff --git a/dist/cjs/parsers/mdlx/collisionshape.js b/dist/cjs/parsers/mdlx/collisionshape.js
+index 7c9fc07..1eea586 100644
+--- a/dist/cjs/parsers/mdlx/collisionshape.js
++++ b/dist/cjs/parsers/mdlx/collisionshape.js
+@@ -11,9 +11,23 @@ class CollisionShape extends genericobject_1.default {
+         this.vertices = [new Float32Array(3), new Float32Array(3)];
+         this.boundsRadius = 0;
+     }
+-    readMdx(stream) {
++    readMdx(stream, version, end = Infinity) {
+         super.readMdx(stream);
+         this.type = stream.readUint32();
++        // OpenWar3: a shape whose vertices do not fit before the end of its chunk (or of the
++        // file). Two models a custom campaign ships ("TROLL CAMPAIGN"'s `GlowFog.mdx` and
++        // `Ashenvale Water.mdx`, a "Plane_Col" Cylinder with 8 bytes where 28 belong) threw
++        // here and took the whole model with them, so seven of its doodad types never drew. The
++        // shape is kept — it is a NODE, and every node index after it counts on it — as a
++        // Plane, which no click ray tests (render/modelCollision.ts), and the rest is skipped.
++        const want = (this.type === 2 /* Sphere */ ? 12 : 24) + (this.type === 2 || this.type === 3 ? 4 : 0);
++        const stop = Math.min(end, stream.byteLength);
++        if (stream.index + want > stop) {
++            this.type = 1 /* Plane */;
++            this.ow3Truncated = true;
++            stream.index = stop;
++            return;
++        }
+         stream.readFloat32Array(this.vertices[0]);
+         if (this.type !== 2 /* Sphere */) {
+             stream.readFloat32Array(this.vertices[1]);
 diff --git a/dist/cjs/parsers/mdlx/layer.js b/dist/cjs/parsers/mdlx/layer.js
-index d07292868762f5a81d77a61690008f04524a1d61..aeb4dfe2d054586ea3eba4eaff0405b5514162ac 100644
+index f9e7f86..6b1484d 100644
 --- a/dist/cjs/parsers/mdlx/layer.js
 +++ b/dist/cjs/parsers/mdlx/layer.js
 @@ -1,6 +1,7 @@
@@ -173,7 +219,7 @@ index d07292868762f5a81d77a61690008f04524a1d61..aeb4dfe2d054586ea3eba4eaff0405b5
      }
      writeMdx(stream, version) {
 diff --git a/dist/cjs/parsers/mdlx/material.js b/dist/cjs/parsers/mdlx/material.js
-index 4c60acb1e675140e5fe8f62c28730d6ca78fe308..643582d70a94898a80ba577cb5fcea10a7546547 100644
+index e2dd713..2386ab1 100644
 --- a/dist/cjs/parsers/mdlx/material.js
 +++ b/dist/cjs/parsers/mdlx/material.js
 @@ -18,7 +18,11 @@ class Material {
@@ -189,8 +235,23 @@ index 4c60acb1e675140e5fe8f62c28730d6ca78fe308..643582d70a94898a80ba577cb5fcea10
              this.shader = stream.read(80);
          }
          stream.skip(4); // LAYS
+diff --git a/dist/cjs/parsers/mdlx/model.js b/dist/cjs/parsers/mdlx/model.js
+index be04d9a..dc56d53 100644
+--- a/dist/cjs/parsers/mdlx/model.js
++++ b/dist/cjs/parsers/mdlx/model.js
+@@ -214,7 +214,9 @@ class Model {
+         const end = stream.index + size;
+         while (stream.index < end) {
+             const object = new constructor();
+-            object.readMdx(stream, this.version);
++            // OpenWar3: the chunk's end goes in too, for the one reader that has to know it
++            // (CollisionShape — a shape cut short at the end of its chunk).
++            object.readMdx(stream, this.version, end);
+             out.push(object);
+         }
+     }
 diff --git a/dist/cjs/parsers/mpq/adpcm.js b/dist/cjs/parsers/mpq/adpcm.js
-index d13581a3ee87eb8634770b36d175ee6bee2ba52d..e5760eaac54d38446059a0751b6b7716b9230474 100644
+index 819b545..401e55a 100644
 --- a/dist/cjs/parsers/mpq/adpcm.js
 +++ b/dist/cjs/parsers/mpq/adpcm.js
 @@ -73,7 +73,10 @@ function DecompressADPCM(pvInBuffer, ChannelCount) {
@@ -206,7 +267,7 @@ index d13581a3ee87eb8634770b36d175ee6bee2ba52d..e5760eaac54d38446059a0751b6b7716
      let ChannelIndex;
      is.readUint8();
 diff --git a/dist/cjs/parsers/mpq/archive.js b/dist/cjs/parsers/mpq/archive.js
-index 93cec204836b85addf0c8c2fdf36ddc9f9f6a1b3..6ed8446a110c8320dc7640ce76f6ecd26d7258f5 100644
+index 47e2551..75efb23 100644
 --- a/dist/cjs/parsers/mpq/archive.js
 +++ b/dist/cjs/parsers/mpq/archive.js
 @@ -12,6 +12,8 @@ const isarchive_1 = require("./isarchive");
@@ -430,7 +491,7 @@ index 93cec204836b85addf0c8c2fdf36ddc9f9f6a1b3..6ed8446a110c8320dc7640ce76f6ecd2
          return null;
      }
 diff --git a/dist/cjs/parsers/mpq/blocktable.js b/dist/cjs/parsers/mpq/blocktable.js
-index 9b6fe73b604e829957f3bd8b8a077df7fa0129d2..aaafdc6de607cdfa638823e0523edc6278b13b46 100644
+index fd8e89f..1352fc9 100644
 --- a/dist/cjs/parsers/mpq/blocktable.js
 +++ b/dist/cjs/parsers/mpq/blocktable.js
 @@ -24,15 +24,17 @@ class BlockTable {
@@ -459,7 +520,7 @@ index 9b6fe73b604e829957f3bd8b8a077df7fa0129d2..aaafdc6de607cdfa638823e0523edc62
      }
 diff --git a/dist/cjs/parsers/mpq/bzip2.js b/dist/cjs/parsers/mpq/bzip2.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..b60a31635e3857141c0d4e3d4419c07c4d044063
+index 0000000..cc5d07e
 --- /dev/null
 +++ b/dist/cjs/parsers/mpq/bzip2.js
 @@ -0,0 +1,215 @@
@@ -679,7 +740,7 @@ index 0000000000000000000000000000000000000000..b60a31635e3857141c0d4e3d4419c07c
 +    return Uint8Array.from(out);
 +}
 diff --git a/dist/cjs/parsers/mpq/file.js b/dist/cjs/parsers/mpq/file.js
-index dcbbcc4defe56068d1b658b18e89301136211586..783d88a89d88f47707bb3d577c7fd30b8b2f0ca3 100644
+index 89dd778..e26e67f 100644
 --- a/dist/cjs/parsers/mpq/file.js
 +++ b/dist/cjs/parsers/mpq/file.js
 @@ -3,8 +3,12 @@ Object.defineProperty(exports, "__esModule", { value: true });
@@ -799,7 +860,7 @@ index dcbbcc4defe56068d1b658b18e89301136211586..783d88a89d88f47707bb3d577c7fd30b
      }
      /**
 diff --git a/dist/cjs/parsers/mpq/hashtable.js b/dist/cjs/parsers/mpq/hashtable.js
-index f7b6c64d1071152a3bc33c206e7bede0bef2a0e8..7e16294b32f22fe6055e48905f674a8a22c8e3bb 100644
+index d5ae4d3..70086d1 100644
 --- a/dist/cjs/parsers/mpq/hashtable.js
 +++ b/dist/cjs/parsers/mpq/hashtable.js
 @@ -45,18 +45,41 @@ class MpqHashTable {
@@ -852,7 +913,7 @@ index f7b6c64d1071152a3bc33c206e7bede0bef2a0e8..7e16294b32f22fe6055e48905f674a8a
          let offset = 0;
 diff --git a/dist/cjs/parsers/mpq/huffman.js b/dist/cjs/parsers/mpq/huffman.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..083b467106e28ad62dea2290fadf9f9f16d6f0ac
+index 0000000..c22b086
 --- /dev/null
 +++ b/dist/cjs/parsers/mpq/huffman.js
 @@ -0,0 +1,209 @@
@@ -1066,7 +1127,7 @@ index 0000000000000000000000000000000000000000..083b467106e28ad62dea2290fadf9f9f
 +module.exports = decompressHuffman;
 +module.exports.default = decompressHuffman;
 diff --git a/dist/cjs/parsers/mpq/isarchive.js b/dist/cjs/parsers/mpq/isarchive.js
-index 1502034395a3d771f96bf677bf635f48c6e467c8..3de4703e1d2ce5e8fe7b372b8d6ca2cd63c06b76 100644
+index fbd43cb..5c9fc3d 100644
 --- a/dist/cjs/parsers/mpq/isarchive.js
 +++ b/dist/cjs/parsers/mpq/isarchive.js
 @@ -11,7 +11,25 @@ function searchHeader(bytes) {
@@ -1097,7 +1158,7 @@ index 1502034395a3d771f96bf677bf635f48c6e467c8..3de4703e1d2ce5e8fe7b372b8d6ca2cd
      }
      return offset;
 diff --git a/dist/cjs/parsers/w3x/doo/doodad.js b/dist/cjs/parsers/w3x/doo/doodad.js
-index 7435b6be55735aa60518d539478035c52967c4d0..9ffb7ca442ca5ccc23f726d221006f6b83d4fa9e 100644
+index 2824e03..60dd608 100644
 --- a/dist/cjs/parsers/w3x/doo/doodad.js
 +++ b/dist/cjs/parsers/w3x/doo/doodad.js
 @@ -31,6 +31,17 @@ class Doodad {
@@ -1146,7 +1207,7 @@ index 7435b6be55735aa60518d539478035c52967c4d0..9ffb7ca442ca5ccc23f726d221006f6b
      save(stream, version, buildVersion) {
          stream.writeBinary(this.id);
 diff --git a/dist/cjs/parsers/w3x/map.js b/dist/cjs/parsers/w3x/map.js
-index 7fca6643eb47c6b44076ab9391eaaff2075b3857..7647d576ec1558edd81189c436666d837c9c7b22 100644
+index 2e42946..c5c6f58 100644
 --- a/dist/cjs/parsers/w3x/map.js
 +++ b/dist/cjs/parsers/w3x/map.js
 @@ -274,6 +274,21 @@ class War3Map {
@@ -1172,7 +1233,7 @@ index 7fca6643eb47c6b44076ab9391eaaff2075b3857..7647d576ec1558edd81189c436666d83
          return modifications;
      }
 diff --git a/dist/cjs/parsers/w3x/unitsdoo/unit.js b/dist/cjs/parsers/w3x/unitsdoo/unit.js
-index 8b049b2b27c462759682cd19bbe19983b47cf2fd..fe4690d21241eb3fc2aac12b8db22fb37c6a60a0 100644
+index ea3d659..31f62f4 100644
 --- a/dist/cjs/parsers/w3x/unitsdoo/unit.js
 +++ b/dist/cjs/parsers/w3x/unitsdoo/unit.js
 @@ -64,6 +64,17 @@ class Unit {
@@ -1209,7 +1270,7 @@ index 8b049b2b27c462759682cd19bbe19983b47cf2fd..fe4690d21241eb3fc2aac12b8db22fb3
      save(stream, version, subversion, buildVersion) {
          stream.writeBinary(this.id);
 diff --git a/dist/cjs/parsers/w3x/w3d/file.d.ts b/dist/cjs/parsers/w3x/w3d/file.d.ts
-index 5df6ca07a241fd569dbb42a9d7a7c3e42495e4ef..08e499edc59573c8d2a2652aa4590da775202d34 100644
+index c210e02..5270918 100644
 --- a/dist/cjs/parsers/w3x/w3d/file.d.ts
 +++ b/dist/cjs/parsers/w3x/w3d/file.d.ts
 @@ -9,6 +9,8 @@ export default class War3MapW3d {
@@ -1222,7 +1283,7 @@ index 5df6ca07a241fd569dbb42a9d7a7c3e42495e4ef..08e499edc59573c8d2a2652aa4590da7
      save(): Uint8Array;
      getByteLength(): number;
 diff --git a/dist/cjs/parsers/w3x/w3d/file.js b/dist/cjs/parsers/w3x/w3d/file.js
-index 09bb823c881abfd614e685031addc29fe229c98b..276d18c22305fb19eb65a0e7a5a0132cfc85b3cb 100644
+index 5c2629b..4daede1 100644
 --- a/dist/cjs/parsers/w3x/w3d/file.js
 +++ b/dist/cjs/parsers/w3x/w3d/file.js
 @@ -12,6 +12,8 @@ class War3MapW3d {
@@ -1287,7 +1348,7 @@ index 09bb823c881abfd614e685031addc29fe229c98b..276d18c22305fb19eb65a0e7a5a0132c
  }
  exports.default = War3MapW3d;
 diff --git a/dist/cjs/parsers/w3x/w3e/corner.js b/dist/cjs/parsers/w3x/w3e/corner.js
-index 973d272df1e8bd4e90c26f71be04d7aa35a5b47a..4957509b8e3b176559d946f20f99c19b942edeaf 100644
+index 22bc469..727475b 100644
 --- a/dist/cjs/parsers/w3x/w3e/corner.js
 +++ b/dist/cjs/parsers/w3x/w3e/corner.js
 @@ -18,17 +18,36 @@ class Corner {
@@ -1356,7 +1417,7 @@ index 973d272df1e8bd4e90c26f71be04d7aa35a5b47a..4957509b8e3b176559d946f20f99c19b
          stream.writeUint8((this.cliffTexture << 4) + this.layerHeight);
      }
 diff --git a/dist/cjs/parsers/w3x/w3e/file.js b/dist/cjs/parsers/w3x/w3e/file.js
-index 15e7eeee587669a6516523341a8fd29bd3c20171..fe328d3fbe9390b9d98afa0cb4227c22bce93a82 100644
+index 49ce36b..e14cd5a 100644
 --- a/dist/cjs/parsers/w3x/w3e/file.js
 +++ b/dist/cjs/parsers/w3x/w3e/file.js
 @@ -36,7 +36,7 @@ class War3MapW3e {
@@ -1386,7 +1447,7 @@ index 15e7eeee587669a6516523341a8fd29bd3c20171..fe328d3fbe9390b9d98afa0cb4227c22
  }
  exports.default = War3MapW3e;
 diff --git a/dist/cjs/parsers/w3x/w3i/file.js b/dist/cjs/parsers/w3x/w3i/file.js
-index 1eb0be04d0b541a7abfcb6499f7c832f1cba60d1..4b871e52bcd9e9810a4c762775a72d7aae47a2ea 100644
+index be984fa..ce2dd6c 100644
 --- a/dist/cjs/parsers/w3x/w3i/file.js
 +++ b/dist/cjs/parsers/w3x/w3i/file.js
 @@ -53,6 +53,10 @@ class War3MapW3i {
@@ -1491,7 +1552,7 @@ index 1eb0be04d0b541a7abfcb6499f7c832f1cba60d1..4b871e52bcd9e9810a4c762775a72d7a
      }
      /**
 diff --git a/dist/cjs/parsers/w3x/w3i/player.js b/dist/cjs/parsers/w3x/w3i/player.js
-index 165b064e8b0b9b3973457b224621abf6af5f4f7b..3fcbf63d7d5427bb101533a0b1d1f1c4307bcc4a 100644
+index f18dd64..c2335a4 100644
 --- a/dist/cjs/parsers/w3x/w3i/player.js
 +++ b/dist/cjs/parsers/w3x/w3i/player.js
 @@ -20,6 +20,11 @@ class Player {
@@ -1507,7 +1568,7 @@ index 165b064e8b0b9b3973457b224621abf6af5f4f7b..3fcbf63d7d5427bb101533a0b1d1f1c4
          this.name = stream.readNull();
          stream.readFloat32Array(this.startLocation);
 diff --git a/dist/cjs/parsers/w3x/w3u/file.js b/dist/cjs/parsers/w3x/w3u/file.js
-index 733ddc1445d46319a1d5c058814005fa3a65b856..1acab5fc85627b3f93f89946953a17eb0d725408 100644
+index 6b5a2a2..3670d32 100644
 --- a/dist/cjs/parsers/w3x/w3u/file.js
 +++ b/dist/cjs/parsers/w3x/w3u/file.js
 @@ -22,18 +22,19 @@ class War3MapW3u {
@@ -1536,7 +1597,7 @@ index 733ddc1445d46319a1d5c058814005fa3a65b856..1acab5fc85627b3f93f89946953a17eb
  }
  exports.default = War3MapW3u;
 diff --git a/dist/cjs/parsers/w3x/w3u/modificationtable.js b/dist/cjs/parsers/w3x/w3u/modificationtable.js
-index 338ca70c9645392b486fcf2f95cd56f678485789..6fd437e2393a2ded8c309e692301aa09730cdfaa 100644
+index 509893d..c74cad0 100644
 --- a/dist/cjs/parsers/w3x/w3u/modificationtable.js
 +++ b/dist/cjs/parsers/w3x/w3u/modificationtable.js
 @@ -8,23 +8,23 @@ class ModificationTable {
@@ -1570,7 +1631,7 @@ index 338ca70c9645392b486fcf2f95cd56f678485789..6fd437e2393a2ded8c309e692301aa09
          return size;
      }
 diff --git a/dist/cjs/parsers/w3x/w3u/modifiedobject.js b/dist/cjs/parsers/w3x/w3u/modifiedobject.js
-index 31b87a71a874a8f0475a065e8266b7406d542174..24ac2edfba41c9b200668b9e536686b5c79f704a 100644
+index b602f3b..7151bcd 100644
 --- a/dist/cjs/parsers/w3x/w3u/modifiedobject.js
 +++ b/dist/cjs/parsers/w3x/w3u/modifiedobject.js
 @@ -9,17 +9,33 @@ class ModifiedObject {
@@ -1636,18 +1697,28 @@ index 31b87a71a874a8f0475a065e8266b7406d542174..24ac2edfba41c9b200668b9e536686b5
              size += modification.getByteLength(useOptionalInts);
          }
 diff --git a/dist/cjs/viewer/gl/gl.js b/dist/cjs/viewer/gl/gl.js
-index 5138deafc531a034b82ce4daa4106ad2c2d3657d..afce5a42da919eef6c5f43f5b4c0bcd7c2640686 100644
+index 6d2719f..341dbc8 100644
 --- a/dist/cjs/viewer/gl/gl.js
 +++ b/dist/cjs/viewer/gl/gl.js
-@@ -94,6 +94,7 @@ class WebGL {
+@@ -92,8 +92,17 @@ class WebGL {
+      */
+     useShader(shader) {
          if (shader && shader !== this.currentShader) {
++            // OpenWar3: the particle program leaves its per-instance divisors set for as long as
++            // it stays current (mdx/emittergroup.js, a RUN) — they are put back before anybody
++            // else draws with those attribute locations.
++            if (this.ow3OnLeave) {
++                const leave = this.ow3OnLeave;
++                this.ow3OnLeave = null;
++                leave();
++            }
              let oldAttribs = 0;
              const newAttribs = shader.attribsCount;
 +            const previous = this.currentShader;
              if (this.currentShader) {
                  oldAttribs = this.currentShader.attribsCount;
              }
-@@ -105,6 +106,25 @@ class WebGL {
+@@ -105,6 +114,25 @@ class WebGL {
                  this.disableVertexAttribs(newAttribs, oldAttribs);
              }
              this.currentShader = shader;
@@ -1674,7 +1745,7 @@ index 5138deafc531a034b82ce4daa4106ad2c2d3657d..afce5a42da919eef6c5f43f5b4c0bcd7
      }
      /**
 diff --git a/dist/cjs/viewer/grid.js b/dist/cjs/viewer/grid.js
-index 4c0ce3c4c8e52d111c4e886c04d1683346f22649..116f67aacb69e987307b6badca50f2883bdb7c61 100644
+index f8f11b1..d893566 100644
 --- a/dist/cjs/viewer/grid.js
 +++ b/dist/cjs/viewer/grid.js
 @@ -7,8 +7,15 @@ const cell_1 = require("./cell");
@@ -1696,7 +1767,7 @@ index 4c0ce3c4c8e52d111c4e886c04d1683346f22649..116f67aacb69e987307b6badca50f288
          this.y = y;
          this.width = width;
 diff --git a/dist/cjs/viewer/handlers/blp/texture.js b/dist/cjs/viewer/handlers/blp/texture.js
-index 2aa708d44cedafb61f0c33733181be7d0ad0549d..872f3d862d79311d4ccd873aa3b022b4c21e9fc9 100644
+index 26347d6..475cd39 100644
 --- a/dist/cjs/viewer/handlers/blp/texture.js
 +++ b/dist/cjs/viewer/handlers/blp/texture.js
 @@ -29,28 +29,93 @@ class BlpTexture extends texture_1.default {
@@ -1798,7 +1869,7 @@ index 2aa708d44cedafb61f0c33733181be7d0ad0549d..872f3d862d79311d4ccd873aa3b022b4
      }
  }
 diff --git a/dist/cjs/viewer/handlers/dds/texture.js b/dist/cjs/viewer/handlers/dds/texture.js
-index 6e2f6715265e50b1db92bd7d837473efb1d2d97f..f3486d7c91ecc47f68400ce1c0f7056b762aed07 100644
+index 308d927..2b02830 100644
 --- a/dist/cjs/viewer/handlers/dds/texture.js
 +++ b/dist/cjs/viewer/handlers/dds/texture.js
 @@ -22,7 +22,11 @@ class DdsTexture extends texture_1.default {
@@ -1815,7 +1886,7 @@ index 6e2f6715265e50b1db92bd7d837473efb1d2d97f..f3486d7c91ecc47f68400ce1c0f7056b
                  internalFormat = compressedTextures.COMPRESSED_RGB_S3TC_DXT1_EXT;
              }
 diff --git a/dist/cjs/viewer/handlers/mdx/attachmentinstance.js b/dist/cjs/viewer/handlers/mdx/attachmentinstance.js
-index 34bce10d37aaea9f54de44385628a2639279daee..c5b331a148b3da5a9d041853eb9c4dd5a19618f1 100644
+index f888fee..674005e 100644
 --- a/dist/cjs/viewer/handlers/mdx/attachmentinstance.js
 +++ b/dist/cjs/viewer/handlers/mdx/attachmentinstance.js
 @@ -16,6 +16,9 @@ class AttachmentInstance {
@@ -1895,7 +1966,7 @@ index 34bce10d37aaea9f54de44385628a2639279daee..c5b331a148b3da5a9d041853eb9c4dd5
  //# sourceMappingURL=attachmentinstance.js.map
 \ No newline at end of file
 diff --git a/dist/cjs/viewer/handlers/mdx/batchgroup.js b/dist/cjs/viewer/handlers/mdx/batchgroup.js
-index e1a5eca7c01a620ad4145e20f322c030ddd40f43..8ac75c8a2863f7691b7b35d3529187307a647f2a 100644
+index 7fe06bd..73f8faf 100644
 --- a/dist/cjs/viewer/handlers/mdx/batchgroup.js
 +++ b/dist/cjs/viewer/handlers/mdx/batchgroup.js
 @@ -2,6 +2,73 @@
@@ -1981,7 +2052,7 @@ index e1a5eca7c01a620ad4145e20f322c030ddd40f43..8ac75c8a2863f7691b7b35d352918730
          const scene = instance.scene;
          const camera = scene.camera;
          const textureOverrides = instance.textureOverrides;
-@@ -31,11 +98,137 @@ class BatchGroup {
+@@ -31,11 +98,142 @@ class BatchGroup {
          const shader = handler_1.default.getBatchShader(viewer, skinningType, isHd);
          shader.use();
          const uniforms = shader.uniforms;
@@ -2106,7 +2177,12 @@ index e1a5eca7c01a620ad4145e20f322c030ddd40f43..8ac75c8a2863f7691b7b35d352918730
 +            ow3BindInstances(viewer, ext, shader, ow3List);
 +        }
 +        else if (uniforms['u_instance']) {
-+            gl.uniformMatrix4fv(uniforms['u_instance'], false, instance.ow3LocalPose === true ? instance.worldMatrix : OW3_IDENTITY);
++            // …and a model with NO BONES at all is never skinned (`u_hasBones` 0, below), so its
++            // vertices reach the shader in model space and this matrix is the only thing that can
++            // put them where the instance stands. Sent the identity, such a model was drawn at the
++            // MAP'S ORIGIN — Warcraft: the Beginning's KarazhanBrazier.mdx, a 136-vertex pedestal with
++            // no bones, vanished from its own spot and blinked in at (0,0) as the camera passed.
++            gl.uniformMatrix4fv(uniforms['u_instance'], false, instance.ow3LocalPose === true || !boneTexture ? instance.worldMatrix : OW3_IDENTITY);
 +        }
          // Instances of models with no bones don't have a bone texture.
          if (boneTexture) {
@@ -2120,7 +2196,7 @@ index e1a5eca7c01a620ad4145e20f322c030ddd40f43..8ac75c8a2863f7691b7b35d352918730
              gl.uniform1f(uniforms['u_hasBones'], 1);
              gl.uniform1i(uniforms['u_boneMap'], 15);
              gl.uniform1f(uniforms['u_vectorSize'], 1 / boneTexture.width);
-@@ -44,24 +237,14 @@ class BatchGroup {
+@@ -44,24 +242,14 @@ class BatchGroup {
          else {
              gl.uniform1f(uniforms['u_hasBones'], 0);
          }
@@ -2147,7 +2223,7 @@ index e1a5eca7c01a620ad4145e20f322c030ddd40f43..8ac75c8a2863f7691b7b35d352918730
              for (const index of this.objects) {
                  const batch = batches[index];
                  const geoset = batch.geoset;
-@@ -115,6 +298,19 @@ class BatchGroup {
+@@ -115,6 +303,19 @@ class BatchGroup {
              const uvAnims = instance.uvAnims;
              gl.uniform4fv(uniforms['u_vertexColor'], instance.vertexColor);
              gl.uniform1i(uniforms['u_texture'], 0);
@@ -2167,7 +2243,7 @@ index e1a5eca7c01a620ad4145e20f322c030ddd40f43..8ac75c8a2863f7691b7b35d352918730
              for (const object of this.objects) {
                  const batch = batches[object];
                  const geoset = batch.geoset;
-@@ -123,6 +319,10 @@ class BatchGroup {
+@@ -123,6 +324,10 @@ class BatchGroup {
                  const layerIndex = layer.index;
                  const geosetColor = geosetColors[geosetIndex];
                  const layerAlpha = layerAlphas[layerIndex];
@@ -2178,7 +2254,7 @@ index e1a5eca7c01a620ad4145e20f322c030ddd40f43..8ac75c8a2863f7691b7b35d352918730
                  if (geosetColor[3] > 0.01 && layerAlpha > 0.01) {
                      const textureIndex = layerTextures[layerIndex];
                      const layerTexture = textures[textureIndex];
-@@ -133,7 +333,7 @@ class BatchGroup {
+@@ -133,7 +338,7 @@ class BatchGroup {
                      gl.uniform2f(uniforms['u_uvTrans'], uvAnim[0], uvAnim[1]);
                      gl.uniform2f(uniforms['u_uvRot'], uvAnim[2], uvAnim[3]);
                      gl.uniform1f(uniforms['u_uvScale'], uvAnim[4]);
@@ -2187,7 +2263,7 @@ index e1a5eca7c01a620ad4145e20f322c030ddd40f43..8ac75c8a2863f7691b7b35d352918730
                      let texture = textureOverrides.get(textureIndex);
                      if (!texture) {
                          const replaceable = layerTexture.replaceableId;
-@@ -158,9 +358,17 @@ class BatchGroup {
+@@ -158,9 +363,17 @@ class BatchGroup {
                      else {
                          geoset.bind(shader, layer.coordId);
                      }
@@ -2206,15 +2282,217 @@ index e1a5eca7c01a620ad4145e20f322c030ddd40f43..8ac75c8a2863f7691b7b35d352918730
          }
      }
  }
+diff --git a/dist/cjs/viewer/handlers/mdx/emittergroup.js b/dist/cjs/viewer/handlers/mdx/emittergroup.js
+index b87c2cd..3ca6d4c 100644
+--- a/dist/cjs/viewer/handlers/mdx/emittergroup.js
++++ b/dist/cjs/viewer/handlers/mdx/emittergroup.js
+@@ -1,6 +1,67 @@
+ "use strict";
+ Object.defineProperty(exports, "__esModule", { value: true });
+ const geometryemitterfuncs_1 = require("./geometryemitterfuncs");
++/**
++ * OpenWar3: the particle program set up for a RUN (see below), or left as it is if this scene's
++ * run is still current. Shared by EmitterGroup.render and the scene's batches
++ * (Scene.renderTranslucent), which draw inside the same run.
++ */
++function ow3BeginRun(viewer, scene) {
++    const gl = viewer.gl;
++    const webgl = viewer.webgl;
++    const instancedArrays = webgl.extensions['ANGLE_instanced_arrays'];
++    const mdxCache = viewer.sharedCache.get('mdx');
++    const shader = mdxCache.particlesShader;
++    const attribs = shader.attribs;
++    gl.depthMask(false);
++    gl.enable(gl.BLEND);
++    gl.disable(gl.CULL_FACE);
++    gl.enable(gl.DEPTH_TEST);
++    // OpenWar3: a RUN. The stock group set the particle program up from nothing for every
++    // instance — the program, the camera matrix, the quad buffer and seventeen attribute
++    // divisors, the last eight of them put back to 0 on the way out — and a coast's worth of
++    // foam is dozens of instances drawn back to back with nothing else in between. So the
++    // set-up is done once and LEFT in place while the particle program stays current; the
++    // divisors are put back when another program is taken (`ow3OnLeave`, WebGL.useShader)
++    // or when the scene's translucent pass ends (Scene.renderTranslucent), which is also
++    // where the overlays that call `gl.useProgram` themselves begin. A run is one scene's:
++    // a portrait or another scene drawn in between starts its own.
++    let run = viewer.ow3EmRun;
++    if (!run || run.scene !== scene || webgl.currentShader !== shader) {
++        if (webgl.ow3OnLeave) {
++            const leave = webgl.ow3OnLeave;
++            webgl.ow3OnLeave = null;
++            leave();
++        }
++        shader.use();
++        (0, geometryemitterfuncs_1.ow3Ufv)(gl, shader, 'u_VP', scene.camera.viewProjectionMatrix, 16);
++        (0, geometryemitterfuncs_1.ow3U1i)(gl, shader, 'u_texture', 0);
++        instancedArrays.vertexAttribDivisorANGLE(attribs['a_position'], 0);
++        gl.bindBuffer(gl.ARRAY_BUFFER, mdxCache.rectBuffer);
++        gl.vertexAttribPointer(attribs['a_position'], 1, gl.UNSIGNED_BYTE, false, 0, 0);
++        instancedArrays.vertexAttribDivisorANGLE(attribs['a_p0'], 1);
++        instancedArrays.vertexAttribDivisorANGLE(attribs['a_p1'], 1);
++        instancedArrays.vertexAttribDivisorANGLE(attribs['a_p2'], 1);
++        instancedArrays.vertexAttribDivisorANGLE(attribs['a_p3'], 1);
++        instancedArrays.vertexAttribDivisorANGLE(attribs['a_health'], 1);
++        instancedArrays.vertexAttribDivisorANGLE(attribs['a_color'], 1);
++        instancedArrays.vertexAttribDivisorANGLE(attribs['a_tail'], 1);
++        instancedArrays.vertexAttribDivisorANGLE(attribs['a_leftRightTop'], 1);
++        run = viewer.ow3EmRun = { scene, texture: null, wrapS: 0, wrapT: 0, pointed: false, blendSrc: -1, blendDst: -1 };
++        webgl.ow3OnLeave = () => {
++            instancedArrays.vertexAttribDivisorANGLE(attribs['a_leftRightTop'], 0);
++            instancedArrays.vertexAttribDivisorANGLE(attribs['a_tail'], 0);
++            instancedArrays.vertexAttribDivisorANGLE(attribs['a_color'], 0);
++            instancedArrays.vertexAttribDivisorANGLE(attribs['a_health'], 0);
++            instancedArrays.vertexAttribDivisorANGLE(attribs['a_p3'], 0);
++            instancedArrays.vertexAttribDivisorANGLE(attribs['a_p2'], 0);
++            instancedArrays.vertexAttribDivisorANGLE(attribs['a_p1'], 0);
++            instancedArrays.vertexAttribDivisorANGLE(attribs['a_p0'], 0);
++            viewer.ow3EmRun = null;
++        };
++    }
++}
++exports.ow3BeginRun = ow3BeginRun;
+ /**
+  * A group of emitters that are going to be rendered together.
+  */
+@@ -15,41 +76,64 @@ class EmitterGroup {
+         const model = instance.model;
+         const viewer = model.viewer;
+         const gl = viewer.gl;
+-        const instancedArrays = viewer.webgl.extensions['ANGLE_instanced_arrays'];
++        const webgl = viewer.webgl;
++        const instancedArrays = webgl.extensions['ANGLE_instanced_arrays'];
+         const mdxCache = viewer.sharedCache.get('mdx');
+         const shader = mdxCache.particlesShader;
+-        const uniforms = shader.uniforms;
+         const attribs = shader.attribs;
+-        const rectBuffer = mdxCache.rectBuffer;
+-        gl.depthMask(false);
+-        gl.enable(gl.BLEND);
+-        gl.disable(gl.CULL_FACE);
+-        gl.enable(gl.DEPTH_TEST);
+-        shader.use();
+-        gl.uniformMatrix4fv(uniforms['u_VP'], false, scene.camera.viewProjectionMatrix);
+-        gl.uniform1i(uniforms['u_texture'], 0);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_position'], 0);
+-        gl.bindBuffer(gl.ARRAY_BUFFER, rectBuffer);
+-        gl.vertexAttribPointer(attribs['a_position'], 1, gl.UNSIGNED_BYTE, false, 0, 0);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_p0'], 1);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_p1'], 1);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_p2'], 1);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_p3'], 1);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_health'], 1);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_color'], 1);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_tail'], 1);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_leftRightTop'], 1);
++        // OpenWar3: a group none of whose emitters has anything alive draws nothing, so it sets
++        // nothing up either (renderEmitter's own test, asked first). An emitter that is drawn in
++        // a BATCH (geometryemitterfuncs.js ow3Batchable) is handed to the scene here, which draws
++        // every copy of it at once at the end of its translucent pass (Scene.renderTranslucent),
++        // and counts as nothing to draw HERE.
++        const batches = viewer.ow3EmitterBatch === false || !scene.ow3BatchesOpen ? null : scene.ow3Batches;
++        let any = false;
+         for (const index of this.objects) {
+-            (0, geometryemitterfuncs_1.renderEmitter)(nodes[index].object, shader);
++            const emitter = nodes[index].object;
++            const alive = emitter.emitterObject.geometryEmitterType === geometryemitterfuncs_1.EMITTER_RIBBON ? emitter.alive - 1 : emitter.alive;
++            if (alive <= 0) {
++                continue;
++            }
++            if (batches && (0, geometryemitterfuncs_1.ow3Batchable)(emitter)) {
++                const key = emitter.emitterObject;
++                const list = batches.get(key);
++                if (list) {
++                    list.push(emitter);
++                }
++                else {
++                    batches.set(key, [emitter]);
++                }
++                continue;
++            }
++            any = true;
++        }
++        if (!any) {
++            return;
++        }
++        ow3BeginRun(viewer, scene);
++        const run = viewer.ow3EmRun;
++        // `viewer.ow3EmitterRuns = false` is the stock path again, for measuring this against it
++        // in a running match: every uniform re-sent for every emitter and the run ended with its
++        // group, so the next group sets everything up from nothing.
++        const stock = viewer.ow3EmitterRuns === false;
++        for (const index of this.objects) {
++            if (stock) {
++                shader.ow3Uc = null;
++                run.texture = null;
++                run.pointed = false;
++                run.blendSrc = -1;
++            }
++            const emitter = nodes[index].object;
++            if (batches && (0, geometryemitterfuncs_1.ow3Batchable)(emitter)) {
++                continue; // the scene's, drawn with its copies (see above)
++            }
++            (0, geometryemitterfuncs_1.renderEmitter)(emitter, shader);
++        }
++        if (stock && webgl.ow3OnLeave) {
++            const leave = webgl.ow3OnLeave;
++            webgl.ow3OnLeave = null;
++            leave();
+         }
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_leftRightTop'], 0);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_tail'], 0);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_color'], 0);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_health'], 0);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_p3'], 0);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_p2'], 0);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_p1'], 0);
+-        instancedArrays.vertexAttribDivisorANGLE(attribs['a_p0'], 0);
+     }
+ }
+ exports.default = EmitterGroup;
+diff --git a/dist/cjs/viewer/handlers/mdx/genericobject.js b/dist/cjs/viewer/handlers/mdx/genericobject.js
+index 29a3988..2791a1c 100644
+--- a/dist/cjs/viewer/handlers/mdx/genericobject.js
++++ b/dist/cjs/viewer/handlers/mdx/genericobject.js
+@@ -11,9 +11,15 @@ class GenericObject extends animatedobject_1.default {
+         super(model, object);
+         this.index = index;
+         this.name = object.name;
+-        this.objectId = object.objectId;
++        // OpenWar3: a node may carry an OBJECT ID of -1 (seen on two particle emitters in a
++        // custom campaign's hero, "WarCraft: The Beginning"'s Hero_KhadgarYoung.mdx, whose file
++        // still has a pivot for them). The viewer numbers every node by its POSITION — `index`,
++        // and `nodes[parentId]` in the instance — so the position is the id it means. Kept at
++        // -1 with a parent of -1 as well, it made `setupHierarchy(-1)` call itself for ever and
++        // the model never loaded: the unit was not placed at all.
++        this.objectId = object.objectId < 0 ? index : object.objectId;
+         this.parentId = object.parentId;
+-        this.pivot = model.pivotPoints[object.objectId] || gl_matrix_1.vec3.create();
++        this.pivot = model.pivotPoints[this.objectId] || gl_matrix_1.vec3.create();
+         const flags = object.flags;
+         this.dontInheritTranslation = (flags & 1 /* DontInheritTranslation */) > 0;
+         this.dontInheritRotation = (flags & 4 /* DontInheritRotation */) > 0;
 diff --git a/dist/cjs/viewer/handlers/mdx/geometryemitterfuncs.js b/dist/cjs/viewer/handlers/mdx/geometryemitterfuncs.js
-index 9e1d66dda9bc8433d57824b3b4d9556f8aa7c0fb..c9d778a902d32d77981b6a88c85d6538adc21205 100644
+index f99a7bf..49fb16a 100644
 --- a/dist/cjs/viewer/handlers/mdx/geometryemitterfuncs.js
 +++ b/dist/cjs/viewer/handlers/mdx/geometryemitterfuncs.js
-@@ -60,7 +60,11 @@ function bindParticleEmitter2Buffer(emitter, buffer) {
+@@ -49,7 +49,7 @@ exports.EMITTER_EVENT_TEXTURE_OFFSET = 10000;
+ // The game scales the emission rate of particle emitters depending on the particles setting.
+ // High seems to double the emission.
+ exports.SETTING_PARTICLES_HIGH = 2;
+-function bindParticleEmitter2Buffer(emitter, buffer) {
++function bindParticleEmitter2Buffer(emitter, buffer, base = 0) {
+     const instance = emitter.instance;
+     const objects = emitter.objects;
+     const byteView = buffer.byteView;
+@@ -59,8 +59,14 @@ function bindParticleEmitter2Buffer(emitter, buffer) {
+     const tailLength = emitterObject.tailLength;
      const node = emitter.node;
      const teamColor = instance.teamColor;
-     let offset = 0;
+-    let offset = 0;
 -    for (const object of objects) {
++    // OpenWar3: `base` is the slot this emitter's first particle goes in — 0 for an emitter drawn
++    // on its own, further along for one drawn in a BATCH (ow3DrawBatch below).
++    let offset = base;
 +    // OpenWar3: the LIVE ones, which are the first `alive` of the pool (Emitter.kill swaps a dead
 +    // one past the end). The pool never shrinks, so walking all of it made an emitter that had once
 +    // emitted a lot cost that much on every frame it was drawn, for as long as it lived.
@@ -2223,25 +2501,210 @@ index 9e1d66dda9bc8433d57824b3b4d9556f8aa7c0fb..c9d778a902d32d77981b6a88c85d6538
          const byteOffset = offset * exports.BYTES_PER_OBJECT;
          const floatOffset = offset * exports.FLOATS_PER_OBJECT;
          const p0Offset = floatOffset + exports.FLOAT_OFFSET_P0;
-@@ -124,6 +128,17 @@ function bindParticleEmitter2Shader(emitter, shader) {
+@@ -106,6 +112,106 @@ function bindParticleEmitter2Buffer(emitter, buffer) {
+         offset += 1;
+     }
+ }
++/**
++ * OpenWar3: the particle program's uniforms, written only when they CHANGE.
++ *
++ * A uniform's value belongs to the PROGRAM and outlives every draw and every switch to another
++ * program, so a value the particle program already holds never has to be sent again. The stock
++ * code sent every one of them (about two dozen) for every emitter it drew, and a WebGL call is
++ * not free: each is validated and serialized to the GPU process. On a map whose camera sits on a
++ * coast — Test of Balance's pillar has seventy-odd Shoreline foam models around it — that was
++ * ~7,000 calls a frame for some 800 particles, and on an NVIDIA GL driver the particle pass was
++ * half of all main-thread time. Most of the values (the camera's billboard vectors, the fog, an
++ * emitter's grid, the flag words) are the same from one emitter to the next.
++ *
++ * The cache is the program's own, on the Shader object, and it is only right while every write
++ * to these uniforms goes through it — which is every write: this file and EmitterGroup are the
++ * particle program's only users. `Layer.bind` (a ribbon's) writes `u_filterMode` behind its back,
++ * so the ribbon path re-syncs that one entry (bindRibbonEmitterShader).
++ */
++function ow3Uc(shader) {
++    return shader.ow3Uc || (shader.ow3Uc = Object.create(null));
++}
++function ow3U1f(gl, shader, name, v) {
++    const c = ow3Uc(shader);
++    if (c[name] !== v) {
++        c[name] = v;
++        gl.uniform1f(shader.uniforms[name], v);
++    }
++}
++function ow3U1i(gl, shader, name, v) {
++    const c = ow3Uc(shader);
++    if (c[name] !== v) {
++        c[name] = v;
++        gl.uniform1i(shader.uniforms[name], v);
++    }
++}
++/** `n` floats of `v` (a vec3, a vec4 or a mat4); a copy is kept, never the caller's array. */
++function ow3Ufv(gl, shader, name, v, n) {
++    const c = ow3Uc(shader);
++    let had = c[name];
++    if (had !== undefined) {
++        let same = true;
++        for (let i = 0; i < n; i++) {
++            if (had[i] !== v[i]) {
++                same = false;
++                break;
++            }
++        }
++        if (same) {
++            return;
++        }
++    }
++    else {
++        had = c[name] = new Float32Array(n);
++    }
++    for (let i = 0; i < n; i++) {
++        had[i] = v[i];
++    }
++    const loc = shader.uniforms[name];
++    if (n === 3) {
++        gl.uniform3fv(loc, had);
++    }
++    else if (n === 4) {
++        gl.uniform4fv(loc, had);
++    }
++    else {
++        gl.uniformMatrix4fv(loc, false, had);
++    }
++}
++exports.ow3U1f = ow3U1f;
++exports.ow3U1i = ow3U1i;
++exports.ow3Ufv = ow3Ufv;
++const ow3Vec3 = new Float32Array(3);
++/**
++ * OpenWar3: bind an emitter's texture, unless it is the one the previous emitter of this RUN
++ * (EmitterGroup.render) left on unit 0 with the same wrap — nothing else draws inside a run, so
++ * nothing can have rebound the unit or re-set the texture's own wrap parameters in between.
++ */
++function ow3BindTexture(viewer, texture, wrapS, wrapT) {
++    const run = viewer.ow3EmRun;
++    if (run && run.texture === texture && run.wrapS === wrapS && run.wrapT === wrapT && texture) {
++        return;
++    }
++    viewer.webgl.bindTextureAndWrap(texture, 0, wrapS, wrapT);
++    if (run) {
++        run.texture = texture;
++        run.wrapS = wrapS;
++        run.wrapT = wrapT;
++    }
++}
++/** OpenWar3: the blend function, set only when it changes within a RUN (see ow3BindTexture). */
++function ow3Blend(viewer, gl, src, dst) {
++    const run = viewer.ow3EmRun;
++    if (run) {
++        if (run.blendSrc === src && run.blendDst === dst) {
++            return;
++        }
++        run.blendSrc = src;
++        run.blendDst = dst;
++    }
++    gl.blendFunc(src, dst);
++}
+ function bindParticleEmitter2Shader(emitter, shader) {
+     const instance = emitter.instance;
+     const textureOverrides = instance.textureOverrides;
+@@ -122,8 +228,19 @@ function bindParticleEmitter2Shader(emitter, shader) {
+     const replaceable = emitterObject.replaceableId;
+     let vectors;
      let mdxTexture = emitterObject.internalTexture;
-     gl.blendFunc(emitterObject.blendSrc, emitterObject.blendDst);
-     gl.uniform1f(uniforms['u_filterMode'], emitterObject.filterMode);
+-    gl.blendFunc(emitterObject.blendSrc, emitterObject.blendDst);
+-    gl.uniform1f(uniforms['u_filterMode'], emitterObject.filterMode);
++    ow3Blend(viewer, gl, emitterObject.blendSrc, emitterObject.blendDst);
++    ow3U1f(gl, shader, 'u_filterMode', emitterObject.filterMode);
 +    // OpenWar3: distance fog on particles, where the scene asks for it (see particles.frag).
 +    const distFog = scene.distFog;
 +    if (distFog && distFog.enabled && distFog.honourFlags && !emitterObject.unfogged) {
-+        gl.uniform1f(uniforms['u_pFogOn'], 1);
-+        gl.uniform1f(uniforms['u_pFogStart'], distFog.start);
-+        gl.uniform1f(uniforms['u_pFogEnd'], distFog.end);
-+        gl.uniform3fv(uniforms['u_pFogColor'], distFog.color);
++        ow3U1f(gl, shader, 'u_pFogOn', 1);
++        ow3U1f(gl, shader, 'u_pFogStart', distFog.start);
++        ow3U1f(gl, shader, 'u_pFogEnd', distFog.end);
++        ow3Ufv(gl, shader, 'u_pFogColor', distFog.color, 3);
 +    }
 +    else {
-+        gl.uniform1f(uniforms['u_pFogOn'], 0);
++        ow3U1f(gl, shader, 'u_pFogOn', 0);
 +    }
      // Determine where this texture is coming from.
      // This is to get the texture wrap modes.
      // The texture is either a replaceable in which case it's stored internally, a team color in which case it's stored in the handler, or a reference to one of the model textures.
-@@ -246,7 +261,8 @@ function bindEventObjectEmitterBuffer(emitter, buffer) {
+@@ -152,7 +269,7 @@ function bindParticleEmitter2Shader(emitter, shader) {
+             texture = mdxTexture.texture;
+         }
+     }
+-    viewer.webgl.bindTextureAndWrap(texture, 0, mdxTexture.wrapS, mdxTexture.wrapT);
++    ow3BindTexture(viewer, texture, mdxTexture.wrapS, mdxTexture.wrapT);
+     // Choose between a default rectangle or a billboarded one
+     if (emitterObject.xYQuad) {
+         vectors = camera.vectors;
+@@ -160,27 +277,27 @@ function bindParticleEmitter2Shader(emitter, shader) {
+     else {
+         vectors = camera.billboardedVectors;
+     }
+-    gl.uniform1f(uniforms['u_lifeSpan'], emitterObject.lifeSpan);
+-    gl.uniform1f(uniforms['u_timeMiddle'], emitterObject.timeMiddle);
+-    gl.uniform1f(uniforms['u_columns'], emitterObject.columns);
+-    gl.uniform1f(uniforms['u_rows'], emitterObject.rows);
+-    gl.uniform1f(uniforms['u_teamColored'], emitterObject.teamColored);
+-    gl.uniform3fv(uniforms['u_intervals[0]'], intervals[0]);
+-    gl.uniform3fv(uniforms['u_intervals[1]'], intervals[1]);
+-    gl.uniform3fv(uniforms['u_intervals[2]'], intervals[2]);
+-    gl.uniform3fv(uniforms['u_intervals[3]'], intervals[3]);
+-    gl.uniform4fv(uniforms['u_colors[0]'], colors[0]);
+-    gl.uniform4fv(uniforms['u_colors[1]'], colors[1]);
+-    gl.uniform4fv(uniforms['u_colors[2]'], colors[2]);
+-    gl.uniform3fv(uniforms['u_scaling'], emitterObject.scaling);
++    ow3U1f(gl, shader, 'u_lifeSpan', emitterObject.lifeSpan);
++    ow3U1f(gl, shader, 'u_timeMiddle', emitterObject.timeMiddle);
++    ow3U1f(gl, shader, 'u_columns', emitterObject.columns);
++    ow3U1f(gl, shader, 'u_rows', emitterObject.rows);
++    ow3U1f(gl, shader, 'u_teamColored', emitterObject.teamColored);
++    ow3Ufv(gl, shader, 'u_intervals[0]', intervals[0], 3);
++    ow3Ufv(gl, shader, 'u_intervals[1]', intervals[1], 3);
++    ow3Ufv(gl, shader, 'u_intervals[2]', intervals[2], 3);
++    ow3Ufv(gl, shader, 'u_intervals[3]', intervals[3], 3);
++    ow3Ufv(gl, shader, 'u_colors[0]', colors[0], 4);
++    ow3Ufv(gl, shader, 'u_colors[1]', colors[1], 4);
++    ow3Ufv(gl, shader, 'u_colors[2]', colors[2], 4);
++    ow3Ufv(gl, shader, 'u_scaling', emitterObject.scaling, 3);
+     if (emitterObject.head) {
+-        gl.uniform3fv(uniforms['u_vertices[0]'], vectors[0]);
+-        gl.uniform3fv(uniforms['u_vertices[1]'], vectors[1]);
+-        gl.uniform3fv(uniforms['u_vertices[2]'], vectors[2]);
+-        gl.uniform3fv(uniforms['u_vertices[3]'], vectors[3]);
++        ow3Ufv(gl, shader, 'u_vertices[0]', vectors[0], 3);
++        ow3Ufv(gl, shader, 'u_vertices[1]', vectors[1], 3);
++        ow3Ufv(gl, shader, 'u_vertices[2]', vectors[2], 3);
++        ow3Ufv(gl, shader, 'u_vertices[3]', vectors[3], 3);
+     }
+     if (emitterObject.tail) {
+-        gl.uniform3fv(uniforms['u_cameraZ'], camera.directionZ);
++        ow3Ufv(gl, shader, 'u_cameraZ', camera.directionZ, 3);
+     }
+ }
+ function bindRibbonEmitterBuffer(emitter, buffer) {
+@@ -237,16 +354,24 @@ function bindRibbonEmitterShader(emitter, shader) {
+     const texture = model.textures[layer.textureId];
+     const actualTexture = textureOverrides.get(layer.textureId) || texture.texture;
+     layer.bind(shader);
++    // OpenWar3: Layer.bind has just written u_filterMode itself, past the cache — the stock line
++    // below wrote the same value again, so the cache is told rather than the program.
+     gl.uniform1f(uniforms['u_filterMode'], layer.filterMode);
+-    model.viewer.webgl.bindTextureAndWrap(actualTexture, 0, texture.wrapS, texture.wrapT);
+-    gl.uniform1f(uniforms['u_columns'], emitterObject.columns);
+-    gl.uniform1f(uniforms['u_rows'], emitterObject.rows);
++    ow3Uc(shader)['u_filterMode'] = layer.filterMode;
++    // …and it set the blend function itself too, so the run's record of it is no longer true.
++    if (model.viewer.ow3EmRun) {
++        model.viewer.ow3EmRun.blendSrc = -1;
++    }
++    ow3BindTexture(model.viewer, actualTexture, texture.wrapS, texture.wrapT);
++    ow3U1f(gl, shader, 'u_columns', emitterObject.columns);
++    ow3U1f(gl, shader, 'u_rows', emitterObject.rows);
+ }
+ function bindEventObjectEmitterBuffer(emitter, buffer) {
      const objects = emitter.objects;
      const floatView = buffer.floatView;
      let offset = 0;
@@ -2251,8 +2714,182 @@ index 9e1d66dda9bc8433d57824b3b4d9556f8aa7c0fb..c9d778a902d32d77981b6a88c85d6538
          const floatOffset = offset * exports.FLOATS_PER_OBJECT;
          const p0Offset = floatOffset + exports.FLOAT_OFFSET_P0;
          const vertices = object.vertices;
+@@ -277,18 +402,21 @@ function bindEventObjectSplEmitterShader(emitter, shader) {
+     const uniforms = shader.uniforms;
+     const texture = emitterObject.internalTexture;
+     const actualTexture = textureOverrides.get(exports.EMITTER_EVENT_TEXTURE_OFFSET + emitterObject.index) || texture.texture;
+-    gl.blendFunc(emitterObject.blendSrc, emitterObject.blendDst);
+-    model.viewer.webgl.bindTextureAndWrap(actualTexture, 0, texture.wrapS, texture.wrapT);
+-    gl.uniform1f(uniforms['u_lifeSpan'], emitterObject.lifeSpan);
+-    gl.uniform1f(uniforms['u_columns'], emitterObject.columns);
+-    gl.uniform1f(uniforms['u_rows'], emitterObject.rows);
++    ow3Blend(model.viewer, gl, emitterObject.blendSrc, emitterObject.blendDst);
++    ow3BindTexture(model.viewer, actualTexture, texture.wrapS, texture.wrapT);
++    ow3U1f(gl, shader, 'u_lifeSpan', emitterObject.lifeSpan);
++    ow3U1f(gl, shader, 'u_columns', emitterObject.columns);
++    ow3U1f(gl, shader, 'u_rows', emitterObject.rows);
+     // 3 because the uniform is shared with UBR, which has 3 values.
+-    gl.uniform3f(uniforms['u_intervalTimes'], intervalTimes[0], intervalTimes[1], 0);
+-    gl.uniform3fv(uniforms['u_intervals[0]'], intervals[0]);
+-    gl.uniform3fv(uniforms['u_intervals[1]'], intervals[1]);
+-    gl.uniform4fv(uniforms['u_colors[0]'], colors[0]);
+-    gl.uniform4fv(uniforms['u_colors[1]'], colors[1]);
+-    gl.uniform4fv(uniforms['u_colors[2]'], colors[2]);
++    ow3Vec3[0] = intervalTimes[0];
++    ow3Vec3[1] = intervalTimes[1];
++    ow3Vec3[2] = 0;
++    ow3Ufv(gl, shader, 'u_intervalTimes', ow3Vec3, 3);
++    ow3Ufv(gl, shader, 'u_intervals[0]', intervals[0], 3);
++    ow3Ufv(gl, shader, 'u_intervals[1]', intervals[1], 3);
++    ow3Ufv(gl, shader, 'u_colors[0]', colors[0], 4);
++    ow3Ufv(gl, shader, 'u_colors[1]', colors[1], 4);
++    ow3Ufv(gl, shader, 'u_colors[2]', colors[2], 4);
+ }
+ function bindEventObjectUbrEmitterShader(emitter, shader) {
+     const textureOverrides = emitter.instance.textureOverrides;
+@@ -301,15 +429,15 @@ function bindEventObjectUbrEmitterShader(emitter, shader) {
+     const uniforms = shader.uniforms;
+     const texture = emitterObject.internalTexture;
+     const actualTexture = textureOverrides.get(exports.EMITTER_EVENT_TEXTURE_OFFSET + emitterObject.index) || texture.texture;
+-    gl.blendFunc(emitterObject.blendSrc, emitterObject.blendDst);
+-    model.viewer.webgl.bindTextureAndWrap(actualTexture, 0, texture.wrapS, texture.wrapT);
+-    gl.uniform1f(uniforms['u_lifeSpan'], emitterObject.lifeSpan);
+-    gl.uniform1f(uniforms['u_columns'], emitterObject.columns);
+-    gl.uniform1f(uniforms['u_rows'], emitterObject.rows);
+-    gl.uniform3fv(uniforms['u_intervalTimes'], intervalTimes);
+-    gl.uniform4fv(uniforms['u_colors[0]'], colors[0]);
+-    gl.uniform4fv(uniforms['u_colors[1]'], colors[1]);
+-    gl.uniform4fv(uniforms['u_colors[2]'], colors[2]);
++    ow3Blend(viewer, gl, emitterObject.blendSrc, emitterObject.blendDst);
++    ow3BindTexture(viewer, actualTexture, texture.wrapS, texture.wrapT);
++    ow3U1f(gl, shader, 'u_lifeSpan', emitterObject.lifeSpan);
++    ow3U1f(gl, shader, 'u_columns', emitterObject.columns);
++    ow3U1f(gl, shader, 'u_rows', emitterObject.rows);
++    ow3Ufv(gl, shader, 'u_intervalTimes', intervalTimes, 3);
++    ow3Ufv(gl, shader, 'u_colors[0]', colors[0], 4);
++    ow3Ufv(gl, shader, 'u_colors[1]', colors[1], 4);
++    ow3Ufv(gl, shader, 'u_colors[2]', colors[2], 4);
+ }
+ function renderEmitter(emitter, shader) {
+     let alive = emitter.alive;
+@@ -342,8 +470,22 @@ function renderEmitter(emitter, shader) {
+             bindEventObjectEmitterBuffer(emitter, buffer);
+             bindEventObjectUbrEmitterShader(emitter, shader);
+         }
++        // OpenWar3: inside a RUN (EmitterGroup.render) the per-particle attributes already point
++        // into this very buffer object at these very offsets — a pointer names the buffer OBJECT,
++        // which `reserve` regrows in place — and nothing else has drawn since, so the upload is
++        // all a second emitter needs: ARRAY_BUFFER is still this buffer too.
++        const run = viewer.ow3EmRun;
++        if (run && run.pointed) {
++            gl.bufferSubData(gl.ARRAY_BUFFER, 0, buffer.byteView.subarray(0, size));
++            ow3U1i(gl, shader, 'u_emitter', emitterType);
++            instancedArrays.drawArraysInstancedANGLE(gl.TRIANGLES, 0, 6, alive);
++            return;
++        }
+         buffer.bindAndUpdate(size);
+-        gl.uniform1i(shader.uniforms['u_emitter'], emitterType);
++        ow3U1i(gl, shader, 'u_emitter', emitterType);
++        if (run) {
++            run.pointed = true;
++        }
+         gl.vertexAttribPointer(attribs['a_p0'], 3, gl.FLOAT, false, exports.BYTES_PER_OBJECT, exports.BYTE_OFFSET_P0);
+         gl.vertexAttribPointer(attribs['a_p1'], 3, gl.FLOAT, false, exports.BYTES_PER_OBJECT, exports.BYTE_OFFSET_P1);
+         gl.vertexAttribPointer(attribs['a_p2'], 3, gl.FLOAT, false, exports.BYTES_PER_OBJECT, exports.BYTE_OFFSET_P2);
+@@ -356,4 +498,90 @@ function renderEmitter(emitter, shader) {
+     }
+ }
+ exports.renderEmitter = renderEmitter;
++
++/**
++ * OpenWar3: may this emitter be drawn in a BATCH — its particles in one draw together with every
++ * other copy of the same emitter, from every instance of the model on screen, at the END of the
++ * scene's translucent pass rather than in the instance's place in it?
++ *
++ * Only where the ORDER of the draws cannot show. The particle pass writes no depth (depthMask
++ * false), so what decides the pixel is the blend alone, and three of WC3's five emitter blends
++ * are order-free: Additive (dst + src·a), Modulate (dst·src) and Modulate2x (2·dst·src) give the
++ * same sum or product whichever copy goes first. Blend and AlphaKey are the "over" operator and
++ * are not — those stay in their instance's place, back to front, exactly as before.
++ *
++ * Why: a spell's art is many copies of one model at once. A big Test of Balance fight had 213
++ * Blizzard shards and 72 Volcano rocks alive together (BlizzardTarget/VolcanoMissile, ~6,000
++ * particles), and each copy's every emitter was its own upload, uniform set and draw. The
++ * texture and every uniform come off the emitter OBJECT (the model's, shared by its copies), so
++ * the copies differ only in their particles — except where the texture is the INSTANCE's: a
++ * team-colour replaceable or a texture override. Those are drawn on their own.
++ */
++function ow3Batchable(emitter) {
++    const emitterObject = emitter.emitterObject;
++    if (emitterObject.geometryEmitterType !== exports.EMITTER_PARTICLE2) {
++        return false;
++    }
++    const mode = emitterObject.filterMode;
++    if (mode !== 1 /* Additive */ && mode !== 2 /* Modulate */ && mode !== 3 /* Modulate2x */) {
++        return false;
++    }
++    if (emitterObject.replaceableId === 1 || emitterObject.replaceableId === 2) {
++        return false;
++    }
++    return emitter.instance.textureOverrides.size === 0;
++}
++exports.ow3Batchable = ow3Batchable;
++/**
++ * OpenWar3: draw one batch (see ow3Batchable): every copy's live particles laid end to end in the
++ * one buffer, the emitter object's uniforms set once, one instanced draw. Inside a particle RUN
++ * (EmitterGroup's set-up), exactly as renderEmitter draws inside one.
++ */
++function ow3DrawBatch(emitters, shader) {
++    let total = 0;
++    for (const emitter of emitters) {
++        total += emitter.alive;
++    }
++    if (total <= 0) {
++        return;
++    }
++    const first = emitters[0];
++    const viewer = first.instance.model.viewer;
++    const buffer = viewer.buffer;
++    const gl = viewer.gl;
++    const instancedArrays = viewer.webgl.extensions['ANGLE_instanced_arrays'];
++    const size = total * exports.BYTES_PER_OBJECT;
++    const attribs = shader.attribs;
++    buffer.reserve(size);
++    let base = 0;
++    for (const emitter of emitters) {
++        if (emitter.alive > 0) {
++            bindParticleEmitter2Buffer(emitter, buffer, base);
++            base += emitter.alive;
++        }
++    }
++    bindParticleEmitter2Shader(first, shader);
++    const run = viewer.ow3EmRun;
++    if (run && run.pointed) {
++        gl.bufferSubData(gl.ARRAY_BUFFER, 0, buffer.byteView.subarray(0, size));
++        ow3U1i(gl, shader, 'u_emitter', exports.EMITTER_PARTICLE2);
++        instancedArrays.drawArraysInstancedANGLE(gl.TRIANGLES, 0, 6, total);
++        return;
++    }
++    buffer.bindAndUpdate(size);
++    ow3U1i(gl, shader, 'u_emitter', exports.EMITTER_PARTICLE2);
++    if (run) {
++        run.pointed = true;
++    }
++    gl.vertexAttribPointer(attribs['a_p0'], 3, gl.FLOAT, false, exports.BYTES_PER_OBJECT, exports.BYTE_OFFSET_P0);
++    gl.vertexAttribPointer(attribs['a_p1'], 3, gl.FLOAT, false, exports.BYTES_PER_OBJECT, exports.BYTE_OFFSET_P1);
++    gl.vertexAttribPointer(attribs['a_p2'], 3, gl.FLOAT, false, exports.BYTES_PER_OBJECT, exports.BYTE_OFFSET_P2);
++    gl.vertexAttribPointer(attribs['a_p3'], 3, gl.FLOAT, false, exports.BYTES_PER_OBJECT, exports.BYTE_OFFSET_P3);
++    gl.vertexAttribPointer(attribs['a_health'], 1, gl.FLOAT, false, exports.BYTES_PER_OBJECT, exports.BYTE_OFFSET_HEALTH);
++    gl.vertexAttribPointer(attribs['a_color'], 4, gl.UNSIGNED_BYTE, true, exports.BYTES_PER_OBJECT, exports.BYTE_OFFSET_COLOR);
++    gl.vertexAttribPointer(attribs['a_tail'], 1, gl.UNSIGNED_BYTE, false, exports.BYTES_PER_OBJECT, exports.BYTE_OFFSET_TAIL);
++    gl.vertexAttribPointer(attribs['a_leftRightTop'], 3, gl.UNSIGNED_BYTE, false, exports.BYTES_PER_OBJECT, exports.BYTE_OFFSET_LEFT_RIGHT_TOP);
++    instancedArrays.drawArraysInstancedANGLE(gl.TRIANGLES, 0, 6, total);
++}
++exports.ow3DrawBatch = ow3DrawBatch;
+ //# sourceMappingURL=geometryemitterfuncs.js.map
+\ No newline at end of file
 diff --git a/dist/cjs/viewer/handlers/mdx/geoset.js b/dist/cjs/viewer/handlers/mdx/geoset.js
-index 541e0e920d42c5ba8880383348292311ad3f1755..c15f50168d0a1a9dd081462a447d4bab7a178a9a 100644
+index 7e43500..2b2a255 100644
 --- a/dist/cjs/viewer/handlers/mdx/geoset.js
 +++ b/dist/cjs/viewer/handlers/mdx/geoset.js
 @@ -18,6 +18,9 @@ class Geoset {
@@ -2296,7 +2933,7 @@ index 541e0e920d42c5ba8880383348292311ad3f1755..c15f50168d0a1a9dd081462a447d4bab
      }
  }
 diff --git a/dist/cjs/viewer/handlers/mdx/handler.js b/dist/cjs/viewer/handlers/mdx/handler.js
-index c2b2eb74c5631475f3a7ca1338b201d6f66c068f..4d9d0ed1d4c006d3c864c26ab1e6663c953bc90f 100644
+index 87e3bbd..b92458b 100644
 --- a/dist/cjs/viewer/handlers/mdx/handler.js
 +++ b/dist/cjs/viewer/handlers/mdx/handler.js
 @@ -153,7 +153,12 @@ exports.default = {
@@ -2314,7 +2951,7 @@ index c2b2eb74c5631475f3a7ca1338b201d6f66c068f..4d9d0ed1d4c006d3c864c26ab1e6663c
              const params = reforged ? { reforged: true } : undefined;
              for (let i = 0; i < teams; i++) {
 diff --git a/dist/cjs/viewer/handlers/mdx/layer.js b/dist/cjs/viewer/handlers/mdx/layer.js
-index c957841b475c0582784838ebb60189975db000e4..7a1c682731017a3c17b2bbb98894770e63c9c41e 100644
+index 0d26837..10ace7f 100644
 --- a/dist/cjs/viewer/handlers/mdx/layer.js
 +++ b/dist/cjs/viewer/handlers/mdx/layer.js
 @@ -48,14 +48,37 @@ class Layer extends animatedobject_1.default {
@@ -2367,7 +3004,7 @@ index c957841b475c0582784838ebb60189975db000e4..7a1c682731017a3c17b2bbb98894770e
          }
          else {
 diff --git a/dist/cjs/viewer/handlers/mdx/model.js b/dist/cjs/viewer/handlers/mdx/model.js
-index 1a81b7c2fbe07085f73f8c4c08e17c2267f3730d..bdc0844a8d022810ec8977cac5e74206172ff5cb 100644
+index 5f2c0c2..93e6662 100644
 --- a/dist/cjs/viewer/handlers/mdx/model.js
 +++ b/dist/cjs/viewer/handlers/mdx/model.js
 @@ -86,7 +86,11 @@ class MdxModel extends model_2.default {
@@ -2396,8 +3033,28 @@ index 1a81b7c2fbe07085f73f8c4c08e17c2267f3730d..bdc0844a8d022810ec8977cac5e74206
          if (this.hd) {
              solverParams.hd = true;
              // mdxHandler.loadEnv(viewer);
+@@ -219,12 +223,16 @@ class MdxModel extends model_2.default {
+     addInstance() {
+         return new modelinstance_1.default(this);
+     }
+-    setupHierarchy(parent) {
++    // OpenWar3: each node is placed ONCE. A node whose id equals a parent it is under (an id of
++    // -1 under the root, see GenericObject) recursed here until the stack ran out, which threw
++    // the whole model away; the guard makes any such file load instead.
++    setupHierarchy(parent, placed = new Uint8Array(this.genericObjects.length)) {
+         for (let i = 0, l = this.genericObjects.length; i < l; i++) {
+             const object = this.genericObjects[i];
+-            if (object.parentId === parent) {
++            if (object.parentId === parent && !placed[i]) {
++                placed[i] = 1;
+                 this.hierarchy.push(i);
+-                this.setupHierarchy(object.objectId);
++                this.setupHierarchy(object.objectId, placed);
+             }
+         }
+     }
 diff --git a/dist/cjs/viewer/handlers/mdx/modelinstance.js b/dist/cjs/viewer/handlers/mdx/modelinstance.js
-index 35378492abf9aa4ec0d818eb86056417f15d3c7a..a5c921c0daee390e50013a8c048d42fcc90ec13c 100644
+index 020a99b..7af5010 100644
 --- a/dist/cjs/viewer/handlers/mdx/modelinstance.js
 +++ b/dist/cjs/viewer/handlers/mdx/modelinstance.js
 @@ -15,18 +15,764 @@ const eventobjectubremitter_1 = require("./eventobjectubremitter");
@@ -3226,7 +3883,17 @@ index 35378492abf9aa4ec0d818eb86056417f15d3c7a..a5c921c0daee390e50013a8c048d42fc
          for (let i = 0, l = model.geosets.length; i < l; i++) {
              this.geosetColors[i] = new Float32Array(4);
          }
-@@ -216,45 +1010,222 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -179,6 +973,9 @@ class MdxModelInstance extends modelinstance_1.default {
+      * Initialize a skeletal node.
+      */
+     initNode(nodes, node, genericObject, object) {
++        // OpenWar3: the instance a node belongs to, so a model hung on it (Node.setParent) is
++        // counted on its body (`ow3Hung`, Scene.update's stride).
++        node.ow3Owner = this;
+         gl_matrix_1.vec3.copy(node.pivot, genericObject.pivot);
+         if (genericObject.parentId === -1) {
+             node.parent = this;
+@@ -216,45 +1013,222 @@ class MdxModelInstance extends modelinstance_1.default {
       * Updates all of this instance internal nodes and objects.
       * Nodes that are determined to not be visible will not be updated, nor will any of their children down the hierarchy.
       */
@@ -3462,7 +4129,7 @@ index 35378492abf9aa4ec0d818eb86056417f15d3c7a..a5c921c0daee390e50013a8c048d42fc
                  // If the attachment/emitter is visible, update it.
                  if (visibilityHeap[0] > 0) {
                      node.object.update(dt);
-@@ -262,13 +1233,60 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -262,13 +1236,60 @@ class MdxModelInstance extends modelinstance_1.default {
              }
              // Recalculate and update child nodes.
              // Note that this only affects normal nodes such as instances, and not skeletal nodes.
@@ -3524,7 +4191,7 @@ index 35378492abf9aa4ec0d818eb86056417f15d3c7a..a5c921c0daee390e50013a8c048d42fc
      }
      /**
       * If a model has no sequences or is running no sequence, it will only update once since it will never be forced to update.
-@@ -362,24 +1380,219 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -362,24 +1383,219 @@ class MdxModelInstance extends modelinstance_1.default {
              }
          }
      }
@@ -3746,7 +4413,7 @@ index 35378492abf9aa4ec0d818eb86056417f15d3c7a..a5c921c0daee390e50013a8c048d42fc
          const model = this.model;
          const sequenceId = this.sequence;
          if (sequenceId !== -1) {
-@@ -405,7 +1618,21 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -405,7 +1621,21 @@ class MdxModelInstance extends modelinstance_1.default {
                  this.sequenceEnded = false;
              }
          }
@@ -3768,7 +4435,7 @@ index 35378492abf9aa4ec0d818eb86056417f15d3c7a..a5c921c0daee390e50013a8c048d42fc
          if (sequenceId !== -1 || forced) {
              // Update the nodes
              this.updateNodes(dt, forced);
-@@ -421,6 +1648,12 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -421,6 +1651,12 @@ class MdxModelInstance extends modelinstance_1.default {
       */
      setTeamColor(id) {
          this.teamColor = id;
@@ -3781,7 +4448,7 @@ index 35378492abf9aa4ec0d818eb86056417f15d3c7a..a5c921c0daee390e50013a8c048d42fc
          return this;
      }
      /**
-@@ -436,6 +1669,12 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -436,6 +1672,12 @@ class MdxModelInstance extends modelinstance_1.default {
      setSequence(id) {
          const model = this.model;
          const sequences = model.sequences;
@@ -3794,7 +4461,7 @@ index 35378492abf9aa4ec0d818eb86056417f15d3c7a..a5c921c0daee390e50013a8c048d42fc
          this.sequence = id;
          if (id < 0 || id > sequences.length - 1) {
              this.sequence = -1;
-@@ -445,11 +1684,87 @@ class MdxModelInstance extends modelinstance_1.default {
+@@ -445,11 +1687,87 @@ class MdxModelInstance extends modelinstance_1.default {
          else {
              this.frame = sequences[id].interval[0];
          }
@@ -3883,7 +4550,7 @@ index 35378492abf9aa4ec0d818eb86056417f15d3c7a..a5c921c0daee390e50013a8c048d42fc
          const model = this.model;
          if (this.sequence === -1) {
 diff --git a/dist/cjs/viewer/handlers/mdx/particleemitter.js b/dist/cjs/viewer/handlers/mdx/particleemitter.js
-index ded98fab0ae6b43375dc138319be056c6a85350c..ef0946443f98b123879d65ba02c7afd8f84570bd 100644
+index 3b05056..8f57d4e 100644
 --- a/dist/cjs/viewer/handlers/mdx/particleemitter.js
 +++ b/dist/cjs/viewer/handlers/mdx/particleemitter.js
 @@ -8,6 +8,7 @@ const emissionRateHeap = new Float32Array(1);
@@ -3895,7 +4562,7 @@ index ded98fab0ae6b43375dc138319be056c6a85350c..ef0946443f98b123879d65ba02c7afd8
          if (instance.allowParticleSpawn) {
              const emitterObject = this.emitterObject;
 diff --git a/dist/cjs/viewer/handlers/mdx/particleemitter2.js b/dist/cjs/viewer/handlers/mdx/particleemitter2.js
-index 429e70667e6f2de8536fc7e5d85a1a289a616e29..b0368ea048d35cd313cb948671f00387a06515db 100644
+index 3468690..e788507 100644
 --- a/dist/cjs/viewer/handlers/mdx/particleemitter2.js
 +++ b/dist/cjs/viewer/handlers/mdx/particleemitter2.js
 @@ -3,6 +3,19 @@ Object.defineProperty(exports, "__esModule", { value: true });
@@ -3945,7 +4612,7 @@ index 429e70667e6f2de8536fc7e5d85a1a289a616e29..b0368ea048d35cd313cb948671f00387
          }
      }
 diff --git a/dist/cjs/viewer/handlers/mdx/particleemitter2object.js b/dist/cjs/viewer/handlers/mdx/particleemitter2object.js
-index 3b38adcf9c4c8931d6dfec276b27dee7622ff651..dadfe665704463284c9af6e321eb5820f0f8dd9d 100644
+index 86f9b94..61ae09d 100644
 --- a/dist/cjs/viewer/handlers/mdx/particleemitter2object.js
 +++ b/dist/cjs/viewer/handlers/mdx/particleemitter2object.js
 @@ -44,7 +44,7 @@ class ParticleEmitter2Object extends genericobject_1.default {
@@ -3958,7 +4625,7 @@ index 3b38adcf9c4c8931d6dfec276b27dee7622ff651..dadfe665704463284c9af6e321eb5820
              model.viewer.load(`ReplaceableTextures\\${replaceableids_1.default[replaceableId]}${texturesExt}`, model.pathSolver, model.solverParams)
                  .then((texture) => {
 diff --git a/dist/cjs/viewer/handlers/mdx/ribbonemitter.js b/dist/cjs/viewer/handlers/mdx/ribbonemitter.js
-index 99ff70ae39262c5bf72d93fd5c1592b8afaaec9c..bdf2f633ca5bde3dac4db646ce4134dbe119a7bb 100644
+index e4ddfd4..89b7957 100644
 --- a/dist/cjs/viewer/handlers/mdx/ribbonemitter.js
 +++ b/dist/cjs/viewer/handlers/mdx/ribbonemitter.js
 @@ -12,6 +12,7 @@ class RibbonEmitter extends emitter_1.default {
@@ -3969,11 +4636,133 @@ index 99ff70ae39262c5bf72d93fd5c1592b8afaaec9c..bdf2f633ca5bde3dac4db646ce4134db
          const instance = this.instance;
          if (instance.allowParticleSpawn) {
              const emitterObject = this.emitterObject;
+diff --git a/dist/cjs/viewer/handlers/mdx/sd.js b/dist/cjs/viewer/handlers/mdx/sd.js
+index 19c4e08..f4ec501 100644
+--- a/dist/cjs/viewer/handlers/mdx/sd.js
++++ b/dist/cjs/viewer/handlers/mdx/sd.js
+@@ -19,6 +19,50 @@ class SdSequence {
+         this.end = end;
+         const interpolationType = sd.interpolationType;
+         const frames = animation.frames;
++        // OpenWar3: a flat track (parsers/mdlx/animations.js) is read by offset — this sequence's
++        // keys are a run of the track's, and nothing is copied.
++        const flat = animation.ow3Flat;
++        if (flat) {
++            this.ow3Flat = flat;
++            this.ow3Base = 0;
++            if (isGlobal && frames[0] > end) {
++                this.frames[0] = frames[0];
++            }
++            else {
++                let first = -1;
++                for (let i = 0, l = frames.length; i < l; i++) {
++                    const frame = frames[i];
++                    if (frame >= start && frame <= end) {
++                        if (first < 0) first = i;
++                        this.frames.push(frame);
++                    }
++                }
++                this.ow3Base = first < 0 ? 0 : first;
++            }
++            const count = this.frames.length;
++            if (count === 0) {
++                // No keys: the default value, as a one-key track of its own.
++                this.constant = true;
++                this.frames[0] = start;
++                this.ow3Flat = { all: sd.defval, per: sd.defval.length, stride: sd.defval.length, tans: false };
++                this.ow3Base = 0;
++            }
++            else if (count === 1) {
++                this.constant = true;
++            }
++            else {
++                const { all, per, stride } = flat;
++                const at = this.ow3Base * stride;
++                let same = true;
++                for (let k = 1; k < count && same; k++) {
++                    for (let j = 0; j < per; j++) {
++                        if (all[at + k * stride + j] !== all[at + j]) { same = false; break; }
++                    }
++                }
++                this.constant = same;
++            }
++            return;
++        }
+         const values = animation.values;
+         const inTans = animation.inTans;
+         const outTans = animation.outTans;
+@@ -66,9 +110,14 @@ class SdSequence {
+     getValue(out, frame) {
+         const frames = this.frames;
+         const length = frames.length;
++        const flat = this.ow3Flat;
+         // Fixed implementation copied directly from Retera's code. Thank you!
+         if (this.constant || frame < this.start) {
+-            this.sd.copy(out, this.values[0]);
++            if (flat) {
++                const at = this.ow3Base * flat.stride;
++                for (let j = 0; j < flat.per; j++) out[j] = flat.all[at + j];
++            }
++            else this.sd.copy(out, this.values[0]);
+             return -1;
+         }
+         else {
+@@ -98,11 +147,36 @@ class SdSequence {
+                 }
+             }
+             const t = ((timeBetweenFrames) == 0 ? 0 : ((frame - startFrame) / timeBetweenFrames));
++            if (flat) {
++                // The two keys (and their tangents) into the Sd's own four scratch values, read
++                // there by the same interpolation as ever.
++                const sd = this.sd;
++                const k = sd.ow3Keys || (sd.ow3Keys = ow3Scratch(flat.per));
++                const { all, per, stride, tans } = flat;
++                const a = (this.ow3Base + startFrameIndex) * stride;
++                const b = (this.ow3Base + endFrameIndex) * stride;
++                for (let j = 0; j < per; j++) {
++                    k.v[0][j] = all[a + j];
++                    k.v[1][j] = all[b + j];
++                    if (tans) {
++                        k.o[0][j] = all[a + 2 * per + j];
++                        k.i[1][j] = all[b + per + j];
++                    }
++                }
++                sd.interpolate(out, k.v, k.i, k.o, 0, 1, t);
++                return startFrameIndex;
++            }
+             this.sd.interpolate(out, this.values, this.inTans, this.outTans, startFrameIndex, endFrameIndex, t);
+             return startFrameIndex;
+         }
+     }
+ }
++/** OpenWar3: an Sd's scratch keys for a flat track (SdSequence.getValue): two values, and the
++ *  out-tangent of the first and the in-tangent of the second. */
++function ow3Scratch(per) {
++    const two = () => [new Float32Array(per), new Float32Array(per)];
++    return { v: two(), i: two(), o: two() };
++}
+ const forcedInterpMap = {
+     KLAV: 0 /* DontInterp */,
+     KATV: 0 /* DontInterp */,
+diff --git a/dist/cjs/viewer/handlers/mdx/sequence.js b/dist/cjs/viewer/handlers/mdx/sequence.js
+index 84743f8..022f3ef 100644
+--- a/dist/cjs/viewer/handlers/mdx/sequence.js
++++ b/dist/cjs/viewer/handlers/mdx/sequence.js
+@@ -13,6 +13,9 @@ class Sequence {
+         this.bounds = new bounds_1.default();
+         const extent = sequence.extent;
+         this.bounds.fromExtents(extent.min, extent.max);
++        // OpenWar3: the clip's own box, its three axes apart (Bounds keeps only a centre and the
++        // largest half-size) — setupgeosets.js sizes the detail levels by the Stand clip's.
++        this.ow3Diagonal = Math.hypot(extent.max[0] - extent.min[0], extent.max[1] - extent.min[1], extent.max[2] - extent.min[2]);
+     }
+ }
+ exports.default = Sequence;
 diff --git a/dist/cjs/viewer/handlers/mdx/setupgeosets.js b/dist/cjs/viewer/handlers/mdx/setupgeosets.js
-index 23f9f6252773003c49c8360d34ca6eac16aa5370..91db147597472752652105f73dd0bceb0b7b71b6 100644
+index 7b21ffd..ae12842 100644
 --- a/dist/cjs/viewer/handlers/mdx/setupgeosets.js
 +++ b/dist/cjs/viewer/handlers/mdx/setupgeosets.js
-@@ -12,6 +12,57 @@ function setupGeosets(model, geosets) {
+@@ -12,6 +12,99 @@ function setupGeosets(model, geosets) {
          let skinBytes = 0;
          let faceBytes = 0;
          const skinTypes = [];
@@ -4014,11 +4803,53 @@ index 23f9f6252773003c49c8360d34ca6eac16aa5370..91db147597472752652105f73dd0bceb
 +        const lodBuild = model.viewer.ow3Lod && video && video.lodBuild && model.ow3Aabb ? video.lodBuild : null;
 +        const lodLevels = [];
 +        if (lodBuild) {
-+            const size = Math.hypot(aabb[3] - aabb[0], aabb[4] - aabb[1], aabb[5] - aabb[2]);
++            // The error is measured against the BODY, not against everything drawn: a hero's team
++            // glow is a flat plane several times the hero's width (311 units under a 125-unit
++            // Khadgar, 475 against the Archmage's 287), and boxed in it loosened every hero's
++            // tolerance 1.5-2.2x. A geoset flagged Unselectable (selection flag 4) is exactly
++            // those planes, so it is left out of the size; a model that is nothing else keeps it.
++            const body = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
++            for (let i = 0, l = geosets.length; i < l; i++) {
++                const geoset = geosets[i];
++                if ((geoset.lod === 0 || geoset.lod === -1) && !(geoset.selectionFlags & 4)) {
++                    const v = geoset.vertices;
++                    for (let j = 0, n = v.length; j < n; j += 3) {
++                        for (let k = 0; k < 3; k++) {
++                            const c = v[j + k];
++                            if (c < body[k]) {
++                                body[k] = c;
++                            }
++                            if (c > body[k + 3]) {
++                                body[k + 3] = c;
++                            }
++                        }
++                    }
++                }
++            }
++            const box = body[0] <= body[3] ? body : aabb;
++            let size = Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]);
++            // …and against the body as it STANDS. A model also carries geosets that only one clip
++            // shows — a building's construction scaffolding, a card or a debris mesh that a Birth
++            // or a Death fades in — and every one of them widens the box: the Orc Watch Tower's is
++            // 741 units against the 375 of its Stand clip, so its far level was allowed to move a
++            // vertex 15 units and its legs (about that thick) collapsed, leaving a roof floating
++            // over the ground (the orc prologue). The clip's own extent is the box the artist gave
++            // the standing model, so the first Stand clip's diagonal caps the size; never widens it.
++            for (const sequence of model.sequences) {
++                if (/^stand/i.test(sequence.name)) {
++                    const d = sequence.ow3Diagonal;
++                    if (d > 0 && d < size) {
++                        size = d;
++                    }
++                    break;
++                }
++            }
 +            for (let i = 0, l = geosets.length; i < l; i++) {
 +                const geoset = geosets[i];
 +                if ((geoset.lod === 0 || geoset.lod === -1) && geoset.faceTypeGroups[0] === 4) {
-+                    const levels = lodBuild(geoset.faces, geoset.vertices, size);
++                    // The vertex's BINDING rides along (its matrix group, or an HD model's four
++                    // bones and weights), so no edge between two bindings is ever collapsed.
++                    const levels = lodBuild(geoset.faces, geoset.vertices, size, geoset.vertexGroups, geoset.skin);
 +                    if (levels) {
 +                        lodLevels[i] = levels;
 +                        for (const level of levels) {
@@ -4031,7 +4862,7 @@ index 23f9f6252773003c49c8360d34ca6eac16aa5370..91db147597472752652105f73dd0bceb
          for (let i = 0, l = geosets.length; i < l; i++) {
              const geoset = geosets[i];
              if (geoset.lod === 0 || geoset.lod === -1) {
-@@ -148,6 +199,19 @@ function setupGeosets(model, geosets) {
+@@ -148,6 +241,19 @@ function setupGeosets(model, geosets) {
                  // Faces.
                  gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, faceOffset, faces);
                  faceOffset += faces.byteLength;
@@ -4052,7 +4883,7 @@ index 23f9f6252773003c49c8360d34ca6eac16aa5370..91db147597472752652105f73dd0bceb
          }
      }
 diff --git a/dist/cjs/viewer/handlers/mdx/shaders/hd.vert.js b/dist/cjs/viewer/handlers/mdx/shaders/hd.vert.js
-index 0b18b152c102facb26e3e2a85f0be557407157a1..ed1aae1aace9db30c040dbfbf111089af87641aa 100644
+index 3e7460e..7ce771a 100644
 --- a/dist/cjs/viewer/handlers/mdx/shaders/hd.vert.js
 +++ b/dist/cjs/viewer/handlers/mdx/shaders/hd.vert.js
 @@ -33,6 +33,10 @@ vec3 TBN(vec3 vector, vec3 tangent, vec3 binormal, vec3 normal) {
@@ -4082,7 +4913,7 @@ index 0b18b152c102facb26e3e2a85f0be557407157a1..ed1aae1aace9db30c040dbfbf111089a
  
    mat3 mv = mat3(u_MV);
 diff --git a/dist/cjs/viewer/handlers/mdx/shaders/particles.frag.js b/dist/cjs/viewer/handlers/mdx/shaders/particles.frag.js
-index 3969671cd1f0734f1da1042860ca5849103a931b..f0f5e133920c4568c2234633a048d8121a8343f3 100644
+index 02d85e9..3c7a5d6 100644
 --- a/dist/cjs/viewer/handlers/mdx/shaders/particles.frag.js
 +++ b/dist/cjs/viewer/handlers/mdx/shaders/particles.frag.js
 @@ -13,6 +13,11 @@ uniform float u_filterMode;
@@ -4111,7 +4942,7 @@ index 3969671cd1f0734f1da1042860ca5849103a931b..f0f5e133920c4568c2234633a048d812
  }
  `;
 diff --git a/dist/cjs/viewer/handlers/mdx/shaders/particles.vert.js b/dist/cjs/viewer/handlers/mdx/shaders/particles.vert.js
-index ab40d4648bab08d3b1317e3e49f2cd58bbb7e0f1..12d7bfbd0a0301f663be9e25952990e86a3f17b5 100644
+index 394717c..33166f1 100644
 --- a/dist/cjs/viewer/handlers/mdx/shaders/particles.vert.js
 +++ b/dist/cjs/viewer/handlers/mdx/shaders/particles.vert.js
 @@ -42,6 +42,7 @@ attribute vec3 a_leftRightTop;
@@ -4131,7 +4962,7 @@ index ab40d4648bab08d3b1317e3e49f2cd58bbb7e0f1..12d7bfbd0a0301f663be9e25952990e8
  `;
  exports.default = shader;
 diff --git a/dist/cjs/viewer/handlers/mdx/shaders/sd.frag.js b/dist/cjs/viewer/handlers/mdx/shaders/sd.frag.js
-index c9a42eb58b8c65eef5effb9196da9dea61f8cdca..62cb9054108965f1a7e6c94e113dba6c6aba451b 100644
+index 235f291..6c1233c 100644
 --- a/dist/cjs/viewer/handlers/mdx/shaders/sd.frag.js
 +++ b/dist/cjs/viewer/handlers/mdx/shaders/sd.frag.js
 @@ -11,12 +11,138 @@ uniform sampler2D u_texture;
@@ -4330,7 +5161,7 @@ index c9a42eb58b8c65eef5effb9196da9dea61f8cdca..62cb9054108965f1a7e6c94e113dba6c
  }
  
 diff --git a/dist/cjs/viewer/handlers/mdx/shaders/sd.vert.js b/dist/cjs/viewer/handlers/mdx/shaders/sd.vert.js
-index 07551006c528c306300e73651267dadb9c6ed66a..c19659e9a6ea842316496fd6ccd70f9a9f65b216 100644
+index 4973380..ba4fcff 100644
 --- a/dist/cjs/viewer/handlers/mdx/shaders/sd.vert.js
 +++ b/dist/cjs/viewer/handlers/mdx/shaders/sd.vert.js
 @@ -12,6 +12,20 @@ uniform vec2 u_uvTrans;
@@ -4414,7 +5245,7 @@ index 07551006c528c306300e73651267dadb9c6ed66a..c19659e9a6ea842316496fd6ccd70f9a
    gl_Position = u_VP * vec4(position, 1.0);
  }
 diff --git a/dist/cjs/viewer/handlers/w3x/doodad.js b/dist/cjs/viewer/handlers/w3x/doodad.js
-index 686c819cbb120292eed233af66bae7fe41cd1941..d1dda39b2f9e793b6edb049adbefc99b62b4274e 100644
+index 438d390..03b0be9 100644
 --- a/dist/cjs/viewer/handlers/w3x/doodad.js
 +++ b/dist/cjs/viewer/handlers/w3x/doodad.js
 @@ -14,6 +14,10 @@ class Doodad extends widget_1.Widget {
@@ -4429,7 +5260,7 @@ index 686c819cbb120292eed233af66bae7fe41cd1941..d1dda39b2f9e793b6edb049adbefc99b
          this.row = row;
      }
 diff --git a/dist/cjs/viewer/handlers/w3x/map.js b/dist/cjs/viewer/handlers/w3x/map.js
-index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b7ed84f60 100644
+index e4c8ea7..4928c9e 100644
 --- a/dist/cjs/viewer/handlers/w3x/map.js
 +++ b/dist/cjs/viewer/handlers/w3x/map.js
 @@ -11,17 +11,54 @@ const variations_1 = require("./variations");
@@ -4652,7 +5483,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
          this.waterTextures.length = 0;
          this.maxDeepColor.set([waterRow.number('Dmax_R'), waterRow.number('Dmax_G'), waterRow.number('Dmax_B'), waterRow.number('Dmax_A')]);
          this.minDeepColor.set([waterRow.number('Dmin_R'), waterRow.number('Dmin_G'), waterRow.number('Dmin_B'), waterRow.number('Dmin_A')]);
-@@ -199,6 +301,102 @@ class War3MapViewerMap {
+@@ -199,6 +301,103 @@ class War3MapViewerMap {
          const cliffs = {};
          this.columns = columns - 1;
          this.rows = rows - 1;
@@ -4752,10 +5583,11 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
 +                }
 +            }
 +        }
++        this.rompFlags = romp; // cornerTexture() asks it, from the tiles below on
          for (let y = 0; y < rows; y++) {
              for (let x = 0; x < columns; x++) {
                  const bottomLeft = corners[y][x];
-@@ -209,8 +407,15 @@ class War3MapViewerMap {
+@@ -209,8 +408,15 @@ class War3MapViewerMap {
                  if (y < rows - 1 && x < columns - 1) {
                      // Water can be used with cliffs and normal corners, so store water state regardless.
                      waterFlags[instance] = this.isWater(x, y);
@@ -4773,7 +5605,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
                          const bottomLeftLayer = bottomLeft.layerHeight;
                          const bottomRightLayer = corners[y][x + 1].layerHeight;
                          const topLeftLayer = corners[y + 1][x].layerHeight;
-@@ -234,38 +439,30 @@ class War3MapViewerMap {
+@@ -234,38 +440,30 @@ class War3MapViewerMap {
                          }
                      }
                      else {
@@ -4831,13 +5663,13 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
          const gl = this.viewer.gl;
          const webgl = this.viewer.webgl;
          this.vertexBuffer = gl.createBuffer();
-@@ -278,10 +475,25 @@ class War3MapViewerMap {
+@@ -278,10 +476,42 @@ class War3MapViewerMap {
          gl.bindTexture(gl.TEXTURE_2D, this.cliffHeightMap);
          webgl.setTextureMode(gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE, gl.NEAREST, gl.NEAREST);
          gl.texImage2D(gl.TEXTURE_2D, 0, gl.ALPHA, columns, rows, 0, gl.ALPHA, gl.FLOAT, cliffHeights);
 +        // OpenWar3: the ground's height map carries TWO heights per corner. Alpha is where the
 +        // corner IS (ground + cliff layer + the ramp's half layer) and positions the mesh, as
-+        // stock. Luminance is the raw ground height alone, and is what the ground LIGHTS by:
++        // stock. Red is the raw ground height alone, and is what the ground LIGHTS by:
 +        // a slope taken across the cliff layers tilts every tile beside a cliff or a ramp as
 +        // though it were a 27-degree hill, and under Lordaeron's low south-west sun that drew a
 +        // dark band along every cliff edge and an outline round every ramp. Both references
@@ -4845,20 +5677,37 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
 +        // final one (HiveWE terrain.vert `ground_heights` vs `cliff_levels`; Warsmash
 +        // TerrainShaders.Terrain `height_texture` vs `height_cliff_texture`). One texture
 +        // rather than a second sampler because the ground pass already holds units 0-15.
-+        const groundAndCornerHeights = new Float32Array(columns * rows * 2);
-+        for (let i = 0, l = columns * rows; i < l; i++) {
-+            groundAndCornerHeights[i * 2] = cliffHeights[i];
-+            groundAndCornerHeights[i * 2 + 1] = cornerHeights[i];
++        // Green and blue are for the CLIFF pass (cliffs.vert): 1 where the edge from this corner
++        // north (green) or east (blue) has drawn ground on a side of it. A cliff or ramp model is
++        // authored for its own corners' layers, and the ground beside it is not always there: a
++        // ramp entrance lifts its low corners half a layer, so wherever a ramp ran into a cliff
++        // the two borders parted and the void showed through as a black wedge (424 such edges
++        // in Founders of the North, 1193 in 57 of an install's 325 maps).
++        const drawsGround = (x, y) => {
++            if (x < 0 || y < 0 || x >= columns - 1 || y >= rows - 1) {
++                return false;
++            }
++            return !romp[y * this.columns + x] && (!this.isCliff(x, y) || this.isRampEntrance(x, y));
++        };
++        const groundAndCornerHeights = new Float32Array(columns * rows * 4);
++        for (let y = 0, i = 0; y < rows; y++) {
++            for (let x = 0; x < columns; x++, i++) {
++                const here = drawsGround(x, y);
++                groundAndCornerHeights[i * 4] = cliffHeights[i];
++                groundAndCornerHeights[i * 4 + 1] = here || drawsGround(x - 1, y) ? 1 : 0;
++                groundAndCornerHeights[i * 4 + 2] = here || drawsGround(x, y - 1) ? 1 : 0;
++                groundAndCornerHeights[i * 4 + 3] = cornerHeights[i];
++            }
 +        }
          this.heightMap = gl.createTexture();
          gl.bindTexture(gl.TEXTURE_2D, this.heightMap);
          webgl.setTextureMode(gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE, gl.NEAREST, gl.NEAREST);
 -        gl.texImage2D(gl.TEXTURE_2D, 0, gl.ALPHA, columns, rows, 0, gl.ALPHA, gl.FLOAT, cornerHeights);
-+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE_ALPHA, columns, rows, 0, gl.LUMINANCE_ALPHA, gl.FLOAT, groundAndCornerHeights);
++        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, columns, rows, 0, gl.RGBA, gl.FLOAT, groundAndCornerHeights);
          this.waterHeightMap = gl.createTexture();
          gl.bindTexture(gl.TEXTURE_2D, this.waterHeightMap);
          webgl.setTextureMode(gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE, gl.NEAREST, gl.NEAREST);
-@@ -291,10 +503,17 @@ class War3MapViewerMap {
+@@ -291,10 +521,16 @@ class War3MapViewerMap {
          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(instanceCount).map((currentValue, index) => index), gl.STATIC_DRAW);
          this.textureBuffer = gl.createBuffer();
          gl.bindBuffer(gl.ARRAY_BUFFER, this.textureBuffer);
@@ -4873,12 +5722,11 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
 +        // those bytes back into the buffers. DYNAMIC_DRAW above says so to the driver.
 +        this.cornerTextures = cornerTextures;
 +        this.cornerVariations = cornerVariations;
-+        this.rompFlags = romp;
 +        this.blightDirty = new Set();
          this.waterBuffer = gl.createBuffer();
          gl.bindBuffer(gl.ARRAY_BUFFER, this.waterBuffer);
          gl.bufferData(gl.ARRAY_BUFFER, waterFlags, gl.STATIC_DRAW);
-@@ -315,6 +534,165 @@ class War3MapViewerMap {
+@@ -315,6 +551,165 @@ class War3MapViewerMap {
          this.cliffModels = await Promise.all(cliffPromisesForReal);
          this.cliffsReady = true;
      }
@@ -5044,7 +5892,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
      loadDoodadsAndDestructibles() {
          const mpqFile = this.map.get('war3map.doo');
          if (!mpqFile) {
-@@ -354,11 +732,34 @@ class War3MapViewerMap {
+@@ -354,11 +749,34 @@ class War3MapViewerMap {
                              promise = this.load(mpqFile.name);
                          }
                          else {
@@ -5081,7 +5929,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
                              }
                          });
                      }
-@@ -371,32 +772,8 @@ class War3MapViewerMap {
+@@ -371,32 +789,8 @@ class War3MapViewerMap {
                  console.warn(`Failed to load doodad/destructible ID ${doodad.id}: ${e}`);
              }
          }
@@ -5116,7 +5964,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
          this.doodadsReady = true;
          this.anyReady = true;
      }
-@@ -459,10 +836,6 @@ class War3MapViewerMap {
+@@ -459,10 +853,6 @@ class War3MapViewerMap {
       */
      update() {
          if (this.anyReady) {
@@ -5127,7 +5975,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
              for (const doodad of this.doodads) {
                  doodad.update();
              }
-@@ -471,6 +844,14 @@ class War3MapViewerMap {
+@@ -471,6 +861,14 @@ class War3MapViewerMap {
              }
          }
      }
@@ -5142,7 +5990,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
      /**
       * Render the map.
       */
-@@ -485,6 +866,31 @@ class War3MapViewerMap {
+@@ -485,6 +883,31 @@ class War3MapViewerMap {
              worldScene.renderTranslucent();
          }
      }
@@ -5174,7 +6022,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
      renderGround() {
          if (this.terrainReady) {
              const gl = this.viewer.gl;
-@@ -503,6 +909,8 @@ class War3MapViewerMap {
+@@ -503,6 +926,8 @@ class War3MapViewerMap {
              gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
              webgl.useShader(shader);
              gl.uniformMatrix4fv(uniforms['u_VP'], false, this.worldScene.camera.viewProjectionMatrix);
@@ -5183,7 +6031,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
              gl.uniform2fv(uniforms['u_offset'], this.centerOffset);
              gl.uniform2f(uniforms['u_size'], this.columns, this.rows);
              gl.uniform1i(uniforms['u_heightMap'], 15);
-@@ -527,15 +935,32 @@ class War3MapViewerMap {
+@@ -527,15 +952,32 @@ class War3MapViewerMap {
                  gl.uniform1i(uniforms[`u_tilesets[${i}]`], i);
                  webgl.bindTexture(tilesetTextures[i], i);
              }
@@ -5223,7 +6071,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
              }
              instancedArrays.vertexAttribDivisorANGLE(texturesAttrib, 0);
              instancedArrays.vertexAttribDivisorANGLE(variationsAttrib, 0);
-@@ -558,11 +983,19 @@ class War3MapViewerMap {
+@@ -558,11 +1000,19 @@ class War3MapViewerMap {
              gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
              webgl.useShader(shader);
              gl.uniformMatrix4fv(uniforms['u_VP'], false, this.worldScene.camera.viewProjectionMatrix);
@@ -5243,7 +6091,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
              gl.uniform1f(uniforms['u_offsetHeight'], this.waterHeightOffset);
              gl.uniform4fv(uniforms['u_maxDeepColor'], this.maxDeepColor);
              gl.uniform4fv(uniforms['u_minDeepColor'], this.minDeepColor);
-@@ -582,7 +1015,14 @@ class War3MapViewerMap {
+@@ -582,7 +1032,14 @@ class War3MapViewerMap {
              gl.vertexAttribPointer(isWaterAttrib, 1, gl.UNSIGNED_BYTE, false, 1, 0);
              instancedArrays.vertexAttribDivisorANGLE(isWaterAttrib, 1);
              gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.faceBuffer);
@@ -5259,7 +6107,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
              instancedArrays.vertexAttribDivisorANGLE(isWaterAttrib, 0);
              instancedArrays.vertexAttribDivisorANGLE(instanceAttrib, 0);
          }
-@@ -599,6 +1039,8 @@ class War3MapViewerMap {
+@@ -599,19 +1056,40 @@ class War3MapViewerMap {
              gl.disable(gl.BLEND);
              shader.use();
              gl.uniformMatrix4fv(uniforms['u_VP'], false, this.worldScene.camera.viewProjectionMatrix);
@@ -5268,7 +6116,16 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
              gl.uniform1i(uniforms['u_heightMap'], 0);
              gl.uniform2f(uniforms['u_pixel'], 1 / (this.columns + 1), 1 / (this.rows + 1));
              gl.uniform2fv(uniforms['u_centerOffset'], this.centerOffset);
-@@ -612,6 +1054,23 @@ class War3MapViewerMap {
+             gl.uniform1i(uniforms['u_texture1'], 1);
+             gl.uniform1i(uniforms['u_texture2'], 2);
+             gl.activeTexture(gl.TEXTURE0);
+-            gl.bindTexture(gl.TEXTURE_2D, this.cliffHeightMap);
++            // OpenWar3: the ground's own map, not cliffHeightMap (which is its red channel):
++            // the cliffs meet the ground where the ground IS. See cliffs.vert.
++            gl.bindTexture(gl.TEXTURE_2D, this.heightMap);
+             gl.activeTexture(gl.TEXTURE1);
+             gl.bindTexture(gl.TEXTURE_2D, this.cliffTextures[0].webglResource);
+             if (this.cliffTextures.length > 1) {
                  gl.activeTexture(gl.TEXTURE2);
                  gl.bindTexture(gl.TEXTURE_2D, this.cliffTextures[1].webglResource);
              }
@@ -5292,7 +6149,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
              // Set instanced attributes.
              if (!vertexArrayObject) {
                  instancedArrays.vertexAttribDivisorANGLE(attribs['a_instancePosition'], 1);
-@@ -671,6 +1130,86 @@ class War3MapViewerMap {
+@@ -671,6 +1149,86 @@ class War3MapViewerMap {
          const topRight = corners[row + 1][column + 1].layerHeight;
          return bottomLeft !== bottomRight || bottomLeft !== topLeft || bottomLeft !== topRight;
      }
@@ -5379,7 +6236,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
      /**
       * Is the tile at the given column and row water?
       */
-@@ -692,6 +1231,108 @@ class War3MapViewerMap {
+@@ -692,6 +1250,108 @@ class War3MapViewerMap {
          }
          return 0;
      }
@@ -5488,7 +6345,39 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
      /**
       * Get the ground texture of a corner, whether it's normal ground, a cliff, or a blighted corner.
       */
-@@ -730,17 +1371,37 @@ class War3MapViewerMap {
+@@ -699,11 +1359,20 @@ class War3MapViewerMap {
+         const corners = this.corners;
+         const columns = this.columns;
+         const rows = this.rows;
++        const corner = corners[row][column];
++        // OpenWar3: a corner beside a cliff wears the cliff type's own ground, EXCEPT where it
++        // belongs to a ramp: the sloped ground of a ramp's entrance is drawn in the tile the map
++        // painted there, and only a corner under a ramp MODEL (`romp`) goes back to the cliff's
++        // (HiveWE terrain.ixx `real_tile_texture`: `romp || (cliff && !ramp)`). Without that test
++        // every ramp lost its road: the cobbles stopped at the foot and began again at the top.
++        const romp = this.rompFlags;
+         for (let y = -1; y < 1; y++) {
+             for (let x = -1; x < 1; x++) {
+-                if (column + x > 0 && column + x < columns - 1 && row + y > 0 && row + y < rows - 1) {
+-                    if (this.isCliff(column + x, row + y)) {
+-                        let texture = corners[row + y][column + x].cliffTexture;
++                const cx = column + x;
++                const cy = row + y;
++                if (cx > 0 && cx < columns - 1 && cy > 0 && cy < rows - 1) {
++                    if ((romp && romp[cy * columns + cx]) || (!corner.ramp && this.isCliff(cx, cy))) {
++                        let texture = corners[cy][cx].cliffTexture;
+                         if (texture === 15) {
+                             texture = 1;
+                         }
+@@ -712,7 +1381,6 @@ class War3MapViewerMap {
+                 }
+             }
+         }
+-        const corner = corners[row][column];
+         // Is this corner blighted?
+         if (corner.blight) {
+             return this.blightTextureIndex;
+@@ -730,17 +1398,37 @@ class War3MapViewerMap {
      applyModificationTable(dataMap, metadataMap, modificationTable) {
          for (const modificationObject of modificationTable.objects) {
              let row;
@@ -5531,7 +6420,7 @@ index aa17075e9f0227f0b31c8299f1e0454b6342930a..1a3d7c565cd1165b9e1655e21b15368b
                  const metadata = metadataMap.getRow(modification.id);
                  if (metadata) {
 diff --git a/dist/cjs/viewer/handlers/w3x/shaders/cliffs.frag.js b/dist/cjs/viewer/handlers/w3x/shaders/cliffs.frag.js
-index a6f54eb0d0f30a39bbe42a959e072cf6c0f664d5..f67b5d69ef088a653c5cdaaa702057ce5153b117 100644
+index c2a2706..e00a558 100644
 --- a/dist/cjs/viewer/handlers/w3x/shaders/cliffs.frag.js
 +++ b/dist/cjs/viewer/handlers/w3x/shaders/cliffs.frag.js
 @@ -9,6 +9,45 @@ ${precision_glsl_1.default}
@@ -5624,10 +6513,10 @@ index a6f54eb0d0f30a39bbe42a959e072cf6c0f664d5..f67b5d69ef088a653c5cdaaa702057ce
  }
  `;
 diff --git a/dist/cjs/viewer/handlers/w3x/shaders/cliffs.vert.js b/dist/cjs/viewer/handlers/w3x/shaders/cliffs.vert.js
-index 6007c18a505e37583bbbbeddb33fa8f6ddd125cf..40c8e7ab6c2d1567636aba1e2bfc455723135aac 100644
+index 797d91b..7cc676c 100644
 --- a/dist/cjs/viewer/handlers/w3x/shaders/cliffs.vert.js
 +++ b/dist/cjs/viewer/handlers/w3x/shaders/cliffs.vert.js
-@@ -17,25 +17,55 @@ varying vec2 v_uv;
+@@ -17,29 +17,85 @@ varying vec2 v_uv;
  varying float v_texture;
  varying vec3 v_position;
  
@@ -5642,11 +6531,17 @@ index 6007c18a505e37583bbbbeddb33fa8f6ddd125cf..40c8e7ab6c2d1567636aba1e2bfc4557
    vec2 halfPixel = u_pixel * 0.5;
 +  vec2 f = floor(c);
 +  vec2 t = c - f;
-+  float bottomLeft = texture2D(u_heightMap, f * u_pixel + halfPixel).a;
-+  float bottomRight = texture2D(u_heightMap, (f + vec2(1.0, 0.0)) * u_pixel + halfPixel).a;
-+  float topLeft = texture2D(u_heightMap, (f + vec2(0.0, 1.0)) * u_pixel + halfPixel).a;
-+  float topRight = texture2D(u_heightMap, (f + vec2(1.0, 1.0)) * u_pixel + halfPixel).a;
++  float bottomLeft = texture2D(u_heightMap, f * u_pixel + halfPixel).r;
++  float bottomRight = texture2D(u_heightMap, (f + vec2(1.0, 0.0)) * u_pixel + halfPixel).r;
++  float topLeft = texture2D(u_heightMap, (f + vec2(0.0, 1.0)) * u_pixel + halfPixel).r;
++  float topRight = texture2D(u_heightMap, (f + vec2(1.0, 1.0)) * u_pixel + halfPixel).r;
 +  return mix(mix(bottomLeft, bottomRight, t.x), mix(topLeft, topRight, t.x), t.y);
++}
++
++// OpenWar3: one corner of the ground's height map: r the raw ground height, a the height the
++// ground is DRAWN at, g and b whether the edge north and the edge east of it border drawn ground.
++vec4 corner(vec2 c) {
++  return texture2D(u_heightMap, c * u_pixel + u_pixel * 0.5);
 +}
 +
 +// OpenWar3: is this model-space coordinate on a multiple of step (within a world unit)?
@@ -5659,7 +6554,22 @@ index 6007c18a505e37583bbbbeddb33fa8f6ddd125cf..40c8e7ab6c2d1567636aba1e2bfc4557
 +  // are translation-only and anchored on a cell corner, so this is exact on the grid.
 +  vec2 cell = (a_instancePosition.xy + a_position.xy - u_centerOffset.xy) / 128.0;
 +  float height = groundAt(cell);
-+
+ 
+-  // The bottom left corner of the map tile this vertex is on.
+-  vec2 corner = floor((a_instancePosition.xy - vec2(1.0, 0.0) - u_centerOffset.xy) / 128.0);
+-
+-  // Get the 4 closest heights in the height map.
+-  float bottomLeft = texture2D(u_heightMap, corner * u_pixel + halfPixel).a;
+-  float bottomRight = texture2D(u_heightMap, (corner + vec2(1.0, 0.0)) * u_pixel + halfPixel).a;
+-  float topLeft = texture2D(u_heightMap, (corner + vec2(0.0, 1.0)) * u_pixel + halfPixel).a;
+-  float topRight = texture2D(u_heightMap, (corner + vec2(1.0, 1.0)) * u_pixel + halfPixel).a;
+-  
+-  // Do a bilinear interpolation between the heights to get the final value.
+-  float bottom = mix(bottomRight, bottomLeft, -a_position.x / 128.0);
+-  float top = mix(topRight, topLeft, -a_position.x / 128.0);
+-  float height = mix(bottom, top, a_position.y / 128.0);
+-
+-  v_normal = a_normal;
 +  // OpenWar3: where the mesh MEETS the ground, light it as the ground. A cliff or ramp model
 +  // carries smoothed normals, so the vertex it shares with the grass leans towards its own
 +  // slope or wall (a ramp's flat border sits ~25 degrees off vertical), while the ground beside
@@ -5680,28 +6590,37 @@ index 6007c18a505e37583bbbbeddb33fa8f6ddd125cf..40c8e7ab6c2d1567636aba1e2bfc4557
 +    float hU = groundAt(cell + vec2(0.0, 1.0));
 +    normal = vec3(hL - hR, hD - hU, 2.0);
 +  }
- 
--  // The bottom left corner of the map tile this vertex is on.
--  vec2 corner = floor((a_instancePosition.xy - vec2(1.0, 0.0) - u_centerOffset.xy) / 128.0);
--
--  // Get the 4 closest heights in the height map.
--  float bottomLeft = texture2D(u_heightMap, corner * u_pixel + halfPixel).a;
--  float bottomRight = texture2D(u_heightMap, (corner + vec2(1.0, 0.0)) * u_pixel + halfPixel).a;
--  float topLeft = texture2D(u_heightMap, (corner + vec2(0.0, 1.0)) * u_pixel + halfPixel).a;
--  float topRight = texture2D(u_heightMap, (corner + vec2(1.0, 1.0)) * u_pixel + halfPixel).a;
--  
--  // Do a bilinear interpolation between the heights to get the final value.
--  float bottom = mix(bottomRight, bottomLeft, -a_position.x / 128.0);
--  float top = mix(topRight, topLeft, -a_position.x / 128.0);
--  float height = mix(bottom, top, a_position.y / 128.0);
--
--  v_normal = a_normal;
++
 +  v_normal = normal;
    v_uv = a_uv;
    v_texture = a_instanceTexture;
    v_position = a_position + vec3(a_instancePosition.xy, a_instancePosition.z + height * 128.0);
+ 
++  // OpenWar3: close the seam. Where the mesh stands on a corner, or on an edge the ground is
++  // drawn up to, it takes the height the ground has there. Nearly always that is where it
++  // already is; beside a ramp's raised corner it is up to a layer away, and the gap between was
++  // a hole in the world. Edges between two cliff pieces keep the shape they were modelled with.
++  vec2 near = floor(cell + 0.5);
++  vec2 off = abs(cell - near) * 128.0;
++  if (off.x < 1.0 && off.y < 1.0) {
++    v_position.z = corner(near).a * 128.0;
++  } else if (off.x < 1.0) {
++    vec4 south = corner(vec2(near.x, floor(cell.y)));
++    if (south.g > 0.5) {
++      v_position.z = mix(south.a, corner(vec2(near.x, floor(cell.y) + 1.0)).a, fract(cell.y)) * 128.0;
++    }
++  } else if (off.y < 1.0) {
++    vec4 west = corner(vec2(floor(cell.x), near.y));
++    if (west.b > 0.5) {
++      v_position.z = mix(west.a, corner(vec2(floor(cell.x) + 1.0, near.y)).a, fract(cell.x)) * 128.0;
++    }
++  }
++
+   gl_Position = u_VP * vec4(v_position, 1.0);
+ }
+ `;
 diff --git a/dist/cjs/viewer/handlers/w3x/shaders/ground.frag.js b/dist/cjs/viewer/handlers/w3x/shaders/ground.frag.js
-index 44c42cba99df4322b854100706ec1132462b494c..fc8d5d6b31f3fff445a610eb9138c4e01093fd0c 100644
+index 70449d8..1d52176 100644
 --- a/dist/cjs/viewer/handlers/w3x/shaders/ground.frag.js
 +++ b/dist/cjs/viewer/handlers/w3x/shaders/ground.frag.js
 @@ -6,11 +6,36 @@ ${precision_glsl_1.default}
@@ -5816,7 +6735,7 @@ index 44c42cba99df4322b854100706ec1132462b494c..fc8d5d6b31f3fff445a610eb9138c4e0
  `;
  exports.default = shader;
 diff --git a/dist/cjs/viewer/handlers/w3x/shaders/ground.vert.js b/dist/cjs/viewer/handlers/w3x/shaders/ground.vert.js
-index d83aa68ffa110e53ecfb0362fe71a877b14295f8..3eb05a67c12a441db1d71b73aa5ff38bf6a3ae92 100644
+index 26a5b4c..9730aac 100644
 --- a/dist/cjs/viewer/handlers/w3x/shaders/ground.vert.js
 +++ b/dist/cjs/viewer/handlers/w3x/shaders/ground.vert.js
 @@ -5,7 +5,12 @@ uniform mat4 u_VP;
@@ -5896,7 +6815,7 @@ index d83aa68ffa110e53ecfb0362fe71a877b14295f8..3eb05a67c12a441db1d71b73aa5ff38b
      v_uv[0] = vec2(0.0);
      v_uv[1] = vec2(0.0);
 diff --git a/dist/cjs/viewer/handlers/w3x/shaders/water.frag.js b/dist/cjs/viewer/handlers/w3x/shaders/water.frag.js
-index 2bbd6cf15137003a836ecdfc47f78f2c8f1509bd..a9389d5eb08a632e5e3738fbd4548fc818802203 100644
+index 6f31791..b1bb515 100644
 --- a/dist/cjs/viewer/handlers/w3x/shaders/water.frag.js
 +++ b/dist/cjs/viewer/handlers/w3x/shaders/water.frag.js
 @@ -6,11 +6,58 @@ ${precision_glsl_1.default}
@@ -5960,7 +6879,7 @@ index 2bbd6cf15137003a836ecdfc47f78f2c8f1509bd..a9389d5eb08a632e5e3738fbd4548fc8
  `;
  exports.default = shader;
 diff --git a/dist/cjs/viewer/handlers/w3x/shaders/water.vert.js b/dist/cjs/viewer/handlers/w3x/shaders/water.vert.js
-index 280e92364a37cce4e4b4c2faf4c2e9cf41d6e20e..b902028f617d8dc0446a7bbf2038ab55f86a320d 100644
+index 3839c8a..436925b 100644
 --- a/dist/cjs/viewer/handlers/w3x/shaders/water.vert.js
 +++ b/dist/cjs/viewer/handlers/w3x/shaders/water.vert.js
 @@ -7,6 +7,7 @@ uniform sampler2D u_waterHeightMap;
@@ -6005,7 +6924,7 @@ index 280e92364a37cce4e4b4c2faf4c2e9cf41d6e20e..b902028f617d8dc0446a7bbf2038ab55
      gl_Position = vec4(0.0);
    }
 diff --git a/dist/cjs/viewer/handlers/w3x/terrainmodel.js b/dist/cjs/viewer/handlers/w3x/terrainmodel.js
-index dd37526adf9681c5fb613317fa809529b3375891..2f866f133324da1e3dbddbbd03cb606daa63cd95 100644
+index 4a294da..1dab0bb 100644
 --- a/dist/cjs/viewer/handlers/w3x/terrainmodel.js
 +++ b/dist/cjs/viewer/handlers/w3x/terrainmodel.js
 @@ -69,8 +69,16 @@ class TerrainModel {
@@ -6026,7 +6945,7 @@ index dd37526adf9681c5fb613317fa809529b3375891..2f866f133324da1e3dbddbbd03cb606d
          const gl = viewer.gl;
          const webgl = viewer.webgl;
 diff --git a/dist/cjs/viewer/handlers/w3x/viewer.js b/dist/cjs/viewer/handlers/w3x/viewer.js
-index af184f81fa3edac90adecbdf033f6afb1efe6874..5ccbccb37d3eb85208c7f4d90a80a93f0ef9d0a2 100644
+index fe143f7..e449f8e 100644
 --- a/dist/cjs/viewer/handlers/w3x/viewer.js
 +++ b/dist/cjs/viewer/handlers/w3x/viewer.js
 @@ -45,7 +45,10 @@ class War3MapViewer extends viewer_1.default {
@@ -6042,10 +6961,22 @@ index af184f81fa3edac90adecbdf033f6afb1efe6874..5ccbccb37d3eb85208c7f4d90a80a93f
      async loadBaseFiles() {
          const promises = [
 diff --git a/dist/cjs/viewer/modelinstance.js b/dist/cjs/viewer/modelinstance.js
-index b7e6793a58d29c7f948d29f2e2b5afb1d0b8c247..136412fc5a83071f1fbf6b1f2fdde2dc476b118f 100644
+index 95256d9..b0000af 100644
 --- a/dist/cjs/viewer/modelinstance.js
 +++ b/dist/cjs/viewer/modelinstance.js
-@@ -108,6 +108,10 @@ class ModelInstance extends node_1.Node {
+@@ -60,6 +60,11 @@ class ModelInstance extends node_1.Node {
+      * Equivalent to scene.removeInstance(instance).
+      */
+     detach() {
++        // OpenWar3: a model hung on a body's bone takes its count with it (Node.setParent).
++        if (this.ow3HungOn) {
++            this.ow3HungOn.ow3Hung = Math.max(0, (this.ow3HungOn.ow3Hung || 0) - 1);
++            this.ow3HungOn = null;
++        }
+         if (this.scene) {
+             return this.scene.removeInstance(this);
+         }
+@@ -108,6 +113,10 @@ class ModelInstance extends node_1.Node {
              // Update child nodes if there are any, such as instances parented to instances.
              super.update(dt);
          }
@@ -6056,11 +6987,44 @@ index b7e6793a58d29c7f948d29f2e2b5afb1d0b8c247..136412fc5a83071f1fbf6b1f2fdde2dc
      }
      updateAnimations(_dt) {
      }
+diff --git a/dist/cjs/viewer/node.js b/dist/cjs/viewer/node.js
+index 74089bf..f861574 100644
+--- a/dist/cjs/viewer/node.js
++++ b/dist/cjs/viewer/node.js
+@@ -160,6 +160,19 @@ class Node {
+      * Sets the node's parent.
+      */
+     setParent(parent) {
++        // OpenWar3: how many models hang on a body's bones (`ow3Hung`). Scene.update re-poses a
++        // body on a shared skeleton only every other frame on a phone and draws just the body on
++        // the frames between, so a body carrying one (a buff's art on a bone: the Fountain of
++        // Health's swirl) must not take that path, or the art flickers at half the frame rate.
++        if (this.ow3HungOn) {
++            this.ow3HungOn.ow3Hung = Math.max(0, (this.ow3HungOn.ow3Hung || 0) - 1);
++            this.ow3HungOn = null;
++        }
++        const owner = parent && parent.ow3Owner;
++        if (owner) {
++            owner.ow3Hung = (owner.ow3Hung || 0) + 1;
++            this.ow3HungOn = owner;
++        }
+         // If the node already had a parent, detach from it first.
+         if (this.parent) {
+             const children = this.parent.children;
 diff --git a/dist/cjs/viewer/scene.js b/dist/cjs/viewer/scene.js
-index a0afb42d37e29fad5cc54a9067fd96c37e314b4f..13e9a46d278380d89e69169b525e32df741c3a35 100644
+index afd956b..a2e0658 100644
 --- a/dist/cjs/viewer/scene.js
 +++ b/dist/cjs/viewer/scene.js
-@@ -13,6 +13,21 @@ const emittedobjectupdater_1 = require("./emittedobjectupdater");
+@@ -4,6 +4,8 @@ const gl_matrix_1 = require("gl-matrix");
+ const camera_1 = require("./camera");
+ const grid_1 = require("./grid");
+ const emittedobjectupdater_1 = require("./emittedobjectupdater");
++const emittergroup_1 = require("./handlers/mdx/emittergroup");
++const geometryemitterfuncs_1 = require("./handlers/mdx/geometryemitterfuncs");
+ /**
+  * A scene.
+  *
+@@ -13,6 +15,21 @@ const emittedobjectupdater_1 = require("./emittedobjectupdater");
   * If audio is enabled, the AudioContext's listener's location will be updated automatically.
   * Note that due to browser policies, this may be done only after user interaction with the web page.
   */
@@ -6082,7 +7046,7 @@ index a0afb42d37e29fad5cc54a9067fd96c37e314b4f..13e9a46d278380d89e69169b525e32df
  class Scene {
      constructor(viewer) {
          this.camera = new camera_1.default();
-@@ -52,6 +67,16 @@ class Scene {
+@@ -52,6 +69,16 @@ class Scene {
           * Affects HD MDX and M3 models.
           */
          this.lightPosition = gl_matrix_1.vec3.fromValues(0, 0, 10000);
@@ -6099,7 +7063,7 @@ index a0afb42d37e29fad5cc54a9067fd96c37e314b4f..13e9a46d278380d89e69169b525e32df
          this.viewer = viewer;
          const canvas = viewer.canvas;
          const width = canvas.width;
-@@ -169,9 +194,18 @@ class Scene {
+@@ -169,9 +196,18 @@ class Scene {
          const instances = this.instances;
          this.visibleCells = 0;
          this.visibleInstances = 0;
@@ -6119,7 +7083,7 @@ index a0afb42d37e29fad5cc54a9067fd96c37e314b4f..13e9a46d278380d89e69169b525e32df
                  this.visibleCells += 1;
                  for (const instance of cell.instances) {
                      // If an instance is rendered, wasn't updated on this frame, and has no parent, update it.
-@@ -179,11 +213,63 @@ class Scene {
+@@ -179,11 +215,63 @@ class Scene {
                      // Note that the update frame is needed because instances can exist in any number of cells at the same time.
                      if (instance.rendered && instance.updateFrame < frame && !instance.parent) {
                          instance.updateFrame = frame;
@@ -6132,7 +7096,7 @@ index a0afb42d37e29fad5cc54a9067fd96c37e314b4f..13e9a46d278380d89e69169b525e32df
 +                        // `ow3DynamicStride`th frame: its skeleton is in its own space and its matrix
 +                        // follows it every frame (u_instance), so only the clip steps at 30 Hz.
 +                        const dStride = this.ow3DynamicStride ?? 1;
-+                        const stride = instance.ow3Static ? sStride : dStride > 1 && instance.ow3LocalPose === true && instance.ow3SharedTexture && instance.children.length === 0 ? dStride : 1;
++                        const stride = instance.ow3Static ? sStride : dStride > 1 && instance.ow3LocalPose === true && instance.ow3SharedTexture && instance.children.length === 0 && !instance.ow3Hung ? dStride : 1;
 +                        if (stride > 1 && (frame + (instance.ow3Phase ?? (instance.ow3Phase = (Math.random() * 4) | 0))) % stride !== 0 && instance.ow3Frame !== undefined
 +                            // …but never in a pose evicted while the camera was away (ow3GrowPose).
 +                            && !(instance.ow3LodPose && instance.ow3LodPose.dead)) {
@@ -6143,10 +7107,10 @@ index a0afb42d37e29fad5cc54a9067fd96c37e314b4f..13e9a46d278380d89e69169b525e32df
 +                        }
 +                        const owed = ow3Owed(instance, frame, ow3Clock, dt, this.ow3HiddenStride ?? 1);
 +                        instance.update(owed);
-+                    }
-+                }
-+            }
-+        }
+                     }
+                 }
+             }
+         }
 +        // OpenWar3: …and everything the camera cannot see still KEEPS TIME. Stock, an instance
 +        // outside the frustum was simply not updated: its clip stood still, `sequenceEnded`
 +        // never came, and an animation EVENT (a spawned model, a splat, an ubersplat) keyed
@@ -6176,15 +7140,15 @@ index a0afb42d37e29fad5cc54a9067fd96c37e314b4f..13e9a46d278380d89e69169b525e32df
 +                    const owed = ow3Owed(instance, frame, ow3Clock, dt, stride);
 +                    if (instance.ow3TickHidden) {
 +                        instance.ow3TickHidden(owed * instance.timeScale);
-                     }
-                 }
-             }
-         }
++                    }
++                }
++            }
++        }
 +        ow3Hidden.length = 0;
          // Sort the visible instances based on depth.
          instances.length = this.visibleInstances;
          instances.sort((a, b) => a.depth - b.depth);
-@@ -222,6 +308,39 @@ class Scene {
+@@ -222,6 +310,39 @@ class Scene {
       */
      renderOpaque() {
          const instances = this.instances;
@@ -6224,8 +7188,48 @@ index a0afb42d37e29fad5cc54a9067fd96c37e314b4f..13e9a46d278380d89e69169b525e32df
          for (let i = 0, l = instances.length; i < l; i++) {
              instances[i].renderOpaque();
          }
+@@ -233,8 +354,37 @@ class Scene {
+      */
+     renderTranslucent() {
+         const instances = this.instances;
+-        for (let i = instances.length - 1; i >= 0; i--) {
+-            instances[i].renderTranslucent();
++        // OpenWar3: the emitters every copy of a model shares are collected while the instances
++        // draw (mdx/emittergroup.js, geometryemitterfuncs.js ow3Batchable) and drawn here, one
++        // call per emitter for all of its copies. Open only for this loop, so an emitter group
++        // drawn anywhere else draws itself.
++        const batches = this.ow3Batches || (this.ow3Batches = new Map());
++        this.ow3BatchesOpen = true;
++        try {
++            for (let i = instances.length - 1; i >= 0; i--) {
++                instances[i].renderTranslucent();
++            }
++        }
++        finally {
++            this.ow3BatchesOpen = false;
++        }
++        if (batches.size > 0) {
++            const viewer = this.viewer;
++            const shader = viewer.sharedCache.get('mdx').particlesShader;
++            (0, emittergroup_1.ow3BeginRun)(viewer, this);
++            for (const list of batches.values()) {
++                (0, geometryemitterfuncs_1.ow3DrawBatch)(list, shader);
++            }
++            batches.clear();
++        }
++        // OpenWar3: the end of an emitter RUN (mdx/emittergroup.js). Whatever draws next — the
++        // fog veil, the ubersplats, the weather — takes its program with `gl.useProgram` and
++        // never through WebGL.useShader, so the particle program's divisors are put back here.
++        const webgl = this.viewer && this.viewer.webgl;
++        if (webgl && webgl.ow3OnLeave) {
++            const leave = webgl.ow3OnLeave;
++            webgl.ow3OnLeave = null;
++            leave();
+         }
+     }
+     /**
 diff --git a/dist/cjs/viewer/skeletalnode.js b/dist/cjs/viewer/skeletalnode.js
-index 3823095cd2cae93445276b4147c67c5250c17837..eb527980310e2e8e731aa5848cb4e4335187e1e1 100644
+index 2ae99b7..3d0f8a7 100644
 --- a/dist/cjs/viewer/skeletalnode.js
 +++ b/dist/cjs/viewer/skeletalnode.js
 @@ -3,6 +3,17 @@ Object.defineProperty(exports, "__esModule", { value: true });
