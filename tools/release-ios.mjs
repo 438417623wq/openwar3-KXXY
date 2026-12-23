@@ -16,15 +16,20 @@ const bundleIds = new Set([...readFileSync(join(project, 'project.pbxproj'), 'ut
   .matchAll(/\bPRODUCT_BUNDLE_IDENTIFIER\s*=\s*([\w.-]+);\s*PRODUCT_NAME\s*=\s*OpenWar3\s*;/g)].map(match => match[1]));
 if (bundleIds.size !== 1) throw new Error('Expected one OpenWar3 bundle identifier in the Xcode project');
 const [bundleId] = bundleIds;
-const iosTarget = '18.0'; // The deployment floor, not the SDK or the newest tested OS.
-const [major, minor] = iosTarget.split('.').map(Number);
-const minOS = (major << 16) | (minor << 8); // mach-o/loader.h: xxxx.yy.zz
+const iosTarget = process.env.OW3_IOS_DEPLOYMENT_TARGET ?? '18.0'; // The deployment floor, not the SDK or the newest tested OS.
+const minOSCode = target => {
+  if (!/^(?:18|26)\.0$/.test(target)) throw new Error(`Unsupported iOS deployment target: ${target}`);
+  const [major, minor] = target.split('.').map(Number);
+  return (major << 16) | (minor << 8); // mach-o/loader.h: xxxx.yy.zz
+};
+const minOS = minOSCode(iosTarget);
 const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, stdio: 'inherit' });
 const output = (cmd, args) => execFileSync(cmd, args, { maxBuffer: 32 * 1024 * 1024 });
 
 // Mach-O loader.h: arm64 alone is not evidence of a phone build; the Apple Silicon simulator
 // is arm64 too. LC_BUILD_VERSION names PLATFORM_IOS (2), not PLATFORM_IOSSIMULATOR (7).
-export function checkDeviceExecutable(bytes) {
+export function checkDeviceExecutable(bytes, target = iosTarget) {
+  const targetMinOS = minOSCode(target);
   if (bytes.length < 32 || bytes.readUInt32LE(0) !== 0xfeedfacf || bytes.readUInt32LE(4) !== 0x0100000c || bytes.readUInt32LE(12) !== 2) {
     throw new Error('Expected a thin arm64 Mach-O executable');
   }
@@ -38,8 +43,8 @@ export function checkDeviceExecutable(bytes) {
     if (cmd === 0x1d) throw new Error('Unsigned executable contains LC_CODE_SIGNATURE'); // mach-o/loader.h, including ad-hoc signatures.
     if (cmd === 0x32) {
       if (length < 24 || bytes.readUInt32LE(at + 8) !== 2) throw new Error('Not built for an iPhone device');
-      if (bytes.readUInt32LE(at + 12) !== minOS) throw new Error(`Executable does not target iOS ${iosTarget}`);
-      if (bytes.readUInt32LE(at + 16) < minOS) throw new Error(`Executable was built with an SDK older than iOS ${iosTarget}`);
+      if (bytes.readUInt32LE(at + 12) !== targetMinOS) throw new Error(`Executable does not target iOS ${target}`);
+      if (bytes.readUInt32LE(at + 16) < targetMinOS) throw new Error(`Executable was built with an SDK older than iOS ${target}`);
       device = true;
     }
     if (cmd === 0x80000028 && length >= 24) entry = true; // LC_MAIN
@@ -101,7 +106,8 @@ export function checkKxxyContents(entries, read) {
 // string/integer/bool/dict/array schema used by ios/OpenWar3/Info.plist and Xcode's device metadata,
 // not binary plists or general XML. Consume the entire document so nested or duplicate identity
 // keys cannot stand in for the root fields, and never resolve a DTD or a custom entity.
-export function checkInfoPlist(bytes) {
+export function checkInfoPlist(bytes, target = iosTarget) {
+  minOSCode(target);
   const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   const body = xml.match(/^[ \t\r\n]*<\?xml version="1\.0" encoding="UTF-8"\?>[ \t\r\n]*<!DOCTYPE plist PUBLIC "-\/\/Apple\/\/DTD PLIST 1\.0\/\/EN" "http:\/\/www\.apple\.com\/DTDs\/PropertyList-1\.0\.dtd">[ \t\r\n]*<plist version="1\.0">([\s\S]*)<\/plist>[ \t\r\n]*$/)?.[1];
   if (body === undefined) throw new Error('Info.plist must be the staged xml1 plist');
@@ -153,10 +159,10 @@ export function checkInfoPlist(bytes) {
   }
   const platforms = info.CFBundleSupportedPlatforms;
   if (!Array.isArray(platforms) || platforms.length !== 1 || platforms[0] !== 'iPhoneOS') throw new Error('Info.plist is not an iPhoneOS app');
-  if (info.MinimumOSVersion !== iosTarget && info.MinimumOSVersion !== `${iosTarget}.0`) throw new Error(`Info.plist MinimumOSVersion must be iOS ${iosTarget}`);
+  if (info.MinimumOSVersion !== target && info.MinimumOSVersion !== `${target}.0`) throw new Error(`Info.plist MinimumOSVersion must be iOS ${target}`);
 }
 
-export async function verifyIpa(file) {
+export async function verifyIpa(file, target = iosTarget) {
   // macOS and Windows ship bsdtar; Linux CI ships GNU tar, which cannot read ZIP.
   // Inspect members without extracting them to disk on every platform.
   const linux = process.platform === 'linux';
@@ -164,9 +170,9 @@ export async function verifyIpa(file) {
     .toString().trimEnd().split(/\r?\n/);
   const read = name => linux ? output('unzip', ['-p', file, name]) : output('tar', ['-xOf', file, name]);
   checkContents(members, read(`${app}/dist/index.html`).toString());
-  checkInfoPlist(read(`${app}/Info.plist`));
+  checkInfoPlist(read(`${app}/Info.plist`), target);
   checkKxxyContents(members, read);
-  checkDeviceExecutable(read(`${app}/OpenWar3`));
+  checkDeviceExecutable(read(`${app}/OpenWar3`), target);
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest('hex');
@@ -191,7 +197,7 @@ export function selectSimulator(devices, destinations, sdk, phone) {
 function compileDevice(temp) {
   const buildNumber = process.env.GITHUB_RUN_NUMBER ?? '1';
   if (!/^\d+$/.test(buildNumber)) throw new Error('Invalid build number');
-  run('xcodebuild', [...xcode, '-derivedDataPath', join(temp, 'build'), '-configuration', 'Release', '-sdk', 'iphoneos', '-destination', 'generic/platform=iOS', 'ARCHS=arm64', 'ONLY_ACTIVE_ARCH=NO', 'CODE_SIGNING_ALLOWED=NO', 'CODE_SIGNING_REQUIRED=NO', `MARKETING_VERSION=${version}`, `CURRENT_PROJECT_VERSION=${buildNumber}`, 'build']);
+  run('xcodebuild', [...xcode, '-derivedDataPath', join(temp, 'build'), '-configuration', 'Release', '-sdk', 'iphoneos', '-destination', 'generic/platform=iOS', 'ARCHS=arm64', 'ONLY_ACTIVE_ARCH=NO', 'CODE_SIGNING_ALLOWED=NO', 'CODE_SIGNING_REQUIRED=NO', `IPHONEOS_DEPLOYMENT_TARGET=${iosTarget}`, `MARKETING_VERSION=${version}`, `CURRENT_PROJECT_VERSION=${buildNumber}`, 'build']);
 }
 
 // A Simulator SDK can compile without a single installed runtime or device. On a fresh
