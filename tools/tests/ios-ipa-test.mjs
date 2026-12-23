@@ -23,6 +23,12 @@ assert.throws(() => checkDeviceExecutable(bin), /iPhone device/);
 assert.throws(() => checkDeviceExecutable(bin.subarray(0, 64)), /Truncated/);
 assert.throws(() => checkDeviceExecutable(Buffer.from('<html>')), /Mach-O/);
 bin.writeUInt32LE(2, 40);
+// Xcode 27 can still produce a device app with the older iOS 18 deployment floor.
+const bin18 = Buffer.from(bin);
+bin18.writeUInt32LE(0x00120000, 44);
+bin18.writeUInt32LE(0x001b0000, 48);
+checkDeviceExecutable(bin18, '18.0');
+assert.throws(() => checkDeviceExecutable(bin18, '26.0'), /target iOS 26\.0/);
 // A signed/ad-hoc-signed executable still has an iOS platform and entry point, but is not unsigned.
 const signed = Buffer.concat([bin, Buffer.alloc(16)]);
 for (const [at, n] of [[16, 3], [20, 64], [80, 0x1d], [84, 16], [88, 96], [92, 0]]) signed.writeUInt32LE(n, at);
@@ -47,6 +53,9 @@ const field = (key, value) => plist.replace(new RegExp(`(<key>${key}</key>\\s*<s
 const checkPlist = xml => checkInfoPlist(Buffer.from(xml));
 checkPlist(plist);
 checkPlist(field('MinimumOSVersion', '26.0.0'));
+const plist18 = field('MinimumOSVersion', '18.0');
+checkInfoPlist(Buffer.from(plist18), '18.0');
+assert.throws(() => checkInfoPlist(Buffer.from(plist18), '26.0'), /MinimumOSVersion must be iOS 26\.0/);
 checkPlist(plist.replaceAll('\n', '\r\n'));
 checkPlist(field('CFBundleDisplayName', 'OpenWar3 &amp; KXXY'));
 const badPlists = [
@@ -144,6 +153,15 @@ try {
   pack();
   const sha = await verifyIpa(archive);
   assert.equal(sha, createHash('sha256').update(readFileSync(archive)).digest('hex'));
+  writeFileSync(join(fixtureDir, app, 'Info.plist'), plist18);
+  writeFileSync(join(fixtureDir, app, 'OpenWar3'), bin18);
+  pack();
+  const sha18 = await verifyIpa(archive, '18.0');
+  assert.equal(sha18, createHash('sha256').update(readFileSync(archive)).digest('hex'));
+  await assert.rejects(() => verifyIpa(archive, '26.0'), /MinimumOSVersion must be iOS 26\.0/);
+  writeFileSync(join(fixtureDir, app, 'Info.plist'), plist);
+  writeFileSync(join(fixtureDir, app, 'OpenWar3'), bin);
+  pack();
   for (const [xml, error] of [...badPlists, ['bplist00', /xml1/]]) {
     writeFileSync(join(fixtureDir, app, 'Info.plist'), xml);
     pack();
