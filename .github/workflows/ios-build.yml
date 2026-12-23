@@ -15,16 +15,16 @@ jobs:
     concurrency:
       group: ios-${{ matrix.ios }}-${{ github.ref }}
       cancel-in-progress: false
-    # Device builds use the Xcode 27 toolchain with an explicit deployment floor;
-    # the iOS 27 job runs the matching Simulator SDK once per workflow.
+    # The device job uses an x64 macOS image to avoid arm64 capacity limits;
+    # the iOS 27 job remains on Xcode 27 for its matching Simulator SDK.
     strategy:
       fail-fast: false
       matrix:
         include:
           - ios: '26'
             phone: iPhone 16
-            runner: xcode-27
-            xcode: Xcode_27.2.app
+            runner: macos-26
+            xcode: Xcode_26.0.1.app
           - ios: '27'
             phone: iPhone 15
             runner: xcode-27
