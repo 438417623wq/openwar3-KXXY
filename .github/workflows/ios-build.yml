@@ -15,16 +15,16 @@ jobs:
     concurrency:
       group: ios-${{ matrix.ios }}-${{ github.ref }}
       cancel-in-progress: false
-    # Each runner has the Xcode for its OS. The 18 job makes the phone binary;
-    # that IPA keeps its deployment floor when installed on newer iOS releases.
+    # Device builds use the Xcode 27 toolchain with an explicit deployment floor;
+    # the iOS 27 job runs the matching Simulator SDK once per workflow.
     strategy:
       fail-fast: false
       matrix:
         include:
           - ios: '18'
             phone: iPhone 16
-            runner: macos-15
-            xcode: Xcode_16.4.app
+            runner: xcode-27
+            xcode: Xcode_27.2.app
           - ios: '27'
             phone: iPhone 15
             runner: xcode-27
@@ -65,11 +65,15 @@ jobs:
           node tools/release-ios.mjs --ci-stage web 2>&1 | tee "$RUNNER_TEMP/ios-web.log"
       - name: Compile the arm64 iPhone application
         if: matrix.ios == '18'
+        env:
+          OW3_IOS_DEPLOYMENT_TARGET: '${{ matrix.ios }}.0'
         run: |
           set -o pipefail
           node tools/release-ios.mjs --ci-stage device 2>&1 | tee "$RUNNER_TEMP/ios-device.log"
       - name: Package and verify the iPhone application
         if: matrix.ios == '18'
+        env:
+          OW3_IOS_DEPLOYMENT_TARGET: '${{ matrix.ios }}.0'
         run: |
           set -o pipefail
           node tools/release-ios.mjs --ci-stage package 2>&1 | tee "$RUNNER_TEMP/ios-package.log"
@@ -100,6 +104,7 @@ jobs:
           retention-days: 14
           compression-level: 0
       - name: Exercise the picker, WebKit and byte ranges on the simulator
+        if: matrix.ios == '27'
         run: |
           set -o pipefail
           xcodebuild -version
