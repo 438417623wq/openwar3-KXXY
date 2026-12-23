@@ -55,6 +55,7 @@ public final class GameActivity extends BridgeActivity {
             else if ("hide".equals(command)) controls.visible(false);
             else if ("feedback".equals(command)) RtsOverlayState.get().feedback();
             else if ("launcher".equals(command)) finish();
+            else if (command.startsWith("settings:")) controls.updateBrowserSettings(command.substring("settings:".length()));
         });
         // Synchronous initial state, then the overlay pushes changes through ow3NativeControls.
         // The all-frame @JavascriptInterface fallback is deliberately not used in the game.
@@ -62,7 +63,10 @@ public final class GameActivity extends BridgeActivity {
             "if (top === self && (location.pathname === '/' || location.pathname === '/index.html')) {" +
             "window.AndroidHost = Object.freeze({controlsState:()=>" + JSONObject.quote(controls.snapshot()) +
             ",controlsVisible:on=>kxxyInput.postMessage(on?'show':'hide')," +
-            "controlsFeedback:()=>kxxyInput.postMessage('feedback'),returnToLauncher:()=>kxxyInput.postMessage('launcher')});}", origin);
+            "controlsFeedback:()=>kxxyInput.postMessage('feedback')," +
+            "controlsUpdated:s=>kxxyInput.postMessage('settings:'+JSON.stringify({viewZoom:s.viewZoom,rpgQuickCast:s.rpgQuickCast," +
+            "rpgInventoryCollapsed:s.rpgInventoryCollapsed,rpgSkillsHidden:s.rpgSkillsHidden,rpgMultiboardHidden:s.rpgMultiboardHidden}))," +
+            "returnToLauncher:()=>kxxyInput.postMessage('launcher')});}", origin);
         // The install's synchronous reads (InstallSyncReader). Added before the page has loaded
         // so the first document already sees window.ow3InstallSync.
         web.addJavascriptInterface(new InstallSyncReader(this), "ow3InstallSync");
